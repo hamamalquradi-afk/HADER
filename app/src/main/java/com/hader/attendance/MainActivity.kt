@@ -61,7 +61,7 @@ class MainActivity:Activity(){
   val lv=ListView(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_list_item_1,labels);setOnItemClickListener{_,_,i,_->if(!busy)click(i)};isNestedScrollingEnabled=true}
   body.addView(lv,LinearLayout.LayoutParams(-1,dp(minOf(400,maxOf(56,labels.size*56)))))
  }
- private fun home()=work({val u=service.actor();Triple(u,u?.let{service.groupName()},u?.let{service.activeTerm()})}){(u,g,t)->
+ private fun home():Unit=work({val u=service.actor();Triple(u,u?.let{service.groupName()},u?.let{service.activeTerm()})}){(u,g,t)->
   screen("حاضر | HADER",false);note("الإصدار "+BuildConfig.VERSION_NAME+" • يعمل دون إنترنت")
   prefs.edit().putBoolean("owner",u?.role==Rules.OWNER).apply()
   if(u==null){
@@ -102,7 +102,7 @@ class MainActivity:Activity(){
    }}
   }
  }
- private fun students(query:String="")=work({service.students(query)}){items->
+ private fun students(query:String=""):Unit=work({service.students(query)}){items->
   screen("إدارة الطلاب");note("عدد النتائج: "+items.size)
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
   button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
@@ -130,17 +130,17 @@ class MainActivity:Activity(){
    if(preview.rows.isNotEmpty())button("استيراد الصفوف الصالحة فقط"){confirm("تأكيد استيراد "+preview.rows.size+" طالبًا؟"){work({service.importStudents(preview.rows)}){n->Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show();students()}}}
   }
  }
- private fun teachers(q:String="")=work({service.teachers(q)}){items->
+ private fun teachers(q:String=""):Unit=work({service.teachers(q)}){items->
   screen("الدكاترة");button("بحث"){form("بحث",listOf("الاسم" to q)){teachers(it[0])}}
   button("إضافة دكتور"){form("دكتور",listOf("الاسم" to "")){v->work({service.addTeacher(v[0])}){teachers()}}}
   listRows(items.map{it.name}){i->val t=items[i];choose(t.name,listOf("تعديل الاسم","اعتماد الجهاز")){a->if(a==0)form("تعديل",listOf("الاسم" to t.name)){v->work({service.updateTeacher(t.id,v[0])}){teachers()}}else enroll(t.userId)}}
  }
- private fun terms()=work({service.terms()}){items->
+ private fun terms():Unit=work({service.terms()}){items->
   screen("الفصول الدراسية")
   button("إنشاء فصل نشط"){form("فصل جديد",listOf("اسم الفصل" to "")){v->work({service.createTerm(v[0])}){terms()}}}
   listRows(items.map{it.name+" • "+it.status}){i->val t=items[i];choose(t.name,listOf("عرض المواد","عرض الجداول","أرشفة الفصل")){a->when(a){0->subjects(t.id);1->schedules(t.id);2->confirm("أرشفة الفصل دون حذف أي بيانات؟"){work({service.archiveTerm(t.id)}){terms()}}}}}
  }
- private fun subjects(termId:String?=null)=work({val t=termId?:service.activeTerm()?.id; t to (t?.let{service.subjects(it)}?:emptyList())}){(t,items)->
+ private fun subjects(termId:String?=null):Unit=work({val t=termId?:service.activeTerm()?.id; t to (t?.let{service.subjects(it)}?:emptyList())}){(t,items)->
   screen("المواد")
   if(t==null){note("لا يوجد فصل نشط");return@work}
   work({service.actor()}){u->
@@ -153,7 +153,7 @@ class MainActivity:Activity(){
    }}
   }
  }
- private fun admins()=work({service.admins()}){items->
+ private fun admins():Unit=work({service.admins()}){items->
   screen("المسؤولون")
   button("إضافة مسؤول مفوض"){form("المسؤول",listOf("الاسم" to "")){v->
    val selected=BooleanArray(Rules.permissions.size)
@@ -161,7 +161,7 @@ class MainActivity:Activity(){
   }}
   listRows(items.map{it.name+if(it.active)"" else " (ملغى)"}){i->val u=items[i];choose(u.name,listOf("اعتماد الجهاز","إلغاء الصلاحيات","إعداد عرض نقل المسؤولية")){a->when(a){0->enroll(u.id);1->confirm("إلغاء جميع صلاحياته محليًا؟"){work({service.revokeDeputy(u.id)}){admins()}};2->confirm("إنشاء عرض موقع معلق دون نقل الملكية؟"){work({service.pendingTransfer(u.id)}){showText("عرض معلق — لا يغير الملكية",it.signedOffer)}}}}}
  }
- private fun schedules(termId:String?=null)=work({val t=termId?:service.activeTerm()?.id;t to (t?.let{service.schedules(it)}?:emptyList())}){(t,items)->
+ private fun schedules(termId:String?=null):Unit=work({val t=termId?:service.activeTerm()?.id;t to (t?.let{service.schedules(it)}?:emptyList())}){(t,items)->
   screen("الجداول الأسبوعية")
   if(t==null){note("أنشئ فصلًا نشطًا أولًا");return@work}
   button("إنشاء جدول الأسبوع القادم"){work({service.newSchedule(t,Rules.nextWeek(LocalDate.now()),false)}){schedules(t)}}
@@ -169,7 +169,7 @@ class MainActivity:Activity(){
   button("إنشاء جدول الأسبوع الحالي"){work({service.newSchedule(t,Rules.week(LocalDate.now()),false)}){schedules(t)}}
   listRows(items.map{it.weekStart+" • v"+it.revision+" • "+it.status}){i->scheduleDetail(items[i])}
  }
- private fun scheduleDetail(s:WeeklySchedule)=work({service.lectures(s.id) to service.subjects(s.termId)}){(ls,ss)->
+ private fun scheduleDetail(s:WeeklySchedule):Unit=work({service.lectures(s.id) to service.subjects(s.termId)}){(ls,ss)->
   screen("جدول "+s.weekStart);note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
   listRows(ls.map{l->(ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
@@ -183,7 +183,7 @@ class MainActivity:Activity(){
    }
   }
  }
- private fun viewSchedule(today:Boolean)=work({
+ private fun viewSchedule(today:Boolean):Unit=work({
   val t=service.activeTerm()?.id
   val now=LocalDate.now();val week=Rules.week(now).toString()
   val all=t?.let{service.schedules(it)}.orEmpty().filter{it.status=="APPROVED"&&it.weekStart<=week}
@@ -195,5 +195,5 @@ class MainActivity:Activity(){
   ls.forEach{l->note((ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
  }
- private fun audit()=work({service.auditLogs()}){items->screen("سجل العمليات");items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId)}}
+ private fun audit():Unit=work({service.auditLogs()}){items->screen("سجل العمليات");items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId)}}
 }
