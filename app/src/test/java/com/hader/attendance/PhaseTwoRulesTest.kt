@@ -28,4 +28,6 @@ class PhaseTwoRulesTest {
   val p=StudentImport.read(ByteArrayInputStream(stream.toByteArray()),"xlsx",emptySet());assertEquals(ImportRow("أحمد","0007"),p.rows.single())
  }
  @Test fun brokenXlsx(){assertThrows(IllegalArgumentException::class.java){StudentImport.read("not a zip".byteInputStream(),"xlsx",emptySet())}}
+ @Test fun timezoneBoundary(){val instant=java.time.Instant.parse("2026-12-04T22:00:00Z");assertEquals(LocalDate.of(2026,12,5),Rules.week(instant.atZone(java.time.ZoneId.of("Asia/Aden")).toLocalDate()));assertEquals(LocalDate.of(2026,11,28),Rules.week(instant.atZone(java.time.ZoneOffset.UTC).toLocalDate()))}
+ @Test fun rejectXmlDoctype(){val z=ByteArrayOutputStream();ZipOutputStream(z).use{it.putNextEntry(ZipEntry("xl/workbook.xml"));it.write("<!DOCTYPE workbook SYSTEM \"file:///etc/passwd\"><workbook/>".toByteArray());it.closeEntry()};assertThrows(IllegalArgumentException::class.java){StudentImport.read(z.toByteArray().inputStream(),"xlsx",emptySet())}}
 }

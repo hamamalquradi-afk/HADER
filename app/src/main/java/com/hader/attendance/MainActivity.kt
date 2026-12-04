@@ -6,6 +6,9 @@ import android.content.Intent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Color
 import android.view.View
@@ -22,7 +25,11 @@ class MainActivity:Activity(){
  private lateinit var root:LinearLayout
  private lateinit var body:LinearLayout
  private val navy=Color.rgb(18,61,101)
- private var back:()->Unit={home()}
+ private var temporalRefresh:(()->Unit)?=null
+ private var lastTemporal=""
+ private var pendingGrant:String?=null
+ private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
+ private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
  private var busy=false
  private val prefs by lazy{getSharedPreferences("enrollment",MODE_PRIVATE)}
  override fun onCreate(savedInstanceState:Bundle?){
@@ -30,10 +37,20 @@ class MainActivity:Activity(){
   screen("حاضر | HADER",false);note("جاري فتح قاعدة البيانات المحلية")
   work({db=HaderDatabase.open(this);service=Administration(db,DeviceIdentity());service.actor()}){home()}
  }
- override fun onResume(){super.onResume();if(::service.isInitialized&&!busy)home()}
- override fun onDestroy(){worker.shutdown();super.onDestroy()}
+ override fun onStart(){super.onStart()
+  val f=IntentFilter().apply{addAction(Intent.ACTION_DATE_CHANGED);addAction(Intent.ACTION_TIME_CHANGED);addAction(Intent.ACTION_TIMEZONE_CHANGED)}
+  if(Build.VERSION.SDK_INT>=33)registerReceiver(clockReceiver,f,Context.RECEIVER_NOT_EXPORTED)else registerReceiver(clockReceiver,f)
+ }
+ override fun onStop(){unregisterReceiver(clockReceiver);super.onStop()}
+ override fun onResume(){super.onResume();refreshTemporal()}
+ private fun refreshTemporal(){
+  val t=LocalDate.now().toString()+"|"+java.time.ZoneId.systemDefault().id
+  if(lastTemporal!=t){lastTemporal=t;if(!busy)temporalRefresh?.invoke()}
+ }
+ override fun onDestroy(){worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,returnHome:Boolean=true){
+  temporalRefresh=null
   root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL;setPadding(dp(16),dp(16),dp(16),dp(12));fitsSystemWindows=true}
   val heading=TextView(this).apply{text=title;textSize=24f;setTextColor(Color.WHITE);setBackgroundColor(navy);gravity=Gravity.CENTER;setPadding(dp(12),dp(16),dp(12),dp(16))}
   root.addView(heading)
@@ -61,8 +78,8 @@ class MainActivity:Activity(){
   val lv=ListView(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_list_item_1,labels);setOnItemClickListener{_,_,i,_->if(!busy)click(i)};isNestedScrollingEnabled=true}
   body.addView(lv,LinearLayout.LayoutParams(-1,dp(minOf(400,maxOf(56,labels.size*56)))))
  }
- private fun home():Unit=work({val u=service.actor();Triple(u,u?.let{service.groupName()},u?.let{service.activeTerm()})}){(u,g,t)->
-  screen("حاضر | HADER",false);note("الإصدار "+BuildConfig.VERSION_NAME+" • يعمل دون إنترنت")
+ private fun home():Unit=work({val u=service.actor();val grants=if(u==null)emptySet() else Rules.permissions.filter{service.canManage(it)}.toSet();HomeState(u,u?.let{service.groupName()},u?.let{service.activeTerm()},grants,if("STUDENTS" in grants)service.studentCount() else null)}){(u,g,t,grants,count)->
+  screen("حاضر | HADER",false);temporalRefresh={home()};note("الإصدار "+BuildConfig.VERSION_NAME+" • يعمل دون إنترنت")
   prefs.edit().putBoolean("owner",u?.role==Rules.OWNER).apply()
   if(u==null){
    button("إنشاء مجموعة دراسية جديدة"){form("إنشاء مجموعة",listOf("اسم المجموعة" to "","اسم المندوب" to "")){v->work({service.createGroup(v[0],v[1])}){home()}}}
@@ -70,10 +87,12 @@ class MainActivity:Activity(){
   }else{
    note("المجموعة: "+g+"\nالحساب: "+u.name+"\n"+when(u.role){Rules.OWNER->"المندوب الرئيسي";Rules.DEPUTY->"مسؤول مفوض";Rules.STUDENT->"طالب";else->"دكتور"})
    note("الفصل النشط: "+(t?.name?:"غير محدد")+"\nالتاريخ: "+LocalDate.now())
-   if(u.role==Rules.OWNER||u.role==Rules.DEPUTY){
-    button("إدارة الطلاب"){students()};button("إدارة الدكاترة"){teachers()};button("إدارة المواد"){subjects()}
-    button("إدارة الجداول"){schedules()}
-   }
+   if(count!=null)note("عدد الطلاب: "+count)
+   if("STUDENTS" in grants)button("إدارة الطلاب"){students()}
+   if("TEACHERS" in grants)button("إدارة الدكاترة"){teachers()}
+   if("SUBJECTS" in grants)button("إدارة المواد"){subjects()}
+   if("SCHEDULES" in grants)button("إدارة الجداول"){schedules()}
+   if(u.role==Rules.DEPUTY)button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->work({service.signTransferAcceptance(v[0])}){showText("إثبات القبول — أرسله للمندوب",it)}}}
    if(u.role==Rules.OWNER){
     button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()}
     button("الإعدادات وبصمة المندوب"){work({service.ownerFingerprint()}){showText("بصمة المندوب — تحقق منها مباشرة",it)}}
@@ -85,41 +104,56 @@ class MainActivity:Activity(){
    if(u.role==Rules.STUDENT){button("بياناتي وحالة الجهاز"){work({service.myStudent() to service.bindingStatus(u.id)}){(s,b)->showText("بياناتي",(s?.name?:"")+"\n"+(s?.universityId?:"")+"\n"+if(b)"الجهاز مرتبط محليًا" else "غير مرتبط")}};note("سجل الحضور غير مفعّل بعد")}
    if(u.role==Rules.TEACHER){button("المواد المرتبطة بي"){subjects()};note("التقارير غير مفعّلة بعد")}
    button("محاضرات اليوم"){viewSchedule(true)};button("الجدول الأسبوعي"){viewSchedule(false)}
-   if(u.role!=Rules.OWNER)note("مزامنة بيانات المجموعة والجداول وتحديث الإلغاء بين الأجهزة غير متاحة بعد.")
+   if(u.role!=Rules.OWNER)note("بيانات التسجيل لقطة أولية؛ المزامنة المستمرة وتوزيع الإلغاء بين الأجهزة غير متاحة بعد.")
   }
  }
  private fun join(){
   screen("الانضمام إلى مجموعة")
   note("اطلب تحديًا من المندوب. تحقق من بصمة مفتاحه عبر لقاء مباشر أو قناة موثوقة مستقلة. لا تختَر دورك بنفسك.")
   button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).apply();showText("أرسل الإثبات للمندوب",proof)}}}
-  button("قبول التفويض الموقّع"){form("تفويض التسجيل",listOf("نص التفويض" to "","بصمة المندوب الموثوقة SHA-256" to "")){v->work({service.acceptGrant(v[0],prefs.getString("challenge","")!!,v[1])}){prefs.edit().remove("challenge").apply();home()}}}
+  button("فتح ملف التفويض المشفر"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},56)}
+  button("قبول نص التفويض الموقّع"){form("تفويض التسجيل",listOf("نص التفويض" to "","بصمة المندوب الموثوقة SHA-256" to "")){v->acceptToken(v[0],v[1])}}
+ }
+ private fun acceptToken(token:String,fingerprint:String){
+  work({service.acceptGrant(token,prefs.getString("challenge","")!!,fingerprint)}){prefs.edit().remove("challenge").apply();home()}
+ }
+ private fun showGrant(token:String){
+  val labels=if(token.length<32000)listOf("حفظ ملف التسجيل المشفر","نسخ التفويض")else listOf("حفظ ملف التسجيل المشفر")
+  choose("تفويض صالح لهذا الجهاز لمدة 10 دقائق",labels){i->
+   if(i==0){pendingGrant=token;startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"HADER-enrollment.hader")},57)}
+   else showText("التفويض المشفر",token)
+  }
  }
  private fun enroll(uid:String){
   choose("اعتماد جهاز",listOf("إنشاء تحدي جديد (10 دقائق)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا")){i->
    if(i==0)work({service.challengeText(uid)}){showText("أرسل التحدي",it)}
    else form("إثبات الجهاز",listOf("النص الموقّع" to "")){v->confirm(if(i==2)"تغيير الجهاز يلغي الاعتماد السابق محليًا؛ يلزم إيصال الإلغاء للأجهزة الأخرى." else "اعتماد الجهاز لهذا الحساب؟"){
-    work({val p=v[0].trim().split("|");require(p.size==3);service.approveDevice(p[0],p[1],p[2],i==2,uid)}){showText("التفويض الموقّع — أرسله للمستخدم",it)}
+    work({val p=v[0].trim().split("|");require(p.size==4);service.approveDevice(p[0],p[1],p[2],p[3],i==2,uid)}){showGrant(it)}
    }}
   }
  }
- private fun students(query:String=""):Unit=work({service.students(query)}){items->
+ private fun students(query:String=""):Unit=work({Triple(service.students(query),service.boundUsers(),service.actor()?.role)}){(items,bound,role)->
   screen("إدارة الطلاب");note("عدد النتائج: "+items.size)
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
   button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
   button("استيراد CSV / XLSX"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
-  listRows(items.map{it.name+" • "+it.universityId+if(it.active)"" else " (معطل)"}){i->val s=items[i]
-   choose(s.name,listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز")){action->when(action){
+  listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
+   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
     1->confirm("تغيير حالة الحساب دون حذف السجلات؟"){work({service.updateStudent(s.id,s.name,s.universityId,!s.active)}){students(query)}}
     2->enroll(s.userId)
+    3->work({service.signedRevocations(s.userId)}){showText("سجلات الإلغاء الموقعة",it.joinToString("\n\n").ifEmpty{"لا يوجد إلغاء"})}
    }}
   }
  }
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
-  if(requestCode!=55||resultCode!=RESULT_OK)return
+  if(resultCode!=RESULT_OK){if(requestCode==57)pendingGrant=null;return}
   val uri=data?.data?:return
+  if(requestCode==56){work({requireNotNull(contentResolver.openInputStream(uri)).use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<2_000_000);out.write(buffer,0,n)};String(out.toByteArray(),Charsets.UTF_8)}}){token->form("تحقق من بصمة المندوب",listOf("SHA-256 من قناة موثوقة" to "")){v->acceptToken(token,v[0])}};return}
+  if(requestCode==57){val token=pendingGrant?:return;pendingGrant=null;work({requireNotNull(contentResolver.openOutputStream(uri)).use{it.write(token.toByteArray(Charsets.UTF_8))}}){Toast.makeText(this,"تم حفظ ملف التسجيل المشفر",Toast.LENGTH_LONG).show()};return}
+  if(requestCode!=55)return
   work({
    val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
    val existing=service.students().map{it.universityId}.toSet()
@@ -130,31 +164,44 @@ class MainActivity:Activity(){
    if(preview.rows.isNotEmpty())button("استيراد الصفوف الصالحة فقط"){confirm("تأكيد استيراد "+preview.rows.size+" طالبًا؟"){work({service.importStudents(preview.rows)}){n->Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show();students()}}}
   }
  }
- private fun teachers(q:String=""):Unit=work({service.teachers(q)}){items->
+ private fun teachers(q:String=""):Unit=work({service.teachers(q) to service.actor()?.role}){(items,role)->
   screen("الدكاترة");button("بحث"){form("بحث",listOf("الاسم" to q)){teachers(it[0])}}
   button("إضافة دكتور"){form("دكتور",listOf("الاسم" to "")){v->work({service.addTeacher(v[0])}){teachers()}}}
-  listRows(items.map{it.name}){i->val t=items[i];choose(t.name,listOf("تعديل الاسم","اعتماد الجهاز")){a->if(a==0)form("تعديل",listOf("الاسم" to t.name)){v->work({service.updateTeacher(t.id,v[0])}){teachers()}}else enroll(t.userId)}}
+  listRows(items.map{it.name}){i->val t=items[i];choose(t.name,if(role==Rules.OWNER)listOf("تعديل الاسم","اعتماد الجهاز")else listOf("تعديل الاسم")){a->if(a==0)form("تعديل",listOf("الاسم" to t.name)){v->work({service.updateTeacher(t.id,v[0])}){teachers()}}else enroll(t.userId)}}
  }
  private fun terms():Unit=work({service.terms()}){items->
   screen("الفصول الدراسية")
   button("إنشاء فصل نشط"){form("فصل جديد",listOf("اسم الفصل" to "")){v->work({service.createTerm(v[0])}){terms()}}}
-  listRows(items.map{it.name+" • "+it.status}){i->val t=items[i];choose(t.name,listOf("عرض المواد","عرض الجداول","أرشفة الفصل")){a->when(a){0->subjects(t.id);1->schedules(t.id);2->confirm("أرشفة الفصل دون حذف أي بيانات؟"){work({service.archiveTerm(t.id)}){terms()}}}}}
+  listRows(items.map{it.name+" • "+it.status}){i->val t=items[i];choose(t.name,listOf("عرض المواد","عرض الجداول","أرشفة الفصل","إغلاق الفصل","تنشيط فصل مغلق")){a->when(a){0->subjects(t.id);1->schedules(t.id);2->confirm("أرشفة الفصل دون حذف أي بيانات؟"){work({service.archiveTerm(t.id)}){terms()}};3->confirm("إغلاق الفصل دون حذف سجلاته؟"){work({service.closeTerm(t.id)}){terms()}};4->confirm("تنشيط هذا الفصل؟"){work({service.activateTerm(t.id)}){terms()}}}}}
  }
- private fun subjects(termId:String?=null):Unit=work({val t=termId?:service.activeTerm()?.id; t to (t?.let{service.subjects(it)}?:emptyList())}){(t,items)->
+ private fun subjects(termId:String?=null,query:String=""):Unit=work({val t=termId?:service.activeTerm()?.id; t to (t?.let{service.subjects(it).filter{s->Rules.matches(s.name,"",query)}}?:emptyList())}){(t,items)->
   screen("المواد")
   if(t==null){note("لا يوجد فصل نشط");return@work}
-  work({service.actor()}){u->
-   if(u?.role in listOf(Rules.OWNER,Rules.DEPUTY)){
-    button("إضافة مادة"){work({service.teachers()}){ts->choose("الدكتور",ts.map{it.name}){i->form("مادة جديدة",listOf("اسم المادة" to "")){v->work({service.addSubject(t,ts[i].id,v[0])}){subjects(t)}}}}}
+  button("بحث عن مادة"){form("بحث",listOf("اسم المادة" to query)){subjects(t,it[0])}}
+  work({service.canManage("SUBJECTS")}){manage->
+   if(manage){
+    button("إضافة مادة"){work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){i->form("مادة جديدة",listOf("اسم المادة" to "")){v->work({service.addSubject(t,ts[i].id,v[0])}){subjects(t)}}}}}
    }
-   listRows(items.map{it.name+if(it.active)"" else " (مؤرشفة)"}){i->val s=items[i];if(u?.role in listOf(Rules.OWNER,Rules.DEPUTY))choose(s.name,listOf("تعديل الاسم والدكتور","تغيير حالة المادة")){a->
+   listRows(items.map{it.name+if(it.active)"" else " (مؤرشفة)"}){i->val s=items[i];if(manage)choose(s.name,listOf("تعديل الاسم والدكتور","تغيير حالة المادة")){a->
     if(a==1)confirm("تغيير حالة المادة مع الحفاظ على السجلات؟"){work({service.updateSubject(s.id,s.teacherId,s.name,!s.active)}){subjects(t)}}
-    else work({service.teachers()}){ts->choose("الدكتور",ts.map{it.name}){k->form("تعديل المادة",listOf("الاسم" to s.name)){v->work({service.updateSubject(s.id,ts[k].id,v[0],s.active)}){subjects(t)}}}}
+    else work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->form("تعديل المادة",listOf("الاسم" to s.name)){v->work({service.updateSubject(s.id,ts[k].id,v[0],s.active)}){subjects(t)}}}}
    }}
   }
  }
  private fun admins():Unit=work({service.admins()}){items->
   screen("المسؤولون")
+  button("إضافة مسؤول لمادة محددة"){
+   work({service.activeTerm()?.let{service.subjects(it.id)}.orEmpty().filter{it.active}}){ss->
+    choose("اختر المادة",ss.map{it.name}){i->
+     form("المسؤول",listOf("الاسم" to "")){v->
+      choose("التفويض",listOf("جدول المادة فقط","المادة وجدولها")){x->
+       work({service.createDeputy(v[0],if(x==0)setOf("SCHEDULES")else setOf("SUBJECTS","SCHEDULES"),ss[i].id)}){admins()}
+      }
+     }
+    }
+   }
+  }
+  button("تسجيل قبول نقل المسؤولية"){form("إثبات القبول الموقع",listOf("نص الإثبات" to "")){v->work({service.verifyTransferAcceptance(v[0])}){showText("تم التحقق","القبول مسجل؛ النقل النهائي معلق حتى تسليم البيانات والتحقق من المالك الجديد.")}}}
   button("إضافة مسؤول مفوض"){form("المسؤول",listOf("الاسم" to "")){v->
    val selected=BooleanArray(Rules.permissions.size)
    AlertDialog.Builder(this).setTitle("نطاق الصلاحيات").setMultiChoiceItems(arrayOf("الطلاب","الدكاترة","المواد","الجداول"),selected){_,i,b->selected[i]=b}.setPositiveButton("اعتماد"){_,_->work({service.createDeputy(v[0],Rules.permissions.filterIndexed{i,_->selected[i]}.toSet())}){admins()}}.setNegativeButton("إلغاء",null).show()
@@ -169,9 +216,9 @@ class MainActivity:Activity(){
   button("إنشاء جدول الأسبوع الحالي"){work({service.newSchedule(t,Rules.week(LocalDate.now()),false)}){schedules(t)}}
   listRows(items.map{it.weekStart+" • v"+it.revision+" • "+it.status}){i->scheduleDetail(items[i])}
  }
- private fun scheduleDetail(s:WeeklySchedule):Unit=work({service.lectures(s.id) to service.subjects(s.termId)}){(ls,ss)->
+ private fun scheduleDetail(s:WeeklySchedule):Unit=work({Triple(service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())}){(ls,ss,approve)->
   screen("جدول "+s.weekStart);note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
-  if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
+  if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
   listRows(ls.map{l->(ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
  }
  private fun time(m:Int)=String.format(java.util.Locale.ROOT,"%02d:%02d",m/60,m%60)
@@ -188,12 +235,13 @@ class MainActivity:Activity(){
   val now=LocalDate.now();val week=Rules.week(now).toString()
   val all=t?.let{service.schedules(it)}.orEmpty().filter{it.status=="APPROVED"&&it.weekStart<=week}
   val s=all.firstOrNull();val ls=s?.let{service.lectures(it.id)}.orEmpty()
-  Triple(s,if(today)ls.filter{it.date==now.toString()}else ls,t?.let{service.subjects(it)}.orEmpty())
+  val referenceDay=s?.let{LocalDate.parse(it.weekStart).plusDays(java.time.temporal.ChronoUnit.DAYS.between(Rules.week(now),now))}?:now
+  Triple(s,if(today)ls.filter{it.date==referenceDay.toString()}else ls,t?.let{service.subjects(it)}.orEmpty())
  }){(s,ls,ss)->
-  screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي")
+  screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي");temporalRefresh={viewSchedule(today)}
   if(s==null)note("لا يوجد جدول معتمد")else if(s.weekStart!=Rules.week(LocalDate.now()).toString())note("تنبيه: جدول سابق للمرجع فقط، ليس جدول الأسبوع الحالي")
   ls.forEach{l->note((ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
  }
- private fun audit():Unit=work({service.auditLogs()}){items->screen("سجل العمليات");items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId)}}
+ private fun audit(offset:Int=0):Unit=work({service.auditLogs(offset)}){items->screen("سجل العمليات");if(offset>0)button("الصفحة السابقة"){audit(maxOf(0,offset-100))};if(items.size==100)button("الصفحة التالية"){audit(offset+100)};items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId+"\n"+it.reason)}}
 }

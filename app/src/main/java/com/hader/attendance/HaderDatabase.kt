@@ -26,7 +26,9 @@ data class WeeklySchedule(@PrimaryKey val id:String,val termId:String,val weekSt
 @Entity(tableName="Lectures",foreignKeys=[ForeignKey(entity=WeeklySchedule::class,parentColumns=["id"],childColumns=["scheduleId"]),ForeignKey(entity=Subject::class,parentColumns=["id"],childColumns=["subjectId"]),ForeignKey(entity=Teacher::class,parentColumns=["id"],childColumns=["teacherId"])],indices=[Index("scheduleId"),Index("subjectId"),Index("teacherId")])
 data class Lecture(@PrimaryKey val id:String,val scheduleId:String,val subjectId:String,val teacherId:String,val date:String,val startMinute:Int,val endMinute:Int,val room:String,val status:String)
 @Entity(tableName="DeviceBindings",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"])],indices=[Index("userId",unique=true),Index("publicKey",unique=true)])
-data class DeviceBinding(@PrimaryKey val id:String,val userId:String,val publicKey:String,val revision:Long,val updatedAt:Long)
+data class DeviceBinding(@PrimaryKey val id:String,val userId:String,val publicKey:String,val revision:Long,val updatedAt:Long,@ColumnInfo(defaultValue="1") val active:Boolean=true)
+@Entity(tableName="DeviceRevocations",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"])],indices=[Index(value=["userId","revision"],unique=true)])
+data class DeviceRevocation(@PrimaryKey val id:String,val userId:String,val revokedKey:String,val revision:Long,val reason:String,val signedNotice:String,val createdAt:Long)
 @Entity(tableName="AuditLogs",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["actorId"])],indices=[Index("actorId"),Index("createdAt")])
 data class AuditLog(@PrimaryKey val id:String,val actorId:String,val operation:String,val targetId:String,val reason:String,val createdAt:Long)
 @Entity(tableName="AttendanceSessions",foreignKeys=[ForeignKey(entity=Lecture::class,parentColumns=["id"],childColumns=["lectureId"])],indices=[Index("lectureId")])
@@ -52,6 +54,8 @@ interface HaderDao {
  @Insert fun student(v:Student)
  @Update fun updateStudent(v:Student)
  @Query("SELECT * FROM Students WHERE groupId=:g ORDER BY name COLLATE NOCASE, universityId") fun students(g:String):List<Student>
+ @Query("SELECT COUNT(*) FROM Students WHERE groupId=:g") fun studentCount(g:String):Int
+ @Query("SELECT DeviceBindings.userId FROM DeviceBindings JOIN Users ON Users.id=DeviceBindings.userId WHERE Users.groupId=:g AND Users.active=1 AND DeviceBindings.active=1") fun activeBindingUsers(g:String):List<String>
  @Query("SELECT * FROM Students WHERE id=:id") fun student(id:String):Student?
  @Query("SELECT * FROM Students WHERE userId=:id") fun studentForUser(id:String):Student?
  @Insert fun teacher(v:Teacher)
@@ -82,16 +86,27 @@ interface HaderDao {
  @Query("SELECT * FROM Lectures WHERE scheduleId=:s ORDER BY date,startMinute") fun lectures(s:String):List<Lecture>
  @Query("SELECT * FROM Lectures WHERE id=:id") fun lecture(id:String):Lecture?
  @Insert fun audit(v:AuditLog)
- @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC LIMIT 500") fun audit(g:String):List<AuditLog>
+ @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC, AuditLogs.id DESC LIMIT 100 OFFSET :offset") fun audit(g:String,offset:Int):List<AuditLog>
  @Insert fun challenge(v:EnrollmentChallenge)
  @Update fun updateChallenge(v:EnrollmentChallenge)
  @Query("SELECT * FROM EnrollmentChallenges WHERE id=:id") fun challenge(id:String):EnrollmentChallenge?
  @Insert fun transfer(v:OwnershipTransfer)
+ @Update fun updateTransfer(v:OwnershipTransfer)
+ @Query("SELECT * FROM OwnershipTransfers WHERE id=:id") fun transfer(id:String):OwnershipTransfer?
+ @Insert fun revocation(v:DeviceRevocation)
+ @Query("SELECT * FROM DeviceRevocations WHERE userId=:u ORDER BY revision DESC") fun revocations(u:String):List<DeviceRevocation>
 }
-@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class],version=1,exportSchema=true)
+@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class],version=2,exportSchema=true)
 abstract class HaderDatabase:RoomDatabase(){
  abstract fun dao():HaderDao
  companion object {
-  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").build()
+  val MIGRATION_1_2=object:androidx.room.migration.Migration(1,2){
+   override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
+    db.execSQL("ALTER TABLE DeviceBindings ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+    db.execSQL("CREATE TABLE IF NOT EXISTS DeviceRevocations (id TEXT NOT NULL, userId TEXT NOT NULL, revokedKey TEXT NOT NULL, revision INTEGER NOT NULL, reason TEXT NOT NULL, signedNotice TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY(id), FOREIGN KEY(userId) REFERENCES Users(id) ON UPDATE NO ACTION ON DELETE NO ACTION)")
+    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_DeviceRevocations_userId_revision ON DeviceRevocations(userId,revision)")
+   }
+  }
+  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").addMigrations(MIGRATION_1_2).build()
  }
 }

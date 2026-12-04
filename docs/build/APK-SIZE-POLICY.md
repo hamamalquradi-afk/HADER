@@ -20,6 +20,7 @@ Final Release APK: 3–8 MB; installed app: 8–20 MB. Seek the smallest feasibl
 | Phase | Version | Variant | APK bytes | MB | Installed size | Evidence |
 | --- | --- | --- | ---: | ---: | --- | --- |
 | 01 | 0.1.0 | Debug | 814145 | 0.814145 | 836 KB app; 0.94 MB total (user report 2026-12-04) | Run 47360024562 / Artifact 15855381154 |
-| 02 | 0.2.0 | Debug | PENDING CI | PENDING | PENDING | HADER-P02-T001 |
+| 02 (intermediate) | 0.2.0 | Debug | 2049818 | 2.049818 | PENDING | Run 47364786622 / Artifact 15857355163; superseded candidate |
+| 02 (acceptance candidate) | 0.2.0 | Debug | PENDING CI | PENDING | PENDING | HADER-P02-T001 hardening |
 
 No earlier APK exists to compare. This is the initial size baseline, not a prediction for the final feature-complete release. No runtime code, dependencies or optimization settings changed in T002.

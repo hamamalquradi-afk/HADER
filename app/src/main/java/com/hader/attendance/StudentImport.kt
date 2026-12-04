@@ -57,8 +57,9 @@ object StudentImport {
   require(!value.contains("<!DOCTYPE",true)&&!value.contains("<!ENTITY",true)&&!value.contains('\u0000')){"XML غير آمن"}
   val factory=DocumentBuilderFactory.newInstance().apply{
    isNamespaceAware=true
-   setFeature("http://xml.org/sax/features/external-general-entities",false)
-   setFeature("http://xml.org/sax/features/external-parameter-entities",false)
+   // Some Android XML providers do not expose these optional flags; declaration rejection and resolver remain mandatory.
+   try{setFeature("http://xml.org/sax/features/external-general-entities",false)}catch(_:javax.xml.parsers.ParserConfigurationException){}
+   try{setFeature("http://xml.org/sax/features/external-parameter-entities",false)}catch(_:javax.xml.parsers.ParserConfigurationException){}
    isExpandEntityReferences=false
   }
   val parser=factory.newDocumentBuilder()

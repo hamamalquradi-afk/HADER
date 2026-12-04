@@ -1,0 +1,13 @@
+# HADER signing and safe update policy
+- APK installation requires same package and certificate for an in-place update. VersionCode must increase between releases. Debug keys generated on ephemeral runners can change.
+- V0.1.0 debug certificate SHA-256: aad1d6478cbca78826747cd2f20e5e751011aad8513da5a85e64aef9b6a1c957. Initial V0.2.0 candidate cert: 1e5bfe4c8ecf940baf461792e720284b472ff415202ad289c1d3dcacb39063e3. They differ; no claim of in-place upgrade.
+- Before storing real records, owner must control a dedicated persistent TEST signing keystore (separate from eventual Release key). Do not ask for or paste keystore/password into chat. Generate it in a trusted owner-controlled environment using Android/Java keytool, or use an existing secure dedicated test key. Store original plus encrypted backup offline under owner's control. Record SHA-256 certificate fingerprint using keytool -list -v -keystore <keystore>.
+- On GitHub HADER > Settings > Secrets and variables > Actions > New repository secret, owner enters five secrets:
+  - HADER_TEST_KEYSTORE_BASE64: base64 of complete binary keystore (not public).
+  - HADER_TEST_STORE_PASSWORD: store password.
+  - HADER_TEST_KEY_ALIAS: signing alias.
+  - HADER_TEST_KEY_PASSWORD: key password.
+  - HADER_TEST_CERT_SHA256: expected certificate SHA-256 hex (colons accepted).
+- Workflow uses these only in final APK verification/signing step, writes keystore to restricted runner temp file, removes it on exit. No key persisted in repo/artifact or printed. When all unset it uses ephemeral Android Debug; partially supplied config fails, no fallback. When configured, apksigner verifies signature and exact expected certificate; preserve original owner-controlled key. Tests use normal ephemeral debug signature; final APK is same compiled payload re-signed by dedicated test key.
+- First upgrade from a mismatched ephemeral key cannot be in-place. Before real data, after explicit owner permission, uninstall V0.1.0 test-only install once and install stable-signed candidate. Never uninstall an install containing real data without approved recovery/backup. No real records before stable key setup and device acceptance.
+- Final production Release key under owner control; keep separate from test key; never commit secret. Production migration and backup/recovery are future approved tasks. Limit GitHub Actions access to trusted maintainers, protect main and review workflows before adding secrets.
