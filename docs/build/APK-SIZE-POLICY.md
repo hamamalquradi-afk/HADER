@@ -21,6 +21,6 @@ Final Release APK: 3–8 MB; installed app: 8–20 MB. Seek the smallest feasibl
 | --- | --- | --- | ---: | ---: | --- | --- |
 | 01 | 0.1.0 | Debug | 814145 | 0.814145 | 836 KB app; 0.94 MB total (user report 2026-12-04) | Run 47360024562 / Artifact 15855381154 |
 | 02 (intermediate) | 0.2.0 | Debug | 2049818 | 2.049818 | PENDING | Run 47364786622 / Artifact 15857355163; superseded candidate |
-| 02 (acceptance candidate) | 0.2.0 | Debug | PENDING CI | PENDING | PENDING | HADER-P02-T001 hardening |
+| 02 (acceptance candidate) | 0.2.0 | Debug | 2083210 | 2.083210 | PENDING device test | Run 47366668096 / Artifact 15857826113 |
 
-No earlier APK exists to compare. This is the initial size baseline, not a prediction for the final feature-complete release. No runtime code, dependencies or optimization settings changed in T002.
+Phase 02 acceptance candidate increased by 1269065 bytes (1.269065 MB, 155.877%) versus Phase 01. This is a Debug build comparison, not a prediction for the feature-complete Release. Room runtime is the only new direct production dependency; compiler and test dependencies are build/test-only. No large images/fonts, heavy UI engine or XLSX library. Installed size pending physical measurement; no R8/resource shrinking until final Release.
