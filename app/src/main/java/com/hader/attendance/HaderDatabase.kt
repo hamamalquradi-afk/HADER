@@ -1,0 +1,97 @@
+package com.hader.attendance
+
+import android.content.Context
+import androidx.room.*
+
+@Entity(tableName="StudyGroups")
+data class StudyGroup(@PrimaryKey val id:String, val name:String, val ownerKey:String, val createdAt:Long)
+@Entity(tableName="Roles")
+data class Role(@PrimaryKey val id:String)
+@Entity(tableName="Permissions")
+data class Permission(@PrimaryKey val id:String)
+@Entity(tableName="Users", foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"]),ForeignKey(entity=Role::class,parentColumns=["id"],childColumns=["role"])], indices=[Index("groupId"),Index("role"),Index(value=["groupId","publicKey"],unique=true)])
+data class User(@PrimaryKey val id:String,val groupId:String,val name:String,val role:String,val publicKey:String?,val active:Boolean,val createdAt:Long)
+@Entity(tableName="Students",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("userId",unique=true),Index(value=["groupId","universityId"],unique=true),Index(value=["groupId","name"])])
+data class Student(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val universityId:String,val active:Boolean)
+@Entity(tableName="Teachers",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("userId",unique=true),Index(value=["groupId","name"])])
+data class Teacher(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val active:Boolean)
+@Entity(tableName="AcademicTerms",foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("groupId")])
+data class AcademicTerm(@PrimaryKey val id:String,val groupId:String,val name:String,val status:String,val createdAt:Long)
+@Entity(tableName="Subjects",foreignKeys=[ForeignKey(entity=AcademicTerm::class,parentColumns=["id"],childColumns=["termId"]),ForeignKey(entity=Teacher::class,parentColumns=["id"],childColumns=["teacherId"])],indices=[Index("termId"),Index("teacherId"),Index(value=["termId","name"],unique=true)])
+data class Subject(@PrimaryKey val id:String,val termId:String,val teacherId:String,val name:String,val active:Boolean)
+@Entity(tableName="Delegations",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=Permission::class,parentColumns=["id"],childColumns=["permissionId"]),ForeignKey(entity=Subject::class,parentColumns=["id"],childColumns=["subjectId"])],indices=[Index("userId"),Index("permissionId"),Index("subjectId")])
+data class Delegation(@PrimaryKey val id:String,val userId:String,val permissionId:String,val subjectId:String?,val active:Boolean,val createdAt:Long)
+@Entity(tableName="WeeklySchedules",foreignKeys=[ForeignKey(entity=AcademicTerm::class,parentColumns=["id"],childColumns=["termId"]),ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["actorId"])],indices=[Index("actorId"),Index(value=["termId","weekStart","revision"],unique=true)])
+data class WeeklySchedule(@PrimaryKey val id:String,val termId:String,val weekStart:String,val revision:Int,val status:String,val actorId:String,val updatedAt:Long)
+@Entity(tableName="Lectures",foreignKeys=[ForeignKey(entity=WeeklySchedule::class,parentColumns=["id"],childColumns=["scheduleId"]),ForeignKey(entity=Subject::class,parentColumns=["id"],childColumns=["subjectId"]),ForeignKey(entity=Teacher::class,parentColumns=["id"],childColumns=["teacherId"])],indices=[Index("scheduleId"),Index("subjectId"),Index("teacherId")])
+data class Lecture(@PrimaryKey val id:String,val scheduleId:String,val subjectId:String,val teacherId:String,val date:String,val startMinute:Int,val endMinute:Int,val room:String,val status:String)
+@Entity(tableName="DeviceBindings",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"])],indices=[Index("userId",unique=true),Index("publicKey",unique=true)])
+data class DeviceBinding(@PrimaryKey val id:String,val userId:String,val publicKey:String,val revision:Long,val updatedAt:Long)
+@Entity(tableName="AuditLogs",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["actorId"])],indices=[Index("actorId"),Index("createdAt")])
+data class AuditLog(@PrimaryKey val id:String,val actorId:String,val operation:String,val targetId:String,val reason:String,val createdAt:Long)
+@Entity(tableName="AttendanceSessions",foreignKeys=[ForeignKey(entity=Lecture::class,parentColumns=["id"],childColumns=["lectureId"])],indices=[Index("lectureId")])
+data class AttendanceSession(@PrimaryKey val id:String,val lectureId:String,val createdAt:Long,val status:String)
+@Entity(tableName="AttendanceRecords",foreignKeys=[ForeignKey(entity=AttendanceSession::class,parentColumns=["id"],childColumns=["sessionId"]),ForeignKey(entity=Student::class,parentColumns=["id"],childColumns=["studentId"])],indices=[Index("studentId"),Index(value=["sessionId","studentId"],unique=true)])
+data class AttendanceRecord(@PrimaryKey val id:String,val sessionId:String,val studentId:String,val status:String,val createdAt:Long)
+@Entity(tableName="EnrollmentChallenges",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"])],indices=[Index("userId")])
+data class EnrollmentChallenge(@PrimaryKey val id:String,val userId:String,val nonce:String,val expiresAt:Long,val consumed:Boolean)
+@Entity(tableName="OwnershipTransfers",foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"]),ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["candidateId"])],indices=[Index("groupId"),Index("candidateId")])
+data class OwnershipTransfer(@PrimaryKey val id:String,val groupId:String,val candidateId:String,val signedOffer:String,val status:String,val createdAt:Long)
+
+@Dao
+interface HaderDao {
+ @Insert fun group(v:StudyGroup)
+ @Insert(onConflict=OnConflictStrategy.IGNORE) fun roles(v:List<Role>)
+ @Insert(onConflict=OnConflictStrategy.IGNORE) fun permissions(v:List<Permission>)
+ @Insert fun user(v:User)
+ @Update fun updateUser(v:User)
+ @Query("SELECT * FROM Users WHERE publicKey=:key AND active=1") fun localUser(key:String):User?
+ @Query("SELECT * FROM Users WHERE id=:id") fun user(id:String):User?
+ @Query("SELECT * FROM StudyGroups WHERE id=:id") fun group(id:String):StudyGroup?
+ @Query("SELECT * FROM Users WHERE groupId=:g ORDER BY name") fun users(g:String):List<User>
+ @Insert fun student(v:Student)
+ @Update fun updateStudent(v:Student)
+ @Query("SELECT * FROM Students WHERE groupId=:g ORDER BY name COLLATE NOCASE, universityId") fun students(g:String):List<Student>
+ @Query("SELECT * FROM Students WHERE id=:id") fun student(id:String):Student?
+ @Query("SELECT * FROM Students WHERE userId=:id") fun studentForUser(id:String):Student?
+ @Insert fun teacher(v:Teacher)
+ @Update fun updateTeacher(v:Teacher)
+ @Query("SELECT * FROM Teachers WHERE groupId=:g ORDER BY name COLLATE NOCASE") fun teachers(g:String):List<Teacher>
+ @Query("SELECT * FROM Teachers WHERE id=:id") fun teacher(id:String):Teacher?
+ @Query("SELECT * FROM Teachers WHERE userId=:id") fun teacherForUser(id:String):Teacher?
+ @Insert fun term(v:AcademicTerm)
+ @Update fun updateTerm(v:AcademicTerm)
+ @Query("SELECT * FROM AcademicTerms WHERE groupId=:g ORDER BY createdAt DESC") fun terms(g:String):List<AcademicTerm>
+ @Query("SELECT * FROM AcademicTerms WHERE id=:id") fun term(id:String):AcademicTerm?
+ @Insert fun subject(v:Subject)
+ @Update fun updateSubject(v:Subject)
+ @Query("SELECT * FROM Subjects WHERE termId=:t ORDER BY name COLLATE NOCASE") fun subjects(t:String):List<Subject>
+ @Query("SELECT * FROM Subjects WHERE id=:id") fun subject(id:String):Subject?
+ @Insert fun delegation(v:Delegation)
+ @Update fun updateDelegation(v:Delegation)
+ @Query("SELECT * FROM Delegations WHERE userId=:u AND active=1") fun delegations(u:String):List<Delegation>
+ @Insert fun binding(v:DeviceBinding)
+ @Update fun updateBinding(v:DeviceBinding)
+ @Query("SELECT * FROM DeviceBindings WHERE userId=:u") fun binding(u:String):DeviceBinding?
+ @Insert fun schedule(v:WeeklySchedule)
+ @Update fun updateSchedule(v:WeeklySchedule)
+ @Query("SELECT * FROM WeeklySchedules WHERE termId=:t ORDER BY weekStart DESC, revision DESC") fun schedules(t:String):List<WeeklySchedule>
+ @Query("SELECT * FROM WeeklySchedules WHERE id=:id") fun schedule(id:String):WeeklySchedule?
+ @Insert fun lecture(v:Lecture)
+ @Update fun updateLecture(v:Lecture)
+ @Query("SELECT * FROM Lectures WHERE scheduleId=:s ORDER BY date,startMinute") fun lectures(s:String):List<Lecture>
+ @Query("SELECT * FROM Lectures WHERE id=:id") fun lecture(id:String):Lecture?
+ @Insert fun audit(v:AuditLog)
+ @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC LIMIT 500") fun audit(g:String):List<AuditLog>
+ @Insert fun challenge(v:EnrollmentChallenge)
+ @Update fun updateChallenge(v:EnrollmentChallenge)
+ @Query("SELECT * FROM EnrollmentChallenges WHERE id=:id") fun challenge(id:String):EnrollmentChallenge?
+ @Insert fun transfer(v:OwnershipTransfer)
+}
+@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class],version=1,exportSchema=true)
+abstract class HaderDatabase:RoomDatabase(){
+ abstract fun dao():HaderDao
+ companion object {
+  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").build()
+ }
+}

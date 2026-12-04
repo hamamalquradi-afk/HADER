@@ -1,0 +1,114 @@
+package com.hader.attendance
+
+import java.io.InputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import java.nio.charset.CodingErrorAction
+
+data class ImportRow(val name:String,val number:String)
+data class ImportIssue(val row:Int,val reason:String)
+data class ImportPreview(val rows:List<ImportRow>,val issues:List<ImportIssue>)
+object StudentImport {
+ private const val MAX=8*1024*1024
+ private fun bytes(input:InputStream,limit:Int=MAX):ByteArray {
+  val out=ByteArrayOutputStream();val buf=ByteArray(8192)
+  while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=limit){"الملف أكبر من الحد المسموح"};out.write(buf,0,n)}
+  return out.toByteArray()
+ }
+ fun read(input:InputStream,format:String,existing:Set<String>):ImportPreview{
+  val raw=bytes(input)
+  val table=when(format.lowercase()){ "csv"->csv(Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(raw)).toString().removePrefix("\uFEFF")); "xlsx"->xlsx(raw);else->error("الصيغ المدعومة CSV وXLSX فقط") }
+  require(table.isNotEmpty()){"الملف فارغ"}
+  val header=table.first().map{it.trim().lowercase(java.util.Locale.ROOT)}
+  val ni=header.indexOfFirst{it in listOf("name","full_name","الاسم","الاسم الكامل")}
+  val ii=header.indexOfFirst{it in listOf("university_id","student_id","الرقم الجامعي")}
+  require(ni>=0&&ii>=0){"العناوين المطلوبة: الاسم والرقم الجامعي أو name,university_id"}
+  val used=existing.toMutableSet();val rows=mutableListOf<ImportRow>();val issues=mutableListOf<ImportIssue>()
+  table.drop(1).forEachIndexed{i,line->
+   if(line.all{it.isBlank()})return@forEachIndexed
+   try{val name=Rules.name(line.getOrElse(ni){""});val no=Rules.universityId(line.getOrElse(ii){""});require(used.add(no)){"رقم جامعي مكرر"};rows.add(ImportRow(name,no))}
+   catch(e:IllegalArgumentException){issues.add(ImportIssue(i+2,e.message?:"صف غير صالح"))}
+  }
+  return ImportPreview(rows,issues)
+ }
+ internal fun csv(s:String):List<List<String>>{
+  val result=mutableListOf<List<String>>();val row=mutableListOf<String>();val cell=StringBuilder();var quoted=false;var closed=false;var i=0
+  fun finishCell(){require(row.size<128){"أعمدة كثيرة"};row.add(cell.toString());cell.setLength(0);closed=false}
+  fun finishRow(){finishCell();require(result.size<5001){"الحد 5000 صف بيانات"};result.add(row.toList());row.clear()}
+  while(i<s.length){val c=s[i++]
+   if(quoted){if(c=='"'){if(i<s.length&&s[i]=='"'){cell.append('"');i++}else{quoted=false;closed=true}}else cell.append(c)}
+   else when(c){
+    '"'->{require(cell.isEmpty()&&!closed){"علامة اقتباس غير صالحة"};quoted=true}
+    ','->finishCell()
+    '\r','\n'->{if(c=='\r'&&i<s.length&&s[i]=='\n')i++;finishRow()}
+    else->{require(!closed){"بيانات بعد الاقتباس"};cell.append(c)}
+   }
+   require(cell.length<=4096){"خلية طويلة"}
+  }
+  require(!quoted){"اقتباس غير مغلق"};if(cell.isNotEmpty()||row.isNotEmpty()||closed)finishRow()
+  return result
+ }
+ private fun xml(data:ByteArray):Element{
+  // Reject DTD/entity declarations before parsing, with XML parser hardening.
+  val value=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(data)).toString()
+  require(!value.contains("<!DOCTYPE",true)&&!value.contains("<!ENTITY",true)&&!value.contains('\u0000')){"XML غير آمن"}
+  val factory=DocumentBuilderFactory.newInstance().apply{
+   isNamespaceAware=true
+   setFeature("http://xml.org/sax/features/external-general-entities",false)
+   setFeature("http://xml.org/sax/features/external-parameter-entities",false)
+   isExpandEntityReferences=false
+  }
+  val parser=factory.newDocumentBuilder()
+  parser.setEntityResolver{_,_->throw org.xml.sax.SAXException("External entities forbidden")}
+  return parser.parse(ByteArrayInputStream(value.toByteArray(Charsets.UTF_8))).documentElement
+ }
+ private fun elements(e:Element,tag:String):List<Element>{
+  val n=e.getElementsByTagNameNS("*",tag);return (0 until n.length).map{n.item(it) as Element}
+ }
+ private fun text(e:Element,tag:String)=elements(e,tag).joinToString(""){it.textContent}
+ private fun xlsx(raw:ByteArray):List<List<String>>{
+  val files=mutableMapOf<String,ByteArray>();var total=0;var count=0
+  ZipInputStream(ByteArrayInputStream(raw)).use{zip->
+   while(true){val entry=zip.nextEntry?:break;require(++count<=256){"ملف XLSX معقد"}
+    val name=entry.name;require(!name.startsWith("/")&&!name.split('/').contains(".."))
+    val data=bytes(zip,MAX-total);total+=data.size
+    if(!entry.isDirectory&&name.endsWith(".xml")||!entry.isDirectory&&name.endsWith(".rels")){require(files.put(name,data)==null){"ملف مكرر داخل XLSX"}}
+    zip.closeEntry()
+   }
+  }
+  val workbook=xml(requireNotNull(files["xl/workbook.xml"]){"ملف XLSX تالف"})
+  val first=elements(workbook,"sheet").firstOrNull()?:error("لا توجد ورقة")
+  val rid=first.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships","id")
+  val rel=elements(xml(requireNotNull(files["xl/_rels/workbook.xml.rels"])),"Relationship").firstOrNull{it.getAttribute("Id")==rid}?:error("ورقة غير صالحة")
+  require(rel.getAttribute("TargetMode")!="External");val target=rel.getAttribute("Target")
+  val path=if(target.startsWith("/"))target.removePrefix("/") else "xl/"+target
+  require(path.startsWith("xl/worksheets/")&&!path.split('/').contains(".."))
+  val strings=files["xl/sharedStrings.xml"]?.let{elements(xml(it),"si").map{v->text(v,"t")}}?:emptyList()
+  val sheet=xml(requireNotNull(files[path]){"ورقة غير موجودة"})
+  val rows=elements(sheet,"row");require(rows.size<=5001)
+  val table=mutableListOf<List<String>>();var expected=1
+  rows.forEach{row->
+   val num=row.getAttribute("r").toIntOrNull()?:expected
+   require(num>=expected&&num<=5001)
+   while(expected<num){table.add(emptyList());expected++}
+   val cells=mutableListOf<String>();val seen=mutableSetOf<Int>()
+   elements(row,"c").forEach{c->
+    val ref=c.getAttribute("r");val col=ref.takeWhile{it in 'A'..'Z'}.fold(0){a,b->a*26+(b-'A'+1)}-1
+    require(col in 0..127&&seen.add(col)){"عمود غير صالح"}
+    while(cells.size<=col)cells.add("")
+    require(elements(c,"f").isEmpty()){"الصيغ الحسابية غير مدعومة؛ استخدم قيمًا نصية"}
+    val v=text(c,"v");cells[col]=when(c.getAttribute("t")){
+     "s"->strings.getOrNull(v.toIntOrNull()?:-1)?:error("نص مشترك غير صالح")
+     "inlineStr"->text(c,"t")
+     "str"->v
+     "", "n"->{require(v.isEmpty()||v.matches(Regex("[0-9]+"))){"استخدم تنسيق نص للرقم الجامعي"};v}
+     else->error("نوع خلية غير مدعوم")
+    };require(cells[col].length<=4096)
+   };table.add(cells);expected++
+  }
+  return table
+ }
+}

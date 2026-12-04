@@ -20,7 +20,7 @@ QA artifact: [15855635966](https://github.com/hamamalquradi-afk/HADER/actions/ru
 
 ## APK verification and delivery
 - Artifact: HADER-V0.1.0-debug, [15855381154](https://github.com/hamamalquradi-afk/HADER/actions/runs/47360024562/artifacts/15855381154), expiration 2027-03-04 15:00:37 UTC.
-- APK: HADER-V0.1.0-debug.apk, 814145 bytes (0.814145 MB, approximately 0.7764 MiB). First measured size baseline; installed size not measured.
+- APK: HADER-V0.1.0-debug.apk, 814145 bytes (0.814145 MB, approximately 0.7764 MiB). First measured size baseline; see device acceptance below.
 - APK SHA-256: bf30311e97bf7486b6d075b25c6b685d16d2334be6c311565b7c5829dd76b9d7.
 - Artifact ZIP: 808468 bytes, SHA-256 9e575d52b60972c2ef16efd2405c303c0997950885b1fe19a414e37a8919ff1b (distinct from APK hash).
 - Both downloaded ZIPs passed CRC checks and matched GitHub artifact digests; extracted APK passed ZIP CRC checks, contains AndroidManifest.xml and classes.dex, size and recomputed SHA-256 match CI.
@@ -28,6 +28,9 @@ QA artifact: [15855635966](https://github.com/hamamalquradi-afk/HADER/actions/ru
 - apksigner CI result: Verifies, v2 true, one signer, RSA 2048, C=US, O=Android, CN=Android Debug. Certificate SHA-256 aad1d6478cbca78826747cd2f20e5e751011aad8513da5a85e64aef9b6a1c957. This is not a production signing key.
 
 ## Status and limits
-PASS_BUILD_READY_FOR_DEVICE_TEST. Actual device installation and launch, offline launch, launcher label and installed size remain PENDING user test. This is only an Android scaffold, not a functional attendance system. Phase 02 remains locked until explicit user approval. Four phases total.
+PHASE_01_PASS. Device acceptance confirmed by user report; see below. This is only an Android scaffold, not a functional attendance system. Phase 02 authorized by HADER-P02-T001. Four phases total.
 Pinned Gradle and runner OS improve repeatability but runner image updates, action tags and ephemeral debug keys do not guarantee byte-identical APKs; new debug keys may require uninstall before installing another debug build. No production signing keys or real student records committed.
 T002 is a documentation-only update; use [skip ci] on this push to avoid rerunning the verified build. The APK is from the recovery commit, not the documentation commit. Size policy: [APK-SIZE-POLICY.md](APK-SIZE-POLICY.md).
+
+## Device acceptance (user report, 2026-12-04)
+Download, installation, launcher name, launch, correct version, offline launch and reopening all PASS. APK 814145 bytes; app 836 KB; data 40.96 KB; cache 61.44 KB; total 0.94 MB. User reports screenshots reviewed. No CI rerun needed. PHASE_01_PASS.
