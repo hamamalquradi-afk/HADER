@@ -178,17 +178,17 @@ class MainActivity:Activity(){
   if(busy)return;busy=true
   worker.execute{try{val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed)done(result)}}catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){if(restoring){restoring=false;home()}else error(e)}}}}
  }
- private fun form(title:String,fields:List<Pair<String,String>>,done:(List<String>)->Unit){
+ private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},done:(List<String>)->Unit){
   val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))}
   val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL}.also{layout.addView(it)}}
   val scroll=ScrollView(this).apply{addView(layout)}
   val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ"){_,_->if(!busy)done(edits.map{it.text.toString()})}.setNegativeButton("إلغاء",null).create()
   fun abandon(){
    val draft=edits.map{it.text.toString()}
-   if(draft==fields.map{it.second})return
+   if(draft==original)return
    AlertDialog.Builder(this).setMessage("تجاهل التعديلات غير المحفوظة؟")
-    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},done)}
-    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},done)}.show()
+    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,done)}
+    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,done)}.show()
   }
   dialog.setOnCancelListener{abandon()}
   dialog.show()
@@ -287,7 +287,7 @@ class MainActivity:Activity(){
   }){preview->
    screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW));note("صالحة: "+preview.rows.size+" • غير صالحة: "+preview.issues.size)
    listRows(preview.rows.map{it.name+" • "+it.number}+preview.issues.map{"صف "+it.row+": "+it.reason}){}
-   if(preview.rows.isNotEmpty())button("استيراد الصفوف الصالحة فقط"){confirm("تأكيد استيراد "+preview.rows.size+" طالبًا؟"){work({service.importStudents(preview.rows)}){n->Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show();students()}}}
+   if(preview.rows.isNotEmpty())button("استيراد الصفوف الصالحة فقط"){confirm("تأكيد استيراد "+preview.rows.size+" طالبًا؟"){work({service.importStudents(preview.rows)}){n->Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show();students(navigation.previous?.route?.query.orEmpty())}}}
   }
  }
  private fun teachers(q:String=""):Unit=work({service.teachers(q) to service.actor()?.role}){(items,role)->

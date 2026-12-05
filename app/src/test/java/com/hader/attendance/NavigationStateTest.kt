@@ -32,6 +32,12 @@ class NavigationStateTest {
   n.visit(Route(Page.SCHEDULE_DETAIL,term="t",id="new"))
   assertEquals(list,n.previous!!.route);n.visit(list);assertEquals(Page.HOME,n.previous!!.route.page)
  }
+ @Test fun homeRefreshPreservesScrollButHomeResetDropsChildren(){
+  val n=NavigationState();n.remember(Position(150,0,0))
+  assertEquals(150,n.visit(Route(Page.HOME)).position.scroll)
+  n.visit(Route(Page.STUDENTS));n.visit(Route(Page.HOME))
+  assertNull(n.previous);assertEquals(Position(),n.current.position)
+ }
  @Test fun restoreRejectsTransientRoute(){
   val n=NavigationState()
   try{n.restore(listOf(RouteEntry(Route(Page.HOME)),RouteEntry(Route(Page.IMPORT_PREVIEW))));fail("Transient preview restored")}

@@ -11,7 +11,7 @@ internal class NavigationState {
  val previous get()=entries.getOrNull(entries.lastIndex-1)
  fun remember(position:Position){entries[entries.lastIndex]=current.copy(position=position)}
  fun visit(route:Route):RouteEntry {
-  if(route.page==Page.HOME){entries.clear();entries.add(RouteEntry(route));return current}
+  if(route.page==Page.HOME){if(current.route!=route){entries.clear();entries.add(RouteEntry(route))};return current}
   if(current.route.page==route.page){
    if(current.route!=route)entries[entries.lastIndex]=RouteEntry(route)
    return current

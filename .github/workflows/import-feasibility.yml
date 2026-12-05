@@ -1,0 +1,86 @@
+name: HADER import feasibility (synthetic only)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engineering/import-spike/**'
+      - '.github/workflows/import-feasibility.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: 'Isolated probe API ${{ matrix.api }}'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Verify SDK and candidate model provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+          if [[ ! -s "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            set +o pipefail
+            yes | "$manager" --sdk_root="$sdk" --licenses
+            code=${PIPESTATUS[1]}
+            set -o pipefail
+            test "$code" -eq 0
+            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          bash engineering/import-spike/prepare-models.sh
+      - name: Resolve test-only dependencies and measure probe APK
+        working-directory: engineering/import-spike
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          gradle --no-daemon :probe:dependencies --configuration debugRuntimeClasspath | tee reports/dependencies.txt
+          gradle --no-daemon :probe:assembleDebug :probe:assembleDebugAndroidTest
+          python3 measure.py | tee reports/apk-size-and-abi.json
+          for group in com.tom-roush org.bouncycastle cz.adaptech.tesseract4android; do
+            find "$HOME/.gradle/caches/modules-2/files-2.1/$group" -type f \( -name '*.aar' -o -name '*.jar' -o -name '*.pom' \) -print0 | sort -z | xargs -0 -r sha256sum
+          done > reports/resolved-artifact-hashes.txt
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run actual PDF and Arabic OCR tests on emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: true
+          script: bash -euo pipefail -c 'cd engineering/import-spike; adb logcat -c; adb shell svc wifi disable || true; adb shell svc data disable || true; set +e; gradle --no-daemon :probe:connectedDebugAndroidTest; status=$?; adb logcat -d -s HaderSpike:I > reports/engine-metrics.txt; cat reports/engine-metrics.txt; exit "$status"'
+      - name: Publish synthetic measurements and test XML (no APKs)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-import-spike-api${{ matrix.api }}
+          path: |
+            engineering/import-spike/reports/
+            engineering/import-spike/probe/build/outputs/androidTest-results/
+          if-no-files-found: warn
