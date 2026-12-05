@@ -34,7 +34,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun boundUsers():Set<String>{val a=requireAccess("STUDENTS");return d.activeBindingUsers(a.groupId).toSet()}
  fun canApproveSchedule():Boolean=scope(current(),"SCHEDULES")
  fun groupName():String=d.group(current().groupId)?.name.orEmpty()
- fun students(q:String=""):List<Student>{val a=requireAccess("STUDENTS");return d.students(a.groupId).filter{Rules.matches(it.name,it.universityId,q)}}
+ fun students(q:String=""):List<Student>{val a=requireAccess("STUDENTS");return Rules.sortedNames(d.students(a.groupId).filter{Rules.matches(it.name,it.universityId,q)},{it.name},{it.universityId})}
  fun myStudent():Student?{val a=current();require(a.role==Rules.STUDENT);return d.studentForUser(a.id)}
  fun bindingStatus(userId:String):Boolean{val a=current();require(a.id==userId||a.role==Rules.OWNER||a.role==Rules.DEPUTY&&Rules.allowed(a.role,"STUDENTS",d.delegations(a.id).map{it.permissionId to it.subjectId}));require(d.user(userId)?.groupId==a.groupId);return d.binding(userId)?.active==true&&d.user(userId)?.active==true}
  private fun addStudent(a:User,name:String,number:String,checkDuplicate:Boolean=true):Student {
@@ -60,8 +60,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   rows.forEach{Rules.name(it.name);require(used.add(Rules.universityId(it.number))){"رقم جامعي مكرر"}}
   rows.forEach{addStudent(a,it.name,it.number,false)};rows.size
  }
- fun teachers(q:String=""):List<Teacher>{val a=requireAccess("TEACHERS");return d.teachers(a.groupId).filter{Rules.matches(it.name,"",q)}}
- fun teacherChoices():List<Teacher>{val a=current();require(canManage("SUBJECTS")||canManage("TEACHERS"));return d.teachers(a.groupId).filter{it.active}}
+ fun teachers(q:String=""):List<Teacher>{val a=requireAccess("TEACHERS");return Rules.sortedNames(d.teachers(a.groupId).filter{Rules.matches(it.name,"",q)},{it.name},{it.id})}
+ fun teacherChoices():List<Teacher>{val a=current();require(canManage("SUBJECTS")||canManage("TEACHERS")||canManage("SCHEDULES"));return d.teachers(a.groupId).filter{it.active}}
  fun addTeacher(name:String)=tx{
   val a=requireAccess("TEACHERS");val n=Rules.name(name);val u=User(id(),a.groupId,n,Rules.TEACHER,null,true,now());d.user(u)
   Teacher(id(),u.id,a.groupId,n,true).also{d.teacher(it);audit(a,"CREATE_TEACHER",it.id)}
@@ -94,7 +94,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return when(a.role){
    Rules.OWNER->d.subjects(tid)
    Rules.DEPUTY->d.subjects(tid).filter{Rules.allowed(a.role,"SUBJECTS",d.delegations(a.id).map{it.permissionId to it.subjectId},it.id)||Rules.allowed(a.role,"SCHEDULES",d.delegations(a.id).map{it.permissionId to it.subjectId},it.id)}
-   Rules.TEACHER->d.subjects(tid).filter{it.teacherId==d.teacherForUser(a.id)?.id}
+   Rules.TEACHER->d.subjects(tid).filter{subject->val teacher=d.teacherForUser(a.id)?.id;subject.teacherId==teacher||d.schedules(tid).filter{it.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==subject.id&&l.teacherId==teacher}}}
    else->d.subjects(tid)
   }
  }
@@ -122,33 +122,46 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun newSchedule(tid:String,week:LocalDate,copyPrevious:Boolean)=tx{
   val a=current();require(canManage("SCHEDULES"));termFor(a,tid,true);require(Rules.week(week)==week)
   val all=d.schedules(tid);val rev=(all.filter{it.weekStart==week.toString()}.maxOfOrNull{it.revision}?:0)+1
+  require(d.approvedForGroup(a.groupId,week.toString()).isEmpty()){"يوجد جدول معتمد؛ انسخه للتعديل"}
   val s=WeeklySchedule(id(),tid,week.toString(),rev,"DRAFT",a.id,now());d.schedule(s)
   if(copyPrevious)all.firstOrNull{it.weekStart==week.minusDays(7).toString()&&it.status=="APPROVED"}?.let{old->
-   d.lectures(old.id).filter{it.status!="CANCELLED"&&d.subject(it.subjectId)?.active==true&&scope(a,"SCHEDULES",it.subjectId)}.forEach{l->d.lecture(l.copy(id=id(),scheduleId=s.id,date=LocalDate.parse(l.date).plusDays(7).toString(),teacherId=requireNotNull(d.subject(l.subjectId)).teacherId))}
+   d.lectures(old.id).filter{it.status!="CANCELLED"&&d.subject(it.subjectId)?.active==true&&scope(a,"SCHEDULES",it.subjectId)}.forEach{l->d.lecture(l.copy(id=id(),logicalId=id(),scheduleId=s.id,date=LocalDate.parse(l.date).plusDays(7).toString(),teacherId=requireNotNull(d.subject(l.subjectId)).teacherId))}
   };audit(a,"CREATE_SCHEDULE",s.id);s
+ }
+ fun reviseApproved(scheduleId:String)=tx{
+  val a=requireAccess("SCHEDULES");val old=requireNotNull(d.schedule(scheduleId));termFor(a,old.termId,true)
+  require(old.status=="APPROVED"&&d.approvedForGroup(a.groupId,old.weekStart).singleOrNull()?.id==old.id){"الجدول ليس النسخة الحالية"}
+  val rev=d.schedules(old.termId).filter{it.weekStart==old.weekStart}.maxOf{it.revision}+1
+  val draft=WeeklySchedule(id(),old.termId,old.weekStart,rev,"DRAFT",a.id,now(),old.id);d.schedule(draft)
+  d.lectures(old.id).forEach{d.lecture(it.copy(id=id(),scheduleId=draft.id))}
+  audit(a,"REVISE_SCHEDULE",draft.id,old.id);draft
  }
  fun lectures(scheduleId:String):List<Lecture>{
   val a=current();val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId)
-  require(s.status=="APPROVED"||a.role==Rules.OWNER||a.role==Rules.DEPUTY&&Rules.allowed(a.role,"SCHEDULES",d.delegations(a.id).map{it.permissionId to it.subjectId}))
+  require(s.status=="APPROVED"||a.role==Rules.OWNER||a.role==Rules.DEPUTY&&canManage("SCHEDULES"))
   return d.lectures(scheduleId).filter{
    (a.role!=Rules.TEACHER||it.teacherId==d.teacherForUser(a.id)?.id)&&(a.role!=Rules.DEPUTY||s.status=="APPROVED"||scope(a,"SCHEDULES",it.subjectId))
   }
  }
- fun putLecture(scheduleId:String,lectureId:String?,subjectId:String,date:LocalDate,start:Int,end:Int,room:String,status:String)=tx{
+ fun putLecture(scheduleId:String,lectureId:String?,subjectId:String,date:LocalDate,start:Int,end:Int,room:String,status:String,teacherId:String?=null)=tx{
   val a=requireAccess("SCHEDULES",subjectId);val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
   val sub=requireNotNull(d.subject(subjectId));require(sub.termId==s.termId&&sub.active)
   require(Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&end>start){"تاريخ أو وقت غير صالح"}
   require(status in listOf("SCHEDULED","CANCELLED","MAKEUP"))
-  val l=Lecture(lectureId?:id(),s.id,sub.id,sub.teacherId,date.toString(),start,end,room.take(100),status)
+  val oldLecture=lectureId?.let{requireNotNull(d.lecture(it))};val teacher=teacherId?:oldLecture?.teacherId?:sub.teacherId
+  require(d.teacher(teacher)?.let{it.groupId==a.groupId&&it.active}==true){"الدكتور غير صالح"}
+  val rowId=lectureId?:id();val l=Lecture(rowId,s.id,sub.id,teacher,date.toString(),start,end,room.take(100),status,oldLecture?.logicalId?:rowId)
   if(lectureId==null)d.lecture(l) else {val old=requireNotNull(d.lecture(lectureId));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);d.updateLecture(l)}
   d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,if(status=="CANCELLED")"CANCEL_LECTURE" else "EDIT_LECTURE",l.id)
  }
  fun approve(scheduleId:String)=tx{
   val a=requireAccess("SCHEDULES");val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
-  val list=d.lectures(s.id).filter{it.status!="CANCELLED"}
-  require(list.isNotEmpty()){"الجدول فارغ"}
+  val allLectures=d.lectures(s.id);val list=allLectures.filter{it.status!="CANCELLED"}
+  require(allLectures.isNotEmpty()){"الجدول فارغ"}
+  val current=d.approvedForGroup(a.groupId,s.weekStart)
+  require(if(s.baseScheduleId==null)current.isEmpty() else current.singleOrNull()?.id==s.baseScheduleId){"المسودة قديمة؛ انسخ الجدول الحالي"}
   for(i in list.indices)for(j in i+1 until list.size){val x=list[i];val y=list[j];require(x.date!=y.date||!Rules.overlap(x.startMinute,x.endMinute,y.startMinute,y.endMinute)){"تعارض المحاضرات"}}
-  d.schedules(s.termId).filter{it.weekStart==s.weekStart&&it.status=="APPROVED"}.forEach{d.updateSchedule(it.copy(status="SUPERSEDED"))}
+  current.forEach{d.updateSchedule(it.copy(status="SUPERSEDED"))}
   d.updateSchedule(s.copy(status="APPROVED",actorId=a.id,updatedAt=now()));audit(a,"APPROVE_SCHEDULE",s.id)
  }
  fun challenge(userId:String)=tx {

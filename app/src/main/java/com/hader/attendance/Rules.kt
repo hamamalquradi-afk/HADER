@@ -21,5 +21,14 @@ object Rules {
  fun overlap(aStart:Int,aEnd:Int,bStart:Int,bEnd:Int)=aStart<bEnd&&bStart<aEnd
  fun name(value:String)=value.trim().also{require(it.isNotEmpty()&&it.length<=200){"الاسم مطلوب (200 حرف كحد أقصى)"}}
  fun universityId(value:String)=value.trim().also{require(it.isNotEmpty()&&it.length<=80&&it.none{c->c.isISOControl()}){"رقم جامعي غير صالح"}}
- fun matches(name:String,id:String,query:String)=name.lowercase(Locale.ROOT).contains(query.trim().lowercase(Locale.ROOT))||id.contains(query.trim(),true)
+ fun normalized(value:String):String=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").replace('ٱ','ا').replace("ـ","").lowercase(Locale.ROOT).trim()
+ fun matches(name:String,id:String,query:String)=normalized(name).contains(normalized(query))||id.contains(query.trim(),true)
+ fun <T> sortedNames(items:List<T>,name:(T)->String,tie:(T)->String):List<T>{
+  val collator=java.text.Collator.getInstance(Locale.forLanguageTag("ar")).apply{strength=java.text.Collator.PRIMARY}
+  return items.sortedWith(Comparator{a,b->val n=collator.compare(normalized(name(a)),normalized(name(b)));if(n!=0)n else tie(a).compareTo(tie(b))})
+ }
+ fun nextFriday(now:java.time.ZonedDateTime):java.time.ZonedDateTime{
+  val day=now.toLocalDate().with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY));val at=day.atTime(9,0).atZone(now.zone)
+  return if(at.isAfter(now))at else day.plusWeeks(1).atTime(9,0).atZone(now.zone)
+ }
 }

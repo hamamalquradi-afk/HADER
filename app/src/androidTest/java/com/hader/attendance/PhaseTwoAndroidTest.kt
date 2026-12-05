@@ -83,7 +83,7 @@ class PhaseTwoAndroidTest {
     old.execSQL("INSERT INTO DeviceBindings VALUES('b','u',?,1,1)",arrayOf(key.publicKey))
     old.version=1
    }
-   val migrated=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2).build()
+   val migrated=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2,HaderDatabase.MIGRATION_2_3).build()
    try{assertEquals("00001",Administration(migrated,key).students().single().universityId);assertTrue(migrated.dao().binding("u")!!.active);assertTrue(migrated.dao().revocations("u").isEmpty())}finally{migrated.close()}
   }finally{context.deleteDatabase(name)}
  }
@@ -95,5 +95,38 @@ class PhaseTwoAndroidTest {
    "xl/worksheets/sheet1.xml" to """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>university_id</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>أحمد</t></is></c><c r="B2" t="inlineStr"><is><t>0007</t></is></c></row></sheetData></worksheet>"""
   ).forEach{(n,v)->zip.putNextEntry(java.util.zip.ZipEntry(n));zip.write(v.toByteArray(Charsets.UTF_8));zip.closeEntry()}}
   val preview=StudentImport.read(bytes.toByteArray().inputStream(),"xlsx",emptySet());assertEquals(ImportRow("أحمد","0007"),preview.rows.single())
+ }
+ @Test fun sameWeekRevisionAndStaleDraft(){
+  val t=svc.createTerm("Term");val a=svc.addTeacher("A");val b=svc.addTeacher("B");val sub=svc.addSubject(t.id,a.id,"Subject");val w=Rules.week(LocalDate.now())
+  val old=svc.newSchedule(t.id,w,false);svc.putLecture(old.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(old.id,null,sub.id,w,540,600,"","SCHEDULED");svc.approve(old.id)
+  val original=svc.lectures(old.id);val draft=svc.reviseApproved(old.id);val stale=svc.reviseApproved(old.id);val copy=svc.lectures(draft.id)
+  assertEquals(original.map{it.logicalId},copy.map{it.logicalId});assertNotEquals(original.first().id,copy.first().id)
+  svc.putLecture(draft.id,copy.first().id,sub.id,w,480,540,"","CANCELLED",b.id)
+  svc.putLecture(draft.id,copy.last().id,sub.id,w,550,600,"","SCHEDULED",b.id)
+  svc.putLecture(draft.id,null,sub.id,w,600,660,"","MAKEUP",a.id);svc.approve(draft.id)
+  assertEquals("SUPERSEDED",db.dao().schedule(old.id)!!.status);assertEquals("SCHEDULED",svc.lectures(old.id).first().status)
+  assertEquals(b.id,svc.lectures(draft.id).first().teacherId);assertEquals(3,svc.lectures(draft.id).size)
+  assertThrows(IllegalArgumentException::class.java){svc.approve(stale.id)}
+  assertThrows(IllegalArgumentException::class.java){svc.putLecture(old.id,original.first().id,sub.id,w,480,540,"","CANCELLED")}
+  assertEquals(1,db.dao().approvedForGroup(svc.actor()!!.groupId,w.toString()).size)
+ }
+ @Test fun arabicCollationAndSearch500(){
+  svc.importStudents((1..500).map{ImportRow(if(it==1)"أَحمد" else if(it==2)"باسم" else "ياسر "+it,it.toString().padStart(5,'0'))})
+  assertEquals("أَحمد",svc.students().first().name);assertEquals("باسم",svc.students()[1].name);assertEquals("أَحمد",svc.students("احمد").single().name)
+ }
+ @Test fun tamperedExpiredWrongDevice(){
+  val st=svc.addStudent("Synthetic","001");val (remote,_)=other();val (wrong,_)=other()
+  val c=svc.challengeText(st.userId);val p=remote.proof(c).split("|")
+  val expired=db.dao().challenge(p[0])!!;db.dao().updateChallenge(expired.copy(expiresAt=0))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],p[3],false)}
+  val c2=svc.challengeText(st.userId);val p2=remote.proof(c2).split("|");val grant=svc.approveDevice(p2[0],p2[1],p2[2],p2[3],false)
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant+"x",p2[0],svc.ownerFingerprint())}
+  assertThrows(Exception::class.java){wrong.acceptGrant(grant,p2[0],svc.ownerFingerprint())}
+  assertNull(wrong.actor());assertNull(remote.actor())
+ }
+ @Test fun differentGroupIsolation(){
+  val (other,_)=other();other.createGroup("Other","Owner")
+  val s=svc.addStudent("Private synthetic","0001");assertTrue(other.students().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){other.updateStudent(s.id,"No","0001",true)}
  }
 }

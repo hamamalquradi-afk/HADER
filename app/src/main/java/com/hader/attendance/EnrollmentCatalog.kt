@@ -21,7 +21,7 @@ internal object EnrollmentCatalog {
   val terms=d.terms(groupId).filter{it.status=="ACTIVE"||it.id in scopedTerms}
   val subjects=terms.flatMap{d.subjects(it.id)}.filter{
    when(u.role){
-    Rules.TEACHER->it.teacherId==teacherId
+    Rules.TEACHER->it.teacherId==teacherId||d.schedules(it.termId).filter{s->s.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==it.id&&l.teacherId==teacherId}}
     Rules.DEPUTY->scope.isEmpty()||grants.any{g->g.permissionId in listOf("SUBJECTS","SCHEDULES")&&(g.subjectId==null||g.subjectId==it.id)}
     else->true
    }
@@ -40,7 +40,7 @@ internal object EnrollmentCatalog {
    "terms" to array(terms.map{obj("id" to it.id,"name" to it.name,"status" to it.status,"createdAt" to it.createdAt)}),
    "subjects" to array(subjects.map{obj("id" to it.id,"termId" to it.termId,"teacherId" to it.teacherId,"name" to it.name,"active" to it.active)}),
    "schedules" to array(schedules.map{obj("id" to it.id,"termId" to it.termId,"weekStart" to it.weekStart,"revision" to it.revision,"actorId" to it.actorId,"updatedAt" to it.updatedAt)}),
-   "lectures" to array(lectures.map{obj("id" to it.id,"scheduleId" to it.scheduleId,"subjectId" to it.subjectId,"teacherId" to it.teacherId,"date" to it.date,"start" to it.startMinute,"end" to it.endMinute,"room" to it.room,"status" to it.status)})
+   "lectures" to array(lectures.map{obj("id" to it.id,"scheduleId" to it.scheduleId,"subjectId" to it.subjectId,"teacherId" to it.teacherId,"date" to it.date,"start" to it.startMinute,"end" to it.endMinute,"room" to it.room,"status" to it.status,"logicalId" to it.logicalId)})
   )
  }
  fun install(d:HaderDao,g:String,u:User,j:JSONObject){
@@ -60,7 +60,7 @@ internal object EnrollmentCatalog {
   require(terms.count{it.getString("status")=="ACTIVE"}<=1)
   terms.forEach{v->val status=v.getString("status");require(status in listOf("ACTIVE","CLOSED","ARCHIVED"));d.term(AcademicTerm(v.getString("id"),g,Rules.name(v.getString("name")),status,v.getLong("createdAt")))}
   subjects.forEach{v->
-   val tid=v.getString("teacherId");require(u.role!=Rules.TEACHER||tid==d.teacherForUser(u.id)?.id)
+   val tid=v.getString("teacherId");require(d.teacher(tid)!=null)
    d.subject(Subject(v.getString("id"),v.getString("termId"),tid,Rules.name(v.getString("name")),v.getBoolean("active")))
   }
   schedules.forEach{v->val week=LocalDate.parse(v.getString("weekStart"));require(Rules.week(week)==week)
@@ -72,7 +72,7 @@ internal object EnrollmentCatalog {
    val date=LocalDate.parse(v.getString("date"));val start=v.getInt("start");val end=v.getInt("end");val status=v.getString("status");val teacher=v.getString("teacherId")
    require(sub.termId==s.termId&&Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&start<end&&status in listOf("SCHEDULED","MAKEUP","CANCELLED"))
    require(u.role!=Rules.TEACHER||teacher==d.teacherForUser(u.id)?.id)
-   d.lecture(Lecture(v.getString("id"),s.id,sub.id,teacher,date.toString(),start,end,v.getString("room").take(100),status))
+   d.lecture(Lecture(v.getString("id"),s.id,sub.id,teacher,date.toString(),start,end,v.getString("room").take(100),status,v.optString("logicalId",v.getString("id"))))
   }
  }
 }

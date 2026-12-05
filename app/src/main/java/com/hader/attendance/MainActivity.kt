@@ -218,6 +218,7 @@ class MainActivity:Activity(){
  }
  private fun scheduleDetail(s:WeeklySchedule):Unit=work({Triple(service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())}){(ls,ss,approve)->
   screen("جدول "+s.weekStart);note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
+  if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
   listRows(ls.map{l->(ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
  }
@@ -226,7 +227,11 @@ class MainActivity:Activity(){
  private fun editLecture(s:WeeklySchedule,l:Lecture?,ss:List<Subject>){
   val active=ss.filter{it.active};choose("المادة",active.map{it.name}){i->
    val sub=active[i];form("المحاضرة",listOf("التاريخ YYYY-MM-DD" to (l?.date?:s.weekStart),"البداية HH:mm" to (l?.let{time(it.startMinute)}?:"08:00"),"النهاية HH:mm" to (l?.let{time(it.endMinute)}?:"09:00"),"القاعة" to (l?.room?:""))){v->
-    choose("الحالة",listOf("عادية","تعويضية","ملغاة")){a->work({service.putLecture(s.id,l?.id,sub.id,LocalDate.parse(v[0]),Rules.minute(v[1]),Rules.minute(v[2]),v[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[a])}){scheduleDetail(s)}}
+    choose("الحالة",listOf("عادية","تعويضية","ملغاة")){a->
+     work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->
+      work({service.putLecture(s.id,l?.id,sub.id,LocalDate.parse(v[0]),Rules.minute(v[1]),Rules.minute(v[2]),v[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[a],ts[k].id)}){scheduleDetail(s)}
+     }}
+    }
    }
   }
  }

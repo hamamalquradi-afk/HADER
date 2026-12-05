@@ -71,10 +71,13 @@ object StudentImport {
  }
  private fun text(e:Element,tag:String)=elements(e,tag).joinToString(""){it.textContent}
  private fun xlsx(raw:ByteArray):List<List<String>>{
-  val files=mutableMapOf<String,ByteArray>();var total=0;var count=0
+  require(raw.size>=22&&raw[0]==80.toByte()&&raw[1]==75.toByte()){"ملف XLSX تالف"}
+  val end=(raw.size-22 downTo maxOf(0,raw.size-65557)).firstOrNull{i->raw[i]==80.toByte()&&raw[i+1]==75.toByte()&&raw[i+2]==5.toByte()&&raw[i+3]==6.toByte()&&i+22+(raw[i+20].toInt() and 255)+256*(raw[i+21].toInt() and 255)==raw.size}
+  require(end!=null){"أرشيف XLSX ناقص"}
+  val files=mutableMapOf<String,ByteArray>();val names=mutableSetOf<String>();var total=0;var count=0
   ZipInputStream(ByteArrayInputStream(raw)).use{zip->
    while(true){val entry=zip.nextEntry?:break;require(++count<=256){"ملف XLSX معقد"}
-    val name=entry.name;require(!name.startsWith("/")&&!name.split('/').contains(".."))
+    val name=entry.name;require(names.add(name)&&!name.startsWith("/")&&!name.split('/').contains(".."))
     val data=bytes(zip,MAX-total);total+=data.size
     if(!entry.isDirectory&&name.endsWith(".xml")||!entry.isDirectory&&name.endsWith(".rels")){require(files.put(name,data)==null){"ملف مكرر داخل XLSX"}}
     zip.closeEntry()

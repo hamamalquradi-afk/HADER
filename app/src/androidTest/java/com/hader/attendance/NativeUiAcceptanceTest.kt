@@ -1,0 +1,59 @@
+package com.hader.attendance
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class NativeUiAcceptanceTest {
+ private val inst get()=InstrumentationRegistry.getInstrumentation()
+ private val automation get()=inst.uiAutomation
+ private fun nodes(root:AccessibilityNodeInfo?):List<AccessibilityNodeInfo>{
+  if(root==null)return emptyList()
+  return listOf(root)+(0 until root.childCount).flatMap{nodes(root.getChild(it))}
+ }
+ private fun waitNode(predicate:(AccessibilityNodeInfo)->Boolean):AccessibilityNodeInfo {
+  val end=android.os.SystemClock.elapsedRealtime()+15000
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   nodes(automation.rootInActiveWindow).firstOrNull(predicate)?.let{return it}
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("Expected UI node not found")
+ }
+ private fun text(s:String)=waitNode{it.text?.toString()==s}
+ private fun click(s:String){val node=text(s);assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))}
+ private fun enter(index:Int,value:String){
+  val end=android.os.SystemClock.elapsedRealtime()+10000
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   val edits=nodes(automation.rootInActiveWindow).filter{it.className=="android.widget.EditText"}
+   if(edits.size>index){
+    assertTrue(edits[index].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value)}));return
+   }
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("EditText missing")
+ }
+ @Test fun firstLaunchCreateGroupAndStudent(){
+  val c=inst.targetContext
+  // Fresh emulator installation; only synthetic records, no clear-data on a user device.
+  assertFalse(c.getDatabasePath("hader.db").exists())
+  if(android.os.Build.VERSION.SDK_INT>=33){
+   automation.executeShellCommand("pm grant "+c.packageName+" android.permission.POST_NOTIFICATIONS").close()
+  }
+  val activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  try{
+   text("الانضمام إلى مجموعة موجودة")
+   click("إنشاء مجموعة دراسية جديدة")
+   enter(0,"QA Group");enter(1,"QA Owner");click("حفظ")
+   click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"00007");click("حفظ")
+   waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("الرئيسية");text("إدارة الجداول")
+   inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
+  }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
+ }
+}

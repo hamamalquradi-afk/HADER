@@ -18,8 +18,7 @@ class FridayReminder:BroadcastReceiver(){
  }
  companion object{
   fun schedule(c:Context){
-   val now=ZonedDateTime.now();var date=now.toLocalDate().with(java.time.temporal.TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY))
-   var time=date.atTime(9,0).atZone(now.zone);if(!time.isAfter(now)){date=date.plusWeeks(1);time=date.atTime(9,0).atZone(now.zone)}
+   val time=Rules.nextFriday(ZonedDateTime.now())
    val pi=PendingIntent.getBroadcast(c,22,Intent(c,FridayReminder::class.java).setAction("com.hader.attendance.FRIDAY"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
    c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,time.toInstant().toEpochMilli(),pi)
   }
