@@ -27,3 +27,5 @@ Phase 02 acceptance candidate increased by 1269065 bytes (1.269065 MB, 155.877%)
 
 ## T002 size review
 Baseline APK 2083210 bytes; compressed DEX 2052718 bytes, resources 2385, other entries 19597; remaining bytes are container/signature overhead. No new runtime dependencies. T002 candidate size and delta PENDING until verified APK from retry run 47514451588. Do not substitute the ZIP size or earlier candidate measurement.
+
+T002 verified TEST-ONLY APK: 2090330 bytes (2.090330 MB), run 47514451588 artifact 15930720600, +7120 bytes/+0.34178% vs T001; DEX compressed +7119 bytes, resources unchanged 2385 bytes. No added runtime dependencies. Installed size pending physical device test.
