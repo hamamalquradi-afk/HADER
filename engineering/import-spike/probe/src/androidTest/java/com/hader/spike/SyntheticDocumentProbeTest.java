@@ -35,7 +35,7 @@ public class SyntheticDocumentProbeTest {
   for(int i=0;i<args.length;i+=2)s.addRegion((String)args[i],(RectF)args[i+1]);return s;
  }
  private String cell(PDFTextStripperByArea s,String key){return s.getTextForRegion(key).trim();}
- private String arabic(PDFTextStripperByArea s,String key){return EngineProbeTest.visualArabicCell(cell(s,key));}
+ private String arabic(PDFTextStripperByArea s,String key,EngineProbeTest.ArabicOrder order){return EngineProbeTest.profileCell(cell(s,key),order);}
  private String pageText(PDDocument doc,int page)throws IOException{
   PDFTextStripper s=new PDFTextStripper();s.setStartPage(page);s.setEndPage(page);return s.getText(doc).trim();
  }
@@ -49,6 +49,7 @@ public class SyntheticDocumentProbeTest {
    for(int p=0;p<2;p++){
     PdfDocument.Page pg=page(pdf,p+1);Canvas c=pg.getCanvas();
     text(c,"SYNTHETIC ROSTER / PAGE "+(p+1),20,35);
+    EngineProbeTest.rtl(c,"كشف تجريبي",370,38,330,22);
     line(c,10,80,710,80);line(c,10,160,710,160);line(c,10,240,710,240);
     line(c,110,80,110,240);line(c,250,80,250,240);
     for(int row=0;row<2;row++){
@@ -78,9 +79,10 @@ public class SyntheticDocumentProbeTest {
      PDFTextStripperByArea s=regions("n0",new RectF(250,80,710,160),"n1",new RectF(250,160,710,240),
        "i0",new RectF(110,80,250,160),"i1",new RectF(110,160,250,240));
      s.extractRegions(d.getPage(p));
+     EngineProbeTest.ArabicOrder order=EngineProbeTest.pageOrder(d.getPage(p),new RectF(360,35,710,79),"كشف تجريبي");
      for(int row=0;row<2;row++){
       int i=p*2+row;
-      String name=arabic(s,"n"+row),id=cell(s,"i"+row);
+      String name=arabic(s,"n"+row,order),id=cell(s,"i"+row);
       assertEquals(names[i],name);assertEquals(ids[i],id);
       acceptedCandidates.add(name+"|"+id);
      }
@@ -102,6 +104,7 @@ public class SyntheticDocumentProbeTest {
   File f=new File(context().getCacheDir(),"synthetic-timetable.pdf");
   try{
    PdfDocument pdf=new PdfDocument();PdfDocument.Page pg=page(pdf,1);Canvas c=pg.getCanvas();
+   EngineProbeTest.rtl(c,"جدول تجريبي",370,20,330,22);
    line(c,10,80,710,80);line(c,10,240,710,240);
    line(c,10,160,580,160); // No separator across merged day cell.
    line(c,10,80,10,240);line(c,120,80,120,240);line(c,580,80,580,240);line(c,710,80,710,240);
@@ -115,8 +118,9 @@ public class SyntheticDocumentProbeTest {
       "time0",new RectF(10,80,120,160),"time1",new RectF(10,160,120,240),
       "subject0",new RectF(120,80,580,160),"subject1",new RectF(120,160,580,240));
     s.extractRegions(d.getPage(0));
-    assertEquals("يوم السبت",arabic(s,"day"));assertEquals("08:00",cell(s,"time0"));assertEquals("10:00",cell(s,"time1"));
-    assertEquals("مادة تجريبية ألف",arabic(s,"subject0"));assertEquals("مادة تجريبية باء",arabic(s,"subject1"));
+    EngineProbeTest.ArabicOrder order=EngineProbeTest.pageOrder(d.getPage(0),new RectF(360,10,710,79),"جدول تجريبي");
+    assertEquals("يوم السبت",arabic(s,"day",order));assertEquals("08:00",cell(s,"time0"));assertEquals("10:00",cell(s,"time1"));
+    assertEquals("مادة تجريبية ألف",arabic(s,"subject0",order));assertEquals("مادة تجريبية باء",arabic(s,"subject1",order));
     try{EngineProbeTest.visualArabicCell("مادة 001-A");fail("Mixed cell cannot be blindly reversed");}catch(IllegalArgumentException expected){}
     android.util.Log.i("HaderSpike","Synthetic merged timetable exact fixed cells=5; mixed cell requires review");
    }

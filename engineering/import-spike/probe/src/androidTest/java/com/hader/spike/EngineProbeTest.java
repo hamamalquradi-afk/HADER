@@ -49,6 +49,25 @@ public class EngineProbeTest {
   String[] words=clean.split(" ");java.util.Collections.reverse(java.util.Arrays.asList(words));
   return String.join(" ",words);
  }
+ // Known-template anchor, NOT an OS-dependent rule or a comparison against
+ // expected roster data. A profile without a decisive reference is REVIEW.
+ enum ArabicOrder { LOGICAL, VISUAL_WORDS }
+ static ArabicOrder detectOrder(String observed,String reference){
+  String raw=norm(observed),ref=norm(reference);
+  boolean logical=raw.equals(ref),visual=visualArabicCell(raw).equals(ref);
+  if(logical==visual)throw new IllegalArgumentException("Ambiguous or unsupported Arabic PDF profile");
+  return logical?ArabicOrder.LOGICAL:ArabicOrder.VISUAL_WORDS;
+ }
+ static ArabicOrder pageOrder(com.tom_roush.pdfbox.pdmodel.PDPage page,RectF bounds,String reference)throws IOException{
+  PDFTextStripperByArea s=new PDFTextStripperByArea();
+  s.setSortByPosition(true);s.addRegion("anchor",bounds);s.extractRegions(page);
+  return detectOrder(s.getTextForRegion("anchor"),reference);
+ }
+ static String profileCell(String value,ArabicOrder order){
+  // Validate pure Arabic in both modes; never reorder mixed IDs or times.
+  String reversed=visualArabicCell(value);
+  return order==ArabicOrder.VISUAL_WORDS?reversed:norm(value);
+ }
  static void rtl(Canvas canvas,String value,int x,int y,int width,float size){
   TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);paint.setColor(Color.BLACK);paint.setTextSize(size);
   StaticLayout layout=StaticLayout.Builder.obtain(value,0,value.length(),paint,width)
@@ -71,6 +90,14 @@ public class EngineProbeTest {
  @Test public void arabicCompatibility(){
   assertEquals("مادة اختبارية",visualArabicCell("اختبارية مادة"));
   assertEquals("أَحمد محمد",visualArabicCell("محمد أَحمد"));
+  assertEquals(ArabicOrder.LOGICAL,detectOrder("كشف تجريبي","كشف تجريبي"));
+  assertEquals(ArabicOrder.VISUAL_WORDS,detectOrder("تجريبي كشف","كشف تجريبي"));
+  assertEquals("مادة اختبارية",profileCell("مادة اختبارية",ArabicOrder.LOGICAL));
+  assertEquals("مادة اختبارية",profileCell("اختبارية مادة",ArabicOrder.VISUAL_WORDS));
+  for(String anchor:new String[]{"","مجهول تماما","كشف"}){
+   try{detectOrder(anchor,"كشف تجريبي");fail("Unknown anchor accepted");}catch(IllegalArgumentException expected){}
+  }
+  try{detectOrder("كشف","كشف");fail("Ambiguous one-word anchor accepted");}catch(IllegalArgumentException expected){}
   for(String value:new String[]{"مادة 001-A","مادة ١٢٣","08:00","00007","ABC","."}){
    try{visualArabicCell(value);fail("Unexpected mixed or numeric cell acceptance");}
    catch(IllegalArgumentException expected){}
@@ -94,6 +121,7 @@ public class EngineProbeTest {
     c.drawRect(10,10,710,200,p);c.drawLine(360,10,360,200,p);c.drawLine(10,80,710,80,p);p.setStyle(Paint.Style.FILL);
     c.drawText("LEFT-01",25,50,p);c.drawText("RIGHT-02",380,50,p);
     rtl(c,left,20,100,300,24);rtl(c,right,375,100,300,24);
+    rtl(c,"كشف تجريبي",20,230,300,24);
     pdf.finishPage(page);
     try(OutputStream out=new FileOutputStream(f)){pdf.writeTo(out);}
    } finally {pdf.close();}
@@ -122,9 +150,10 @@ public class EngineProbeTest {
     cells.addRegion("right",new RectF(360,80,710,200));
     cells.extractRegions(document.getPage(0));
     String actualLeft=norm(cells.getTextForRegion("left")),actualRight=norm(cells.getTextForRegion("right"));
-    String logicalLeft=visualArabicCell(actualLeft),logicalRight=visualArabicCell(actualRight);
+    ArabicOrder order=pageOrder(document.getPage(0),new RectF(10,210,360,300),"كشف تجريبي");
+    String logicalLeft=profileCell(actualLeft,order),logicalRight=profileCell(actualRight,order);
     boolean arabic=logicalLeft.equals(left)&&logicalRight.equals(right);
-    Log.i(TAG,"PDF api="+android.os.Build.VERSION.SDK_INT+" positions="+positioned+" whole_page_exact="+wholePageArabic+" exact_cells="+arabic+" elapsed_ms="+(SystemClock.elapsedRealtime()-start));
+    Log.i(TAG,"PDF api="+android.os.Build.VERSION.SDK_INT+" positions="+positioned+" whole_page_exact="+wholePageArabic+" exact_cells="+arabic+" profile_order="+order+" elapsed_ms="+(SystemClock.elapsedRealtime()-start));
     // Only this generated synthetic fixture is logged; no owner documents are used.
     Log.i(TAG,"PDF synthetic diagnostic whole="+value+" left="+actualLeft+" right="+actualRight);
     assertTrue("Latin position separation failed",positioned);
