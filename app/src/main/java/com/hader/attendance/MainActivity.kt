@@ -31,17 +31,120 @@ class MainActivity:Activity(){
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
  private var busy=false
+ private val navigation=NavigationState()
+ private var displayed:Route?=null
+ private var currentScroll:ScrollView?=null
+ private var currentList:ListView?=null
+ private var restoredPosition=Position()
+ private var actorId:String?=null
+ private var restoring=false
+ private var platformBack:Any?=null
+ private fun capturePosition(){
+  if(displayed!=navigation.current.route)return
+  val l=currentList
+  navigation.remember(Position(currentScroll?.scrollY?:0,l?.firstVisiblePosition?:0,l?.getChildAt(0)?.top?:0))
+ }
+ override fun onSaveInstanceState(outState:Bundle){
+  capturePosition()
+  outState.putString("nav.actor",actorId)
+  val routes=navigation.safeEntries()
+  outState.putInt("nav.count",routes.size)
+  routes.forEachIndexed{i,e->
+   outState.putBundle("nav."+i,Bundle().apply{
+    putString("page",e.route.page.name);putString("term",e.route.term);putString("id",e.route.id)
+    putInt("offset",e.route.offset);putInt("scroll",e.position.scroll);putInt("first",e.position.first);putInt("top",e.position.top)
+   })
+  }
+  super.onSaveInstanceState(outState)
+ }
+ private fun savedEntries(b:Bundle?):List<RouteEntry>{
+  if(b==null)return emptyList()
+  return try{
+   val count=b.getInt("nav.count",0);require(count in 1..32)
+   (0 until count).map{i->
+    val e=requireNotNull(b.getBundle("nav."+i))
+    val route=Route(Page.valueOf(requireNotNull(e.getString("page"))),e.getString("term"),e.getString("id"),offset=e.getInt("offset").coerceIn(0,100000))
+    RouteEntry(route,Position(e.getInt("scroll").coerceAtLeast(0),e.getInt("first").coerceAtLeast(0),e.getInt("top")))
+   }
+  }catch(_:Exception){emptyList()}
+ }
+ @android.annotation.TargetApi(33)
+ private fun registerPlatformBack(){
+  val callback=android.window.OnBackInvokedCallback{handleBack()}
+  onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,callback)
+  platformBack=callback
+ }
+ @android.annotation.TargetApi(33)
+ private fun unregisterPlatformBack(){
+  (platformBack as? android.window.OnBackInvokedCallback)?.let{onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)}
+  platformBack=null
+ }
+ @Suppress("DEPRECATION")
+ override fun onBackPressed(){handleBack()}
+ private fun handleBack(){
+  if(busy)return
+  val parent=navigation.previous?.route
+  if(parent==null){confirm("هل تريد الخروج من التطبيق؟"){finish()};return}
+  leavePreview{renderRoute(parent)}
+ }
+ private fun leavePreview(action:()->Unit){
+  if(busy)return
+  if(navigation.current.route.page==Page.IMPORT_PREVIEW)confirm("تجاهل معاينة الاستيراد دون حفظ؟"){action()} else action()
+ }
+ private fun renderRoute(r:Route){
+  when(r.page){
+   Page.HOME->home()
+   Page.JOIN->join()
+   Page.STUDENTS->students(r.query)
+   Page.TEACHERS->teachers(r.query)
+   Page.TERMS->terms()
+   Page.SUBJECTS->subjects(r.term,r.query)
+   Page.ADMINS->admins()
+   Page.SCHEDULES->schedules(r.term)
+   Page.SCHEDULE_DETAIL->scheduleDetail(requireNotNull(r.term),requireNotNull(r.id))
+   Page.TODAY->viewSchedule(true)
+   Page.WEEK->viewSchedule(false)
+   Page.AUDIT->audit(r.offset)
+   Page.IMPORT_PREVIEW->students()
+  }
+ }
+ private fun mayRestore(r:Route,u:User?):Boolean{
+  if(u==null)return r.page==Page.HOME||r.page==Page.JOIN
+  return when(r.page){
+   Page.HOME,Page.TODAY,Page.WEEK->true
+   Page.JOIN,Page.IMPORT_PREVIEW->false
+   Page.TERMS,Page.ADMINS,Page.AUDIT->u.role==Rules.OWNER
+   Page.STUDENTS->service.canManage("STUDENTS")
+   Page.TEACHERS->service.canManage("TEACHERS")
+   Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
+   Page.SCHEDULES,Page.SCHEDULE_DETAIL->service.canManage("SCHEDULES")
+  }
+ }
  private val prefs by lazy{getSharedPreferences("enrollment",MODE_PRIVATE)}
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
-  screen("حاضر | HADER",false);note("جاري فتح قاعدة البيانات المحلية")
-  work({db=HaderDatabase.open(this);service=Administration(db,DeviceIdentity());service.actor()}){home()}
+  screen("حاضر | HADER",Route(Page.HOME));note("جاري فتح قاعدة البيانات المحلية")
+  val saved=savedEntries(savedInstanceState)
+  work({
+   db=HaderDatabase.open(this);service=Administration(db,DeviceIdentity())
+   val u=service.actor()
+   val allowed=saved.isNotEmpty()&&savedInstanceState?.getString("nav.actor")==u?.id&&saved.all{mayRestore(it.route,u)}
+   u to if(allowed)saved else emptyList()
+  }){(u,entries)->
+   actorId=u?.id
+   if(entries.isEmpty())home()
+   else{
+    try{navigation.restore(entries);displayed=null;restoring=true;renderRoute(navigation.current.route)}
+    catch(_:Exception){restoring=false;home()}
+   }
+  }
  }
  override fun onStart(){super.onStart()
+  if(Build.VERSION.SDK_INT>=33)registerPlatformBack()
   val f=IntentFilter().apply{addAction(Intent.ACTION_DATE_CHANGED);addAction(Intent.ACTION_TIME_CHANGED);addAction(Intent.ACTION_TIMEZONE_CHANGED)}
   if(Build.VERSION.SDK_INT>=33)registerReceiver(clockReceiver,f,Context.RECEIVER_NOT_EXPORTED)else registerReceiver(clockReceiver,f)
  }
- override fun onStop(){unregisterReceiver(clockReceiver);super.onStop()}
+ override fun onStop(){if(Build.VERSION.SDK_INT>=33)unregisterPlatformBack();unregisterReceiver(clockReceiver);super.onStop()}
  override fun onResume(){super.onResume();refreshTemporal()}
  private fun refreshTemporal(){
   val t=LocalDate.now().toString()+"|"+java.time.ZoneId.systemDefault().id
@@ -49,27 +152,47 @@ class MainActivity:Activity(){
  }
  override fun onDestroy(){worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
- private fun screen(title:String,returnHome:Boolean=true){
+ private fun screen(title:String,route:Route){
+  capturePosition()
+  val entry=navigation.visit(route);displayed=route;restoredPosition=entry.position;restoring=false
+  currentList=null
   temporalRefresh=null
   root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL;setPadding(dp(16),dp(16),dp(16),dp(12));fitsSystemWindows=true}
   val heading=TextView(this).apply{text=title;textSize=24f;setTextColor(Color.WHITE);setBackgroundColor(navy);gravity=Gravity.CENTER;setPadding(dp(12),dp(16),dp(12),dp(16))}
   root.addView(heading)
-  if(returnHome)root.addView(Button(this).apply{text="الرئيسية";setOnClickListener{home()}})
-  val scroll=ScrollView(this);body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL}
+  if(route.page!=Page.HOME){
+   val bar=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+   bar.addView(Button(this).apply{text="رجوع";setOnClickListener{handleBack()}},LinearLayout.LayoutParams(0,-2,1f))
+   bar.addView(Button(this).apply{text="الرئيسية";setOnClickListener{leavePreview{home()}}},LinearLayout.LayoutParams(0,-2,1f))
+   root.addView(bar)
+  }
+  val scroll=ScrollView(this);currentScroll=scroll;body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL}
   scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));setContentView(root)
+  val y=entry.position.scroll
+  scroll.post{if(currentScroll===scroll)scroll.scrollTo(0,y)}
  }
  private fun note(s:String){body.addView(TextView(this).apply{text=s;textSize=16f;setPadding(dp(4),dp(8),dp(4),dp(8));setTextIsSelectable(true)})}
  private fun button(text:String,click:()->Unit){body.addView(Button(this).apply{this.text=text;isAllCaps=false;setOnClickListener{if(!busy)click()}})}
  private fun error(e:Throwable){if(!isFinishing)AlertDialog.Builder(this).setTitle("تعذر التنفيذ").setMessage(if(e is IllegalArgumentException||e is IllegalStateException)e.message?:"بيانات غير صالحة" else "تحقق من البيانات أو الملف ثم أعد المحاولة").setPositiveButton("حسنًا",null).show()}
  private fun <T> work(task:()->T,done:(T)->Unit){
   if(busy)return;busy=true
-  worker.execute{try{val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed)done(result)}}catch(e:Exception){runOnUiThread{busy=false;if(!isDestroyed)error(e)}}}
+  worker.execute{try{val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed)done(result)}}catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){if(restoring){restoring=false;home()}else error(e)}}}}
  }
  private fun form(title:String,fields:List<Pair<String,String>>,done:(List<String>)->Unit){
   val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))}
   val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL}.also{layout.addView(it)}}
   val scroll=ScrollView(this).apply{addView(layout)}
-  AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ"){_,_->done(edits.map{it.text.toString()})}.setNegativeButton("إلغاء",null).show()
+  val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ"){_,_->if(!busy)done(edits.map{it.text.toString()})}.setNegativeButton("إلغاء",null).create()
+  fun abandon(){
+   val draft=edits.map{it.text.toString()}
+   if(draft==fields.map{it.second})return
+   AlertDialog.Builder(this).setMessage("تجاهل التعديلات غير المحفوظة؟")
+    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},done)}
+    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},done)}.show()
+  }
+  dialog.setOnCancelListener{abandon()}
+  dialog.show()
+  dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{dialog.dismiss();abandon()}
  }
  private fun confirm(message:String,done:()->Unit){AlertDialog.Builder(this).setMessage(message).setPositiveButton("تأكيد"){_,_->done()}.setNegativeButton("إلغاء",null).show()}
  private fun choose(title:String,labels:List<String>,done:(Int)->Unit){if(labels.isEmpty()){Toast.makeText(this,"لا توجد بيانات",Toast.LENGTH_SHORT).show();return};AlertDialog.Builder(this).setTitle(title).setItems(labels.toTypedArray()){_,i->done(i)}.setNegativeButton("إلغاء",null).show()}
@@ -77,9 +200,12 @@ class MainActivity:Activity(){
  private fun listRows(labels:List<String>,click:(Int)->Unit){
   val lv=ListView(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_list_item_1,labels);setOnItemClickListener{_,_,i,_->if(!busy)click(i)};isNestedScrollingEnabled=true}
   body.addView(lv,LinearLayout.LayoutParams(-1,dp(minOf(400,maxOf(56,labels.size*56)))))
+  currentList=lv
+  val pos=restoredPosition
+  if(labels.isNotEmpty())lv.post{if(currentList===lv)lv.setSelectionFromTop(pos.first.coerceIn(0,labels.lastIndex),pos.top)}
  }
  private fun home():Unit=work({val u=service.actor();val grants=if(u==null)emptySet() else Rules.permissions.filter{service.canManage(it)}.toSet();HomeState(u,u?.let{service.groupName()},u?.let{service.activeTerm()},grants,if("STUDENTS" in grants)service.studentCount() else null)}){(u,g,t,grants,count)->
-  screen("حاضر | HADER",false);temporalRefresh={home()};note("الإصدار "+BuildConfig.VERSION_NAME+" • يعمل دون إنترنت")
+  actorId=u?.id;screen("حاضر | HADER",Route(Page.HOME));temporalRefresh={home()};note("الإصدار "+BuildConfig.VERSION_NAME+" • يعمل دون إنترنت")
   prefs.edit().putBoolean("owner",u?.role==Rules.OWNER).apply()
   if(u==null){
    button("إنشاء مجموعة دراسية جديدة"){form("إنشاء مجموعة",listOf("اسم المجموعة" to "","اسم المندوب" to "")){v->work({service.createGroup(v[0],v[1])}){home()}}}
@@ -108,7 +234,7 @@ class MainActivity:Activity(){
   }
  }
  private fun join(){
-  screen("الانضمام إلى مجموعة")
+  screen("الانضمام إلى مجموعة",Route(Page.JOIN))
   note("اطلب تحديًا من المندوب. تحقق من بصمة مفتاحه عبر لقاء مباشر أو قناة موثوقة مستقلة. لا تختَر دورك بنفسك.")
   button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).apply();showText("أرسل الإثبات للمندوب",proof)}}}
   button("فتح ملف التفويض المشفر"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},56)}
@@ -133,7 +259,7 @@ class MainActivity:Activity(){
   }
  }
  private fun students(query:String=""):Unit=work({Triple(service.students(query),service.boundUsers(),service.actor()?.role)}){(items,bound,role)->
-  screen("إدارة الطلاب");note("عدد النتائج: "+items.size)
+  screen("إدارة الطلاب",Route(Page.STUDENTS,query=query));note("عدد النتائج: "+items.size)
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
   button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
   button("استيراد CSV / XLSX"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
@@ -153,29 +279,29 @@ class MainActivity:Activity(){
   val uri=data?.data?:return
   if(requestCode==56){work({requireNotNull(contentResolver.openInputStream(uri)).use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<2_000_000);out.write(buffer,0,n)};String(out.toByteArray(),Charsets.UTF_8)}}){token->form("تحقق من بصمة المندوب",listOf("SHA-256 من قناة موثوقة" to "")){v->acceptToken(token,v[0])}};return}
   if(requestCode==57){val token=pendingGrant?:return;pendingGrant=null;work({requireNotNull(contentResolver.openOutputStream(uri)).use{it.write(token.toByteArray(Charsets.UTF_8))}}){Toast.makeText(this,"تم حفظ ملف التسجيل المشفر",Toast.LENGTH_LONG).show()};return}
-  if(requestCode!=55)return
+  if(requestCode!=55||navigation.current.route.page!=Page.STUDENTS)return
   work({
    val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
    val existing=service.students().map{it.universityId}.toSet()
    requireNotNull(contentResolver.openInputStream(uri)).use{StudentImport.read(it,file.substringAfterLast('.',""),existing)}
   }){preview->
-   screen("معاينة الاستيراد");note("صالحة: "+preview.rows.size+" • غير صالحة: "+preview.issues.size)
+   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW));note("صالحة: "+preview.rows.size+" • غير صالحة: "+preview.issues.size)
    listRows(preview.rows.map{it.name+" • "+it.number}+preview.issues.map{"صف "+it.row+": "+it.reason}){}
    if(preview.rows.isNotEmpty())button("استيراد الصفوف الصالحة فقط"){confirm("تأكيد استيراد "+preview.rows.size+" طالبًا؟"){work({service.importStudents(preview.rows)}){n->Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show();students()}}}
   }
  }
  private fun teachers(q:String=""):Unit=work({service.teachers(q) to service.actor()?.role}){(items,role)->
-  screen("الدكاترة");button("بحث"){form("بحث",listOf("الاسم" to q)){teachers(it[0])}}
+  screen("الدكاترة",Route(Page.TEACHERS,query=q));button("بحث"){form("بحث",listOf("الاسم" to q)){teachers(it[0])}}
   button("إضافة دكتور"){form("دكتور",listOf("الاسم" to "")){v->work({service.addTeacher(v[0])}){teachers()}}}
   listRows(items.map{it.name}){i->val t=items[i];choose(t.name,if(role==Rules.OWNER)listOf("تعديل الاسم","اعتماد الجهاز")else listOf("تعديل الاسم")){a->if(a==0)form("تعديل",listOf("الاسم" to t.name)){v->work({service.updateTeacher(t.id,v[0])}){teachers()}}else enroll(t.userId)}}
  }
  private fun terms():Unit=work({service.terms()}){items->
-  screen("الفصول الدراسية")
+  screen("الفصول الدراسية",Route(Page.TERMS))
   button("إنشاء فصل نشط"){form("فصل جديد",listOf("اسم الفصل" to "")){v->work({service.createTerm(v[0])}){terms()}}}
   listRows(items.map{it.name+" • "+it.status}){i->val t=items[i];choose(t.name,listOf("عرض المواد","عرض الجداول","أرشفة الفصل","إغلاق الفصل","تنشيط فصل مغلق")){a->when(a){0->subjects(t.id);1->schedules(t.id);2->confirm("أرشفة الفصل دون حذف أي بيانات؟"){work({service.archiveTerm(t.id)}){terms()}};3->confirm("إغلاق الفصل دون حذف سجلاته؟"){work({service.closeTerm(t.id)}){terms()}};4->confirm("تنشيط هذا الفصل؟"){work({service.activateTerm(t.id)}){terms()}}}}}
  }
  private fun subjects(termId:String?=null,query:String=""):Unit=work({val t=termId?:service.activeTerm()?.id; t to (t?.let{service.subjects(it).filter{s->Rules.matches(s.name,"",query)}}?:emptyList())}){(t,items)->
-  screen("المواد")
+  screen("المواد",Route(Page.SUBJECTS,term=t,query=query))
   if(t==null){note("لا يوجد فصل نشط");return@work}
   button("بحث عن مادة"){form("بحث",listOf("اسم المادة" to query)){subjects(t,it[0])}}
   work({service.canManage("SUBJECTS")}){manage->
@@ -189,7 +315,7 @@ class MainActivity:Activity(){
   }
  }
  private fun admins():Unit=work({service.admins()}){items->
-  screen("المسؤولون")
+  screen("المسؤولون",Route(Page.ADMINS))
   button("إضافة مسؤول لمادة محددة"){
    work({service.activeTerm()?.let{service.subjects(it.id)}.orEmpty().filter{it.active}}){ss->
     choose("اختر المادة",ss.map{it.name}){i->
@@ -209,15 +335,20 @@ class MainActivity:Activity(){
   listRows(items.map{it.name+if(it.active)"" else " (ملغى)"}){i->val u=items[i];choose(u.name,listOf("اعتماد الجهاز","إلغاء الصلاحيات","إعداد عرض نقل المسؤولية")){a->when(a){0->enroll(u.id);1->confirm("إلغاء جميع صلاحياته محليًا؟"){work({service.revokeDeputy(u.id)}){admins()}};2->confirm("إنشاء عرض موقع معلق دون نقل الملكية؟"){work({service.pendingTransfer(u.id)}){showText("عرض معلق — لا يغير الملكية",it.signedOffer)}}}}}
  }
  private fun schedules(termId:String?=null):Unit=work({val t=termId?:service.activeTerm()?.id;t to (t?.let{service.schedules(it)}?:emptyList())}){(t,items)->
-  screen("الجداول الأسبوعية")
+  screen("الجداول الأسبوعية",Route(Page.SCHEDULES,term=t))
   if(t==null){note("أنشئ فصلًا نشطًا أولًا");return@work}
   button("إنشاء جدول الأسبوع القادم"){work({service.newSchedule(t,Rules.nextWeek(LocalDate.now()),false)}){schedules(t)}}
   button("نسخ الأسبوع السابق كمسودة"){work({service.newSchedule(t,Rules.nextWeek(LocalDate.now()),true)}){schedules(t)}}
   button("إنشاء جدول الأسبوع الحالي"){work({service.newSchedule(t,Rules.week(LocalDate.now()),false)}){schedules(t)}}
   listRows(items.map{it.weekStart+" • v"+it.revision+" • "+it.status}){i->scheduleDetail(items[i])}
  }
- private fun scheduleDetail(s:WeeklySchedule):Unit=work({Triple(service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())}){(ls,ss,approve)->
-  screen("جدول "+s.weekStart);note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
+ private data class ScheduleState(val schedule:WeeklySchedule,val lectures:List<Lecture>,val subjects:List<Subject>,val approve:Boolean)
+ private fun scheduleDetail(s:WeeklySchedule):Unit=scheduleDetail(s.termId,s.id)
+ private fun scheduleDetail(termId:String,id:String):Unit=work({
+  val s=requireNotNull(service.schedules(termId).firstOrNull{it.id==id}){"الجدول غير متاح"}
+  ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())
+ }){(s,ls,ss,approve)->
+  screen("جدول "+s.weekStart,Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id));note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
   if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
   listRows(ls.map{l->(ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
@@ -243,10 +374,10 @@ class MainActivity:Activity(){
   val referenceDay=s?.let{LocalDate.parse(it.weekStart).plusDays(java.time.temporal.ChronoUnit.DAYS.between(Rules.week(now),now))}?:now
   Triple(s,if(today)ls.filter{it.date==referenceDay.toString()}else ls,t?.let{service.subjects(it)}.orEmpty())
  }){(s,ls,ss)->
-  screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي");temporalRefresh={viewSchedule(today)}
+  screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي",Route(if(today)Page.TODAY else Page.WEEK));temporalRefresh={viewSchedule(today)}
   if(s==null)note("لا يوجد جدول معتمد")else if(s.weekStart!=Rules.week(LocalDate.now()).toString())note("تنبيه: جدول سابق للمرجع فقط، ليس جدول الأسبوع الحالي")
   ls.forEach{l->note((ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
  }
- private fun audit(offset:Int=0):Unit=work({service.auditLogs(offset)}){items->screen("سجل العمليات");if(offset>0)button("الصفحة السابقة"){audit(maxOf(0,offset-100))};if(items.size==100)button("الصفحة التالية"){audit(offset+100)};items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId+"\n"+it.reason)}}
+ private fun audit(offset:Int=0):Unit=work({service.auditLogs(offset)}){items->screen("سجل العمليات",Route(Page.AUDIT,offset=offset));if(offset>0)button("الصفحة السابقة"){audit(maxOf(0,offset-100))};if(items.size==100)button("الصفحة التالية"){audit(offset+100)};items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId+"\n"+it.reason)}}
 }

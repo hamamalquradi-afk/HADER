@@ -52,7 +52,16 @@ class NativeUiAcceptanceTest {
    enter(0,"QA Group");enter(1,"QA Owner");click("حفظ")
    click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"00007");click("حفظ")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
-   click("الرئيسية");text("إدارة الجداول")
+   click("بحث بالاسم أو الرقم");enter(0,"00007");click("حفظ")
+   waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // System back (not a direct call to Activity) must leave the account and data intact.
+   automation.executeShellCommand("input keyevent 4").close()
+   text("إدارة الجداول")
+   click("إدارة الطلاب");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("رجوع");text("إدارة الجداول")
+   automation.executeShellCommand("input keyevent 4").close()
+   text("هل تريد الخروج من التطبيق؟");click("إلغاء");text("إدارة الجداول")
+   click("إدارة الطلاب");click("الرئيسية");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }
