@@ -1,0 +1,4 @@
+ReportLab=4.1.0
+WeasyPrint=61.1
+NotoNaskhArabic-Regular.ttf: "Noto Naskh Arabic" "Regular"
+DejaVuSans.ttf: "DejaVu Sans" "Book"
