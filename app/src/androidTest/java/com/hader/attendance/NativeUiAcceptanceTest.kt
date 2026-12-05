@@ -93,6 +93,25 @@ class NativeUiAcceptanceTest {
    activity=recreate(activity);text("مسودة غير معتمدة")
    click("رجوع");text("الجداول الأسبوعية");click("رجوع");text("الفصول الدراسية")
    click("رجوع");text("إدارة الجداول")
+   // New cases: dirty form cancellation is reversible, discard writes nothing.
+   click("إدارة الطلاب");click("إضافة طالب")
+   enter(0,"مسودة اختبارية");enter(1,"00099");click("إلغاء")
+   text("تجاهل التعديلات غير المحفوظة؟");click("متابعة التحرير")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="مسودة اختبارية"}
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="00099"}
+   click("إلغاء");text("تجاهل التعديلات غير المحفوظة؟");click("تجاهل")
+   text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // SAF cancellation: no file selected, no import preview or DB write.
+   click("استيراد CSV / XLSX")
+   waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
+   automation.executeShellCommand("input keyevent 4").close()
+   text("إدارة الطلاب");text("عدد النتائج: 1")
+   // Finish and launch a new Activity (not a full process-death claim).
+   inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()
+   activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+   text("إدارة الجداول");click("إدارة الطلاب")
+   text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("الرئيسية");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }

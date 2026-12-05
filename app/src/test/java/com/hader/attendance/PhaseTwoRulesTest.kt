@@ -15,6 +15,17 @@ class PhaseTwoRulesTest {
  @Test fun scopedDeputy(){assertTrue(Rules.allowed(Rules.DEPUTY,"SCHEDULES",listOf("SCHEDULES" to "s1"),"s1"));assertFalse(Rules.allowed(Rules.DEPUTY,"SCHEDULES",listOf("SCHEDULES" to "s1"),"s2"));assertFalse(Rules.allowed(Rules.DEPUTY,"GRANT",listOf("GRANT" to null)))}
  @Test fun studentTeacherDenied(){assertFalse(Rules.allowed(Rules.STUDENT,"STUDENTS",emptyList()));assertFalse(Rules.allowed(Rules.TEACHER,"SUBJECTS",emptyList()))}
  @Test fun arabicCsvLeadingZeros(){val p=StudentImport.read("الاسم,الرقم الجامعي\nأحمد,0001\nAli,0002\nأحمد,0001\n,0003".byteInputStream(),"csv",emptySet());assertEquals(listOf("0001","0002"),p.rows.map{it.number});assertEquals(2,p.issues.size)}
+ @Test fun syntheticRoster500IgnoresExamColumns(){
+  val data=buildString{
+   append("\uFEFFالاسم,الرقم الجامعي,الدرجة,التوقيع\n")
+   for(i in 1..500)append("طالب نموذج "+i+","+i.toString().padStart(5,'0')+",98,IGNORE\n")
+  }
+  val p=StudentImport.read(data.byteInputStream(),"csv",emptySet())
+  assertEquals(500,p.rows.size);assertTrue(p.issues.isEmpty())
+  assertEquals(ImportRow("طالب نموذج 1","00001"),p.rows.first())
+  assertEquals(ImportRow("طالب نموذج 500","00500"),p.rows.last())
+  assertTrue(p.rows.none{it.name.contains("IGNORE")||it.number.contains("IGNORE")})
+ }
  @Test fun quotedCsv(){val p=StudentImport.read("name,university_id\n\"Ali, Ahmed\",001".byteInputStream(),"csv",emptySet());assertEquals("Ali, Ahmed",p.rows.single().name)}
  @Test fun malformedCsv(){assertThrows(IllegalArgumentException::class.java){StudentImport.read("name,university_id\n\"bad,01".byteInputStream(),"csv",emptySet())}}
  @Test fun searchArabic(){assertTrue(Rules.matches("أحمد علي","00001","أحمد"));assertTrue(Rules.matches("أحمد","00001","0000"))}

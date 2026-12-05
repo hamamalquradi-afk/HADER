@@ -21,6 +21,33 @@ class PhaseTwoAndroidTest {
  @After fun close(){extraDbs.forEach{it.close()};db.close();val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)};testAliases.forEach{store.deleteEntry(it);store.deleteEntry(it+".encryption")}}
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}
+ @Test fun structuredImportPreviewDoesNotWriteAndStaleBatchRollsBack(){
+  val input="name,university_id,grade,signature\nطالب نموذج ألف,00007,98,IGNORE\nطالب نموذج باء,00008,90,IGNORE"
+  val preview=StudentImport.read(input.byteInputStream(),"csv",emptySet())
+  assertEquals(listOf(ImportRow("طالب نموذج ألف","00007"),ImportRow("طالب نموذج باء","00008")),preview.rows)
+  assertTrue(preview.issues.isEmpty());assertEquals(0,svc.studentCount())
+  svc.addStudent("سجل مستقل","00008")
+  val auditBefore=svc.auditLogs().size
+  assertThrows(IllegalArgumentException::class.java){svc.importStudents(preview.rows)}
+  assertEquals(1,svc.studentCount());assertTrue(svc.students("00007").isEmpty())
+  assertEquals(auditBefore,svc.auditLogs().size)
+  assertThrows(IllegalArgumentException::class.java){svc.importStudents(listOf(ImportRow("صالح","00009"),ImportRow("","00010")))}
+  assertEquals(1,svc.studentCount());assertTrue(svc.students("00009").isEmpty())
+  assertEquals(auditBefore,svc.auditLogs().size)
+ }
+ @Test fun structuredImportPermissionRecheckedAtCommit(){
+  val a=svc.actor()!!
+  val preview=StudentImport.read("name,university_id\nطالب نموذج,00007".byteInputStream(),"csv",emptySet())
+  val auditBefore=svc.auditLogs().size
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.importStudents(preview.rows)}
+  db.dao().updateUser(a)
+  assertEquals(0,svc.studentCount());assertEquals(auditBefore,svc.auditLogs().size)
+  assertEquals(1,svc.importStudents(preview.rows));assertEquals("00007",svc.students().single().universityId)
+  val after=svc.auditLogs().size
+  assertThrows(IllegalArgumentException::class.java){svc.importStudents(preview.rows)}
+  assertEquals(1,svc.studentCount());assertEquals(after,svc.auditLogs().size)
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}
