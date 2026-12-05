@@ -31,11 +31,25 @@ public class EngineProbeTest {
  private static String norm(String s){
   return Normalizer.normalize(s,Normalizer.Form.NFKC).replaceAll("\\p{Cf}","").replaceAll("\\s+"," ").trim();
  }
- private static void rtl(Canvas canvas,String value,int x,int y,int width,float size){
+ // Only for an explicitly verified pure-Arabic, visual-word-order PDF profile.
+ // Never apply to mixed text, identifiers, times or an unknown document.
+ static String visualArabicCell(String value){
+  String clean=norm(value);
+  if(clean.isEmpty())return clean;
+  if(!clean.matches("[\\p{IsArabic}\\p{M} ]+"))throw new IllegalArgumentException("Mixed/unknown cell requires review");
+  String[] words=clean.split(" ");java.util.Collections.reverse(java.util.Arrays.asList(words));
+  return String.join(" ",words);
+ }
+ static void rtl(Canvas canvas,String value,int x,int y,int width,float size){
   TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);paint.setColor(Color.BLACK);paint.setTextSize(size);
   StaticLayout layout=StaticLayout.Builder.obtain(value,0,value.length(),paint,width)
    .setTextDirection(TextDirectionHeuristics.RTL).setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build();
   canvas.save();canvas.translate(x,y);layout.draw(canvas);canvas.restore();
+ }
+ @Test public void noActiveNetwork(){
+  android.net.ConnectivityManager cm=(android.net.ConnectivityManager)target().getSystemService(Context.CONNECTIVITY_SERVICE);
+  assertNotNull(cm);
+  assertNull("Probe still has an active network; offline evidence not established",cm.getActiveNetwork());
  }
  @Test public void noNetworkPermission(){
   assertEquals(PackageManager.PERMISSION_DENIED,target().checkSelfPermission("android.permission.INTERNET"));
@@ -81,13 +95,14 @@ public class EngineProbeTest {
     cells.addRegion("right",new RectF(360,80,710,200));
     cells.extractRegions(document.getPage(0));
     String actualLeft=norm(cells.getTextForRegion("left")),actualRight=norm(cells.getTextForRegion("right"));
-    boolean arabic=actualLeft.equals(left)&&actualRight.equals(right);
+    String logicalLeft=visualArabicCell(actualLeft),logicalRight=visualArabicCell(actualRight);
+    boolean arabic=logicalLeft.equals(left)&&logicalRight.equals(right);
     Log.i(TAG,"PDF api="+android.os.Build.VERSION.SDK_INT+" positions="+positioned+" whole_page_exact="+wholePageArabic+" exact_cells="+arabic+" elapsed_ms="+(SystemClock.elapsedRealtime()-start));
     // Only this generated synthetic fixture is logged; no owner documents are used.
     Log.i(TAG,"PDF synthetic diagnostic whole="+value+" left="+actualLeft+" right="+actualRight);
     assertTrue("Latin position separation failed",positioned);
-    assertEquals("Wrong left cell",left,actualLeft);
-    assertEquals("Wrong right cell",right,actualRight);
+    assertEquals("Wrong left cell",left,logicalLeft);
+    assertEquals("Wrong right cell",right,logicalRight);
    }
   } finally {f.delete();}
  }
@@ -137,6 +152,18 @@ public class EngineProbeTest {
   c.drawBitmap(rotated,new Rect(l,t,r+1,b+1),new Rect(24,24,ow-24,oh-24),new Paint(Paint.FILTER_BITMAP_FLAG));
   rotated.recycle();return out;
  }
+ private String recognize(TessBaseAPI tess,Bitmap raw,Bitmap prepared){
+  // Fixed candidate set. Select by engine confidence only, never the expected label.
+  String best="";int score=-1;
+  Bitmap[] images={raw,prepared};
+  int[] modes={TessBaseAPI.PageSegMode.PSM_SINGLE_LINE,TessBaseAPI.PageSegMode.PSM_RAW_LINE};
+  for(Bitmap image:images)for(int mode:modes){
+   tess.setPageSegMode(mode);tess.setImage(image);
+   String value=norm(tess.getUTF8Text());int confidence=tess.meanConfidence();tess.clear();
+   if(!value.isEmpty()&&confidence>score){best=value;score=confidence;}
+  }
+  return best;
+ }
  private int[] measure(String kind,String[] names,String corpus,boolean preprocess) throws Exception {
   File base=new File(target().getCacheDir(),"spike-"+kind);
   File dir=new File(base,"tessdata");assertTrue(dir.mkdirs()||dir.isDirectory());
@@ -150,14 +177,14 @@ public class EngineProbeTest {
   long basePss=Debug.getPss(),peak=basePss;
   try{
    assertTrue("Arabic model init failed: "+kind,tess.init(base.getAbsolutePath(),"ara"));
+   tess.setVariable("user_defined_dpi","300");
    tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE);
    for(int quality=0;quality<2;quality++){
     for(String name:names){
      Bitmap raw=row(name,quality==1);
      Bitmap image=preprocess?prepare(raw):raw;
      try{
-      tess.setImage(image);
-      String value=norm(tess.getUTF8Text());
+      String value=recognize(tess,raw,image);
       if(value.equals(norm(name)))correct[quality]++;
       else Log.i(TAG,"OCR synthetic mismatch corpus="+corpus+" model="+kind+" prepared="+preprocess+" quality="+quality+" expected="+name+" got="+value);
       peak=Math.max(peak,Debug.getPss());

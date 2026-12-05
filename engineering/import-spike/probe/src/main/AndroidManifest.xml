@@ -1,1 +1,1 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="HADER synthetic engine probe" android:allowBackup="false"/></manifest>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><application android:label="HADER synthetic engine probe" android:allowBackup="false"/></manifest>

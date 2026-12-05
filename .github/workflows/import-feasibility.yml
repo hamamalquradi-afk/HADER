@@ -74,20 +74,27 @@ jobs:
           target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 1536
           script: bash engineering/import-spike/run-probe.sh
       - name: Measure independent engine and compressed ABI candidates
         if: always() && matrix.api == 35
         working-directory: engineering/import-spike
         run: |
           set -euo pipefail
-          gradle --no-daemon -PspikeEngine=pdf :probe:assembleDebug
-          python3 measure.py pdf-only | tee reports/pdf-only-size.json
-          gradle --no-daemon -PspikeEngine=ocr :probe:assembleDebug
-          python3 measure.py ocr-only | tee reports/ocr-only-size.json
-          gradle --no-daemon -PspikeCompact=true :probe:assembleDebug
-          python3 measure.py compact-universal | tee reports/compact-universal-size.json
-          gradle --no-daemon -PspikeCompact=true -PspikeAbi=arm64-v8a :probe:assembleDebug
-          python3 measure.py compact-arm64 | tee reports/compact-arm64-size.json
+          # Incremental ZIP rewriting left large stale padding in run #2.
+          # Delete only generated APK packaging output between variants; preserve
+          # downloaded test assets, reports and build caches.
+          for variant in pdf-only ocr-only compact-universal compact-arm64; do
+            rm -rf probe/build/outputs/apk/debug probe/build/intermediates/incremental/packageDebug
+            case "$variant" in
+              pdf-only) flags=(-PspikeEngine=pdf) ;;
+              ocr-only) flags=(-PspikeEngine=ocr) ;;
+              compact-universal) flags=(-PspikeCompact=true) ;;
+              compact-arm64) flags=(-PspikeCompact=true -PspikeAbi=arm64-v8a) ;;
+            esac
+            gradle --no-daemon "${flags[@]}" :probe:assembleDebug
+            python3 measure.py "$variant" | tee "reports/$variant-size.json"
+          done
       - name: Publish synthetic measurements and test XML (no APKs)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

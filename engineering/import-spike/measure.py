@@ -4,6 +4,8 @@ mode=sys.argv[1] if len(sys.argv)>1 else "combined"
 data={"probe_only":True,"mode":mode,"apk_bytes":apk.stat().st_size,"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"native_libraries":[]}
 with zipfile.ZipFile(apk) as z, tempfile.TemporaryDirectory() as td:
     assert z.testzip() is None
+    data["zip_entry_compressed_bytes"]=sum(i.compress_size for i in z.infolist())
+    data["container_overhead_bytes"]=data["apk_bytes"]-data["zip_entry_compressed_bytes"]
     data["dex_compressed_bytes"]=sum(x.compress_size for x in z.infolist() if x.filename.startswith("classes") and x.filename.endswith(".dex"))
     for item in z.infolist():
         if item.filename.startswith("lib/") and item.filename.endswith(".so"):
