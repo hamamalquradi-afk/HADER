@@ -34,3 +34,6 @@ T002 verified TEST-ONLY APK: 2090330 bytes (2.090330 MB), run 47514451588 artifa
 Reference T002 APK 2090330 bytes. No production runtime dependencies/resources or Kotlin application source changes; test harness is conditionally compiled into instrumentation APK only. Default delivery versionCode remains 2; internal baseline 1 for actual update QA only. New stable APK size/delta PENDING owner setup, signing, dual-API update QA and artifact upload; certificate/ZIP signing overhead may differ from ephemeral key. Do not claim unchanged size without measurement.
 
 T003 verified STABLE-TEST APK: 2095700 bytes (2.095700 MB), +5370 bytes (+0.2569%) versus T002 2090330 bytes. Run 47547314544 / artifact 15944003399. No new runtime libraries; signing overhead/build variation; installed size pending device measurement.
+
+## T004 Build #13 measurement
+Verified TEST-ONLY APK 2,106,482 bytes (2.106482 MB), run 47576607891 artifact 15956424295, no size increase vs #12, no new production dependency. Isolated PDF probe #5 5,796,984 bytes (not integrated app), run 47577030331. Size cap 8MB unchanged. New source #14/#15 APK measurements pending. Installed size still pending phone test.
