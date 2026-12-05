@@ -277,6 +277,9 @@ class MainActivity:Activity(){
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
   button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
   button("استيراد CSV / XLSX"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
+  button("لصق كشف CSV"){form("كشف الطلاب (CSV)",listOf("الاسم,الرقم الجامعي" to "")){v->
+   work({service.prepareStudentReview(v[0].byteInputStream(),"csv")}){renderStudentReview(it)}
+  }}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -296,12 +299,37 @@ class MainActivity:Activity(){
   if(requestCode!=55||navigation.current.route.page!=Page.STUDENTS)return
   work({
    val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-   val existing=service.students().map{it.universityId}.toSet()
-   requireNotNull(contentResolver.openInputStream(uri)).use{StudentImport.read(it,file.substringAfterLast('.',""),existing)}
-  }){preview->
-   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW));note("صالحة: "+preview.rows.size+" • غير صالحة: "+preview.issues.size)
-   listRows(preview.rows.map{it.name+" • "+it.number}+preview.issues.map{"صف "+it.row+": "+it.reason}){}
-   if(preview.rows.isNotEmpty())button("استيراد الصفوف الصالحة فقط"){confirm("تأكيد استيراد "+preview.rows.size+" طالبًا؟"){work({service.importStudents(preview.rows)}){n->Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show();students(navigation.previous?.route?.query.orEmpty())}}}
+   requireNotNull(contentResolver.openInputStream(uri)).use{service.prepareStudentReview(it,file.substringAfterLast('.', ""))}
+  }){renderStudentReview(it)}
+ }
+ private fun renderStudentReview(review:StudentReview){
+  screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
+  val issues=review.issues()
+  val count=review.rows.count{it.selected}
+  val invalid=review.rows.count{issues[it.sourceRow].orEmpty().isNotEmpty()}
+  note("إجمالي الصفوف: "+review.rows.size+" • محددة: "+count+" • تحتاج مراجعة: "+invalid)
+  note("راجع الاسم والرقم الجامعي بنفسك. لن تحفظ الدرجات أو التوقيعات. اضغط الصف لتعديله أو تحديده.")
+  button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid())}
+  button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection())}
+  listRows(review.rows.map{r->
+   val errors=issues[r.sourceRow].orEmpty()
+   (if(r.selected)"محدد" else "غير محدد")+" • صف "+r.sourceRow+"\n"+r.name+" • "+r.number+
+    if(errors.isEmpty())"" else "\n"+errors.joinToString("، ")
+  }){i->
+   val row=review.rows[i]
+   choose("صف "+row.sourceRow,listOf("تعديل الصف",if(row.selected)"استبعاد الصف" else "تحديد الصف")){action->
+    if(action==0)form("تعديل الصف",listOf("الاسم" to row.name,"الرقم الجامعي" to row.number)){v->renderStudentReview(review.edit(row.sourceRow,v[0],v[1]))}
+    else renderStudentReview(review.toggle(row.sourceRow))
+   }
+  }
+  button("تأكيد الاستيراد النهائي"){
+   try{
+    val plan=review.plan()
+    confirm("حفظ "+plan.size+" طالبًا واستبعاد "+(review.rows.size-plan.size)+" صفًا؟"){work({service.commitStudentReview(review.scope,plan)}){n->
+     Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show()
+     students(navigation.previous?.route?.query.orEmpty())
+    }}
+   }catch(e:IllegalArgumentException){error(e)}
   }
  }
  private fun teachers(q:String=""):Unit=work({service.teachers(q) to service.actor()?.role}){(items,role)->

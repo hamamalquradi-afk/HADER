@@ -54,6 +54,21 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   if(!active&&u.active&&d.binding(u.id)?.active==true){owner();invalidateBinding(a,u.id,"ACCOUNT_DISABLED")}
   audit(a,"UPDATE_STUDENT",sid)
  }
+ internal fun prepareStudentReview(input:java.io.InputStream,format:String):StudentReview{
+  val a=requireAccess("STUDENTS")
+  val rows=StudentImport.candidates(input,format)
+  return StudentReview(ImportScope(a.id,a.groupId),rows,d.students(a.groupId).map{it.universityId}.toSet())
+ }
+ internal fun commitStudentReview(scope:ImportScope,rows:List<ImportRow>)=tx{
+  val a=requireAccess("STUDENTS")
+  require(a.id==scope.actorId&&a.groupId==scope.groupId){"تغير الحساب أو المجموعة؛ أعد المعاينة"}
+  require(rows.size in 1..5000)
+  val existing=d.students(a.groupId).map{it.universityId}.toSet()
+  val candidates=rows.mapIndexed{i,r->ReviewRow(i+1,r.name,r.number,true)}
+  require(StudentReviewRules.issues(candidates,existing).values.all{it.isEmpty()}){"تغيرت البيانات أو يوجد صف غير صالح؛ راجع الكشف مجددًا"}
+  rows.forEach{addStudent(a,it.name,it.number,false)}
+  rows.size
+ }
  fun importStudents(rows:List<ImportRow>)=tx{
   val a=requireAccess("STUDENTS");require(rows.size in 1..5000)
   val used=d.students(a.groupId).map{it.universityId}.toMutableSet()

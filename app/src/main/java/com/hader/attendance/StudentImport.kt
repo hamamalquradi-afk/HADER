@@ -18,10 +18,24 @@ object StudentImport {
   while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=limit){"الملف أكبر من الحد المسموح"};out.write(buf,0,n)}
   return out.toByteArray()
  }
- fun read(input:InputStream,format:String,existing:Set<String>):ImportPreview{
+ internal fun readTable(input:InputStream,format:String):List<List<String>>{
   val raw=bytes(input)
   val table=when(format.lowercase()){ "csv"->csv(Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(raw)).toString().removePrefix("\uFEFF")); "xlsx"->xlsx(raw);else->error("الصيغ المدعومة CSV وXLSX فقط") }
   require(table.isNotEmpty()){"الملف فارغ"}
+  return table
+ }
+ internal fun candidates(input:InputStream,format:String):List<ReviewRow>{
+  val table=readTable(input,format)
+  val header=table.first().map{it.trim().lowercase(java.util.Locale.ROOT)}
+  val names=header.indices.filter{header[it] in listOf("name","full_name","الاسم","الاسم الكامل")}
+  val ids=header.indices.filter{header[it] in listOf("university_id","student_id","الرقم الجامعي")}
+  require(names.size==1&&ids.size==1){"حدد عمودًا واحدًا للاسم وعمودًا واحدًا للرقم الجامعي"}
+  return table.drop(1).mapIndexedNotNull{i,line->
+   if(line.all{it.isBlank()})null else ReviewRow(i+2,line.getOrElse(names.single()){""},line.getOrElse(ids.single()){""})
+  }
+ }
+ fun read(input:InputStream,format:String,existing:Set<String>):ImportPreview{
+  val table=readTable(input,format)
   val header=table.first().map{it.trim().lowercase(java.util.Locale.ROOT)}
   val ni=header.indexOfFirst{it in listOf("name","full_name","الاسم","الاسم الكامل")}
   val ii=header.indexOfFirst{it in listOf("university_id","student_id","الرقم الجامعي")}

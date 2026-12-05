@@ -111,6 +111,16 @@ class NativeUiAcceptanceTest {
    activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
    text("إدارة الجداول");click("إدارة الطلاب")
    text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // Editable review: missing name, explicit edit and selection, cancel final confirm.
+   click("لصق كشف CSV");enter(0,"name,university_id,grade\n,00008,98\nطالب آخر,00009,90");click("حفظ")
+   text("معاينة الاستيراد")
+   waitNode{it.text?.toString()?.contains("صف 2")==true}.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+   click("تعديل الصف");enter(0,"طالب معدل");click("حفظ")
+   click("تحديد الصفوف الصالحة")
+   click("تأكيد الاستيراد النهائي");click("إلغاء")
+   click("تأكيد الاستيراد النهائي");click("تأكيد")
+   text("عدد النتائج: 3")
+   waitNode{it.text?.toString()?.contains("طالب معدل • 00008")==true}
    click("الرئيسية");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
