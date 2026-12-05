@@ -1,0 +1,99 @@
+name: HADER - Initialize stable test key
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_once:
+        description: "I reviewed this workflow and approve generating the TEST key once"
+        type: boolean
+        required: true
+        default: false
+permissions: {}
+concurrency:
+  group: hader-stable-test-key-init
+  cancel-in-progress: false
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check owner approval and branch without secrets
+        env:
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          CONFIRM: ${{ inputs.confirm_once }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = hamamalquradi-afk/HADER
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_ACTOR" = "$OWNER"
+          test "$TRIGGERING_ACTOR" = "$OWNER"
+          test "$CONFIRM" = true
+  initialize:
+    needs: guard
+    if: ${{ github.repository == 'hamamalquradi-afk/HADER' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.confirm_once == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Guard, generate once, store directly as repository secrets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.HADER_TEST_SETUP_TOKEN }}
+          HADER_PASSWORD: ${{ secrets.HADER_TEST_STORE_PASSWORD }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          set +x
+          unset GH_DEBUG
+          umask 077
+          [[ -n "$GH_TOKEN" && ${#HADER_PASSWORD} -ge 16 ]] || { echo "::error::Setup token and owner password (at least 16 characters) required"; exit 1; }
+          work="$(mktemp -d "$RUNNER_TEMP/hader-init.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          list_names() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/secrets?per_page=100" --jq '.secrets[].name'
+          }
+          put_secret() {
+            gh secret set "$1" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || { echo "::error::Could not save $1; setup may be partial. Do not retry without owner audit."; return 1; }
+          }
+          list_names > "$work/names" || { echo "::error::Cannot list secret metadata"; exit 1; }
+          for n in HADER_TEST_SETUP_STARTED HADER_TEST_SETUP_COMPLETE HADER_TEST_KEYSTORE_BASE64 HADER_TEST_KEY_ALIAS HADER_TEST_KEY_PASSWORD HADER_TEST_CERT_SHA256 HADER_TEST_QA_TRANSPORT_KEY; do
+            if grep -Fxq "$n" "$work/names"; then
+              echo "::error::Existing or partial signing setup detected ($n). Refusing to generate."
+              exit 1
+            fi
+          done
+          for n in HADER_TEST_SETUP_TOKEN HADER_TEST_STORE_PASSWORD; do
+            grep -Fxq "$n" "$work/names" || { echo "::error::Required repository secret absent"; exit 1; }
+          done
+          keytool="$JAVA_HOME_17_X64/bin/keytool"
+          test -x "$keytool"
+          printf '%s' "setup-started-run-$GITHUB_RUN_ID" | put_secret HADER_TEST_SETUP_STARTED
+          list_names > "$work/names"
+          grep -Fxq HADER_TEST_SETUP_STARTED "$work/names"
+          ks="$work/hader-test.p12"
+          "$keytool" -genkeypair -storetype PKCS12 -keystore "$ks" -alias hader-test -keyalg RSA -keysize 3072 -validity 36525 -dname "CN=HADER Test" -storepass:env HADER_PASSWORD -keypass:env HADER_PASSWORD -noprompt > /dev/null 2>&1 || { echo "::error::Key generation failed; guard retained"; exit 1; }
+          "$keytool" -exportcert -keystore "$ks" -storetype PKCS12 -alias hader-test -storepass:env HADER_PASSWORD -file "$work/cert.der" >/dev/null 2>&1
+          fp="$(sha256sum "$work/cert.der" | cut -d' ' -f1)"
+          [[ "$fp" =~ ^[0-9a-f]{64}$ ]]
+          # Public certificate only; verify parameters without printing private material.
+          openssl x509 -inform DER -in "$work/cert.der" -noout -subject -nameopt RFC2253 | grep -Fxq 'subject=CN=HADER Test'
+          openssl x509 -inform DER -in "$work/cert.der" -noout -text | grep -F 'Public-Key: (3072 bit)' >/dev/null
+          base64 -w0 "$ks" | put_secret HADER_TEST_KEYSTORE_BASE64
+          printf '%s' hader-test | put_secret HADER_TEST_KEY_ALIAS
+          printf '%s' "$HADER_PASSWORD" | put_secret HADER_TEST_KEY_PASSWORD
+          printf '%s' "$fp" | put_secret HADER_TEST_CERT_SHA256
+          # Independent random transport secret; never the signing password or private key.
+          openssl rand -hex 32 | tr -d '\n' | put_secret HADER_TEST_QA_TRANSPORT_KEY
+          list_names > "$work/names"
+          for n in HADER_TEST_SETUP_STARTED HADER_TEST_KEYSTORE_BASE64 HADER_TEST_STORE_PASSWORD HADER_TEST_KEY_ALIAS HADER_TEST_KEY_PASSWORD HADER_TEST_CERT_SHA256 HADER_TEST_QA_TRANSPORT_KEY; do
+            grep -Fxq "$n" "$work/names" || { echo "::error::Missing expected secret metadata; guard retained"; exit 1; }
+          done
+          printf '%s' "setup-complete-run-$GITHUB_RUN_ID" | put_secret HADER_TEST_SETUP_COMPLETE
+          list_names > "$work/names"
+          grep -Fxq HADER_TEST_SETUP_COMPLETE "$work/names"
+          {
+            echo 'Stable TEST key generated; expected secret names verified.'
+            echo "Public certificate SHA-256: $fp"
+            echo 'Owner must revoke the temporary PAT and delete HADER_TEST_SETUP_TOKEN. Keep the setup guard.'
+            echo 'No backup was exported. Next: STABLE-TEST build; actual signing verifies stored key.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Public certificate SHA-256: $fp"

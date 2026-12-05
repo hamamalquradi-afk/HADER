@@ -4,39 +4,76 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      distribution:
-        description: "Owner-signed distribution (requires all five secrets)"
-        type: boolean
-        default: false
+      mode:
+        description: "Build mode (FINAL-RELEASE is locked)"
+        type: choice
+        default: TEST-ONLY
+        options:
+          - TEST-ONLY
+          - STABLE-TEST
+          - FINAL-RELEASE
 permissions:
   contents: read
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate requested mode and owner
+        env:
+          MODE: ${{ inputs.mode || 'TEST-ONLY' }}
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = hamamalquradi-afk/HADER
+          test "$GITHUB_REF" = refs/heads/main
+          case "$MODE" in
+            TEST-ONLY) ;;
+            STABLE-TEST)
+              test "$GITHUB_EVENT_NAME" = workflow_dispatch
+              test "$GITHUB_ACTOR" = "$OWNER"
+              test "$TRIGGERING_ACTOR" = "$OWNER"
+              ;;
+            FINAL-RELEASE)
+              if [[ "$REPOSITORY_PRIVATE" != true ]]; then
+                echo "::error::FINAL-RELEASE requires private repository"
+              fi
+              echo "::error::FINAL-RELEASE locked until Phase 04 and explicit owner approval"
+              exit 1
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Check STABLE-TEST configuration before build
+        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        env:
+          HAS_KEY: ${{ secrets.HADER_TEST_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.HADER_TEST_STORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.HADER_TEST_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.HADER_TEST_KEY_PASSWORD != '' }}
+          HAS_CERT: ${{ secrets.HADER_TEST_CERT_SHA256 != '' }}
+          HAS_GUARD: ${{ secrets.HADER_TEST_SETUP_STARTED != '' }}
+          HAS_COMPLETE: ${{ secrets.HADER_TEST_SETUP_COMPLETE != '' }}
+          HAS_QA_TRANSPORT: ${{ secrets.HADER_TEST_QA_TRANSPORT_KEY != '' }}
+        run: |
+          set -euo pipefail
+          for ready in "$HAS_KEY" "$HAS_STORE_PASS" "$HAS_ALIAS" "$HAS_KEY_PASS" "$HAS_CERT" "$HAS_GUARD" "$HAS_COMPLETE" "$HAS_QA_TRANSPORT"; do
+            [[ "$ready" = true ]] || { echo "::error::STABLE-TEST signing setup incomplete"; exit 1; }
+          done
   build:
+    needs: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - name: Distribution signing preflight
-        if: ${{ inputs.distribution == true }}
-        env:
-          KS: ${{ inputs.distribution == true && secrets.HADER_TEST_KEYSTORE_BASE64 || '' }}
-          SP: ${{ inputs.distribution == true && secrets.HADER_TEST_STORE_PASSWORD || '' }}
-          KA: ${{ inputs.distribution == true && secrets.HADER_TEST_KEY_ALIAS || '' }}
-          KP: ${{ inputs.distribution == true && secrets.HADER_TEST_KEY_PASSWORD || '' }}
-          FP: ${{ inputs.distribution == true && secrets.HADER_TEST_CERT_SHA256 || '' }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$KS" || -z "$SP" || -z "$KA" || -z "$KP" || -z "$FP" ]]; then
-            echo "::error::Distribution requires all five owner-controlled signing secrets"
-            exit 1
-          fi
-          expected="$(printf '%s' "$FP" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
-          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '8.9'
       - name: Environment and version validation
@@ -108,7 +145,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Android instrumentation tests
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
           target: google_apis
@@ -131,7 +168,7 @@ jobs:
           mkdir -p app/build/qa-api35
           cp -a app/build/outputs/androidTest-results/connected/. app/build/qa-api35/
       - name: Android API 26 instrumentation tests
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 26
           target: default
@@ -149,59 +186,60 @@ jobs:
           print(counts)
           assert counts['tests']>=18 and not any(counts[k] for k in ('failures','errors','skipped'))
           PY
-      - name: APK metadata and signature verification
+      - name: APK metadata and temporary signature verification
         shell: bash
-        env:
-          DISTRIBUTION: ${{ inputs.distribution == true }}
-          HADER_KEYSTORE_B64: ${{ inputs.distribution == true && secrets.HADER_TEST_KEYSTORE_BASE64 || '' }}
-          HADER_STORE_PASS: ${{ inputs.distribution == true && secrets.HADER_TEST_STORE_PASSWORD || '' }}
-          HADER_KEY_ALIAS: ${{ inputs.distribution == true && secrets.HADER_TEST_KEY_ALIAS || '' }}
-          HADER_KEY_PASS: ${{ inputs.distribution == true && secrets.HADER_TEST_KEY_PASSWORD || '' }}
-          HADER_CERT_SHA256: ${{ inputs.distribution == true && secrets.HADER_TEST_CERT_SHA256 || '' }}
         run: |
           set -euo pipefail
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          test -s "$apk"
           mkdir -p dist
           out=dist/HADER-V0.2.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "$out"
+          test -s "$out"
           bt="$ANDROID_HOME/build-tools/35.0.0"
-          if [[ "$DISTRIBUTION" != "true" ]]; then
-            cp "$apk" "$out"
-            echo "Signing mode: TEST ONLY - ephemeral Android Debug" | tee dist/signing-mode.txt
-          else
-            test -n "$HADER_KEYSTORE_B64" && test -n "$HADER_STORE_PASS" && test -n "$HADER_KEY_ALIAS" && test -n "$HADER_KEY_PASS" && test -n "$HADER_CERT_SHA256"
-            umask 077
-            ks="$(mktemp "$RUNNER_TEMP/hader-test.XXXXXX")"
-            trap 'rm -f "$ks"' EXIT
-            printf '%s' "$HADER_KEYSTORE_B64" | base64 --decode > "$ks"
-            "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$HADER_KEY_ALIAS" --ks-pass env:HADER_STORE_PASS --key-pass env:HADER_KEY_PASS --out "$out" "$apk"
-            echo "Signing mode: owner-controlled test key" | tee dist/signing-mode.txt
-          fi
           "$bt/aapt" dump badging "$out" | tee dist/apk-metadata.txt
           grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" dist/apk-metadata.txt
           grep -Fx "sdkVersion:'26'" dist/apk-metadata.txt
           grep -Fx "targetSdkVersion:'35'" dist/apk-metadata.txt
           grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" dist/apk-metadata.txt
           "$bt/apksigner" verify --verbose --print-certs "$out" | tee dist/apk-signature.txt
-          if [[ "$DISTRIBUTION" != "true" ]]; then
-            grep -F 'CN=Android Debug' dist/apk-signature.txt
-          else
-            expected="$(printf '%s' "$HADER_CERT_SHA256" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
-            actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/apk-signature.txt | tr 'A-F' 'a-f')"
-            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] && test "$actual" = "$expected"
-          fi
+          grep -F 'CN=Android Debug' dist/apk-signature.txt
           grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" dist/apk-signature.txt
+          echo 'TEST-ONLY - ephemeral Android Debug' > dist/signing-mode.txt
           (cd dist && sha256sum HADER-V0.2.0-debug.apk | tee SHA256SUMS)
           stat -c 'APK size: %s bytes' "$out" | tee dist/apk-size.txt
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload TEST-ONLY APK
+        if: ${{ inputs.mode != 'STABLE-TEST' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.distribution == true && 'HADER-V0.2.0-owner-signed' || 'HADER-V0.2.0-TEST-ONLY' }}
+          name: HADER-V0.2.0-TEST-ONLY
           path: dist/
+          if-no-files-found: error
+      - name: Prepare two APK versions and update instrumentation (no signing secrets)
+        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing-input
+          cp dist/HADER-V0.2.0-debug.apk signing-input/candidate.apk
+          gradle --no-daemon -PhaderStableUpdateQa=true :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk signing-input/update-test.apk
+          gradle --no-daemon -PhaderUpdateBaseline=true :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk signing-input/baseline.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/aapt" dump badging signing-input/baseline.apk > "$RUNNER_TEMP/hader-baseline-metadata.txt"
+          "$bt/aapt" dump badging signing-input/candidate.apk > "$RUNNER_TEMP/hader-candidate-metadata.txt"
+          grep -E "^package: name='com.hader.attendance' versionCode='1' versionName='0.2.0'" "$RUNNER_TEMP/hader-baseline-metadata.txt"
+          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
+          (cd signing-input && sha256sum baseline.apk candidate.apk update-test.apk > SHA256SUMS)
+      - name: Upload code-only signing inputs
+        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-signing-input
+          path: signing-input/
+          retention-days: 1
           if-no-files-found: error
       - name: Upload QA reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: HADER-QA-reports
           path: |
@@ -212,3 +250,187 @@ jobs:
             app/build/qa-api35/
             app/build/ui-evidence/
           if-no-files-found: warn
+
+  sign:
+    needs: [gate, build]
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.mode == 'STABLE-TEST' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: HADER-signing-input
+          path: signing-input
+      - name: Check trusted SDK tools and input artifacts before accessing secrets
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$bt/apksigner" || ! -x "$bt/aapt" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+          test -x "$bt/apksigner"
+          (cd signing-input && sha256sum -c SHA256SUMS)
+      - name: Sign APKs in isolated job (no checkout, Gradle, cache or app execution)
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.HADER_TEST_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.HADER_TEST_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HADER_TEST_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.HADER_TEST_KEY_PASSWORD }}
+          CERT_SHA: ${{ secrets.HADER_TEST_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          if [[ -z "$KS_B64" || -z "$STORE_PASS" || -z "$KEY_ALIAS" || -z "$KEY_PASS" || -z "$CERT_SHA" ]]; then
+            echo "::error::Stable test signing configuration incomplete; no fallback"
+            exit 1
+          fi
+          test "$KEY_ALIAS" = hader-test
+          test "$STORE_PASS" = "$KEY_PASS"
+          expected="$(printf '%s' "$CERT_SHA" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/hader-sign.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s' "$KS_B64" | base64 --decode > "$work/hader-test.p12"
+          unset KS_B64
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p signed
+          for f in baseline candidate update-test; do
+            "$bt/apksigner" sign --ks "$work/hader-test.p12" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "signed/$f.apk" "signing-input/$f.apk"
+            "$bt/apksigner" verify --verbose --print-certs "signed/$f.apk" > "signed/$f-signature.txt"
+            actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "signed/$f-signature.txt" | tr 'A-F' 'a-f')"
+            test "$actual" = "$expected"
+            grep -Fx 'Number of signers: 1' "signed/$f-signature.txt"
+            grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "signed/$f-signature.txt"
+          done
+          rm -rf -- "$work"
+          trap - EXIT
+          unset STORE_PASS KEY_PASS KEY_ALIAS CERT_SHA
+          "$bt/aapt" dump badging signed/baseline.apk > signed/baseline-metadata.txt
+          "$bt/aapt" dump badging signed/candidate.apk > signed/candidate-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='1' versionName='0.2.0'" signed/baseline-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" signed/candidate-metadata.txt
+          grep -Fx "sdkVersion:'26'" signed/candidate-metadata.txt
+          grep -Fx "targetSdkVersion:'35'" signed/candidate-metadata.txt
+          grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" signed/candidate-metadata.txt
+          echo 'STABLE-TEST (synthetic data only)' > signed/signing-mode.txt
+      - name: Encrypt signed instrumentation before public artifact handoff
+        shell: bash
+        env:
+          QA_TRANSPORT_KEY: ${{ secrets.HADER_TEST_QA_TRANSPORT_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          [[ "$QA_TRANSPORT_KEY" =~ ^[0-9a-f]{64}$ ]]
+          GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/hader-gpg.XXXXXX")"
+          export GNUPGHOME
+          trap 'rm -rf -- "$GNUPGHOME" signed/update-test.apk' EXIT
+          (cd signed && sha256sum update-test.apk > update-test.sha256)
+          printf '%s\n' "$QA_TRANSPORT_KEY" | gpg --batch --yes --pinentry-mode loopback --no-symkey-cache --passphrase-fd 0 --cipher-algo AES256 --symmetric --output signed/update-test.apk.gpg signed/update-test.apk
+          rm -f signed/update-test.apk
+          unset QA_TRANSPORT_KEY
+          test ! -e signed/update-test.apk
+          (cd signed && sha256sum baseline.apk candidate.apk update-test.apk.gpg > SHA256SUMS)
+      - name: Hand off signed APKs only for update QA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-stable-candidate-QA-only
+          path: signed/
+          retention-days: 1
+          if-no-files-found: error
+  update-qa:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: HADER-stable-candidate-QA-only
+          path: signed
+      - name: Verify handoff and enable KVM
+        run: |
+          set -euo pipefail
+          (cd signed && sha256sum -c SHA256SUMS)
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          mkdir -p update-report
+      - name: Decrypt instrumentation with independent QA transport secret
+        shell: bash
+        env:
+          QA_TRANSPORT_KEY: ${{ secrets.HADER_TEST_QA_TRANSPORT_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          [[ "$QA_TRANSPORT_KEY" =~ ^[0-9a-f]{64}$ ]]
+          GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/hader-qa-gpg.XXXXXX")"
+          export GNUPGHOME
+          trap 'rm -rf -- "$GNUPGHOME"' EXIT
+          mkdir -m 700 "$RUNNER_TEMP/hader-qa"
+          printf '%s\n' "$QA_TRANSPORT_KEY" | gpg --batch --yes --pinentry-mode loopback --no-symkey-cache --passphrase-fd 0 --output "$RUNNER_TEMP/hader-qa/update-test.apk" --decrypt signed/update-test.apk.gpg
+          unset QA_TRANSPORT_KEY
+          (cd "$RUNNER_TEMP/hader-qa" && sha256sum -c "$GITHUB_WORKSPACE/signed/update-test.sha256")
+      - name: Real APK upgrade and retained data test
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: true
+          script: >-
+            bash -euo pipefail -c 'adb install signed/baseline.apk;
+            adb install "$RUNNER_TEMP/hader-qa/update-test.apk";
+            adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#seed com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/seed.txt;
+            grep -F "OK (1 test)" update-report/seed.txt;
+            if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/seed.txt; then exit 1; fi;
+            adb shell am force-stop com.hader.attendance;
+            adb install -r signed/candidate.apk | tee update-report/install.txt;
+            grep -Fx Success update-report/install.txt;
+            adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verify com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify.txt;
+            grep -F "OK (1 test)" update-report/verify.txt;
+            if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify.txt; then exit 1; fi'
+      - name: Delete decrypted QA instrumentation
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/hader-qa"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: HADER-stable-update-api${{ matrix.api }}
+          path: update-report/
+          if-no-files-found: error
+  stable-delivery:
+    needs: [sign, update-qa]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: HADER-stable-candidate-QA-only
+          path: signed
+      - name: Package verified stable-test delivery
+        run: |
+          set -euo pipefail
+          (cd signed && sha256sum -c SHA256SUMS)
+          mkdir -p delivery
+          cp signed/candidate.apk delivery/HADER-V0.2.0-stable-test.apk
+          cp signed/candidate-signature.txt delivery/apk-signature.txt
+          cp signed/candidate-metadata.txt delivery/apk-metadata.txt
+          cp signed/signing-mode.txt delivery/
+          (cd delivery && sha256sum HADER-V0.2.0-stable-test.apk | tee SHA256SUMS)
+          stat -c 'APK size: %s bytes' delivery/HADER-V0.2.0-stable-test.apk | tee delivery/apk-size.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-V0.2.0-stable-test
+          path: delivery/
+          if-no-files-found: error
