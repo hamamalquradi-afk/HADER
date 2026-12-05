@@ -74,7 +74,20 @@ jobs:
           target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
-          script: bash -euo pipefail -c 'cd engineering/import-spike; adb logcat -c; adb shell svc wifi disable || true; adb shell svc data disable || true; set +e; gradle --no-daemon :probe:connectedDebugAndroidTest; status=$?; adb logcat -d -s HaderSpike:I > reports/engine-metrics.txt; cat reports/engine-metrics.txt; exit "$status"'
+          script: bash engineering/import-spike/run-probe.sh
+      - name: Measure independent engine and compressed ABI candidates
+        if: always() && matrix.api == 35
+        working-directory: engineering/import-spike
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -PspikeEngine=pdf :probe:assembleDebug
+          python3 measure.py pdf-only | tee reports/pdf-only-size.json
+          gradle --no-daemon -PspikeEngine=ocr :probe:assembleDebug
+          python3 measure.py ocr-only | tee reports/ocr-only-size.json
+          gradle --no-daemon -PspikeCompact=true :probe:assembleDebug
+          python3 measure.py compact-universal | tee reports/compact-universal-size.json
+          gradle --no-daemon -PspikeCompact=true -PspikeAbi=arm64-v8a :probe:assembleDebug
+          python3 measure.py compact-arm64 | tee reports/compact-arm64-size.json
       - name: Publish synthetic measurements and test XML (no APKs)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
