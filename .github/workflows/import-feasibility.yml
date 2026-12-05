@@ -33,7 +33,7 @@ jobs:
         with:
           gradle-version: '8.9'
           cache-disabled: true
-      - name: Verify SDK and candidate model provenance
+      - name: Verify SDK for PDF-only recovery
         shell: bash
         run: |
           set -euo pipefail
@@ -50,16 +50,16 @@ jobs:
             test "$code" -eq 0
             "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
           fi
-          bash engineering/import-spike/prepare-models.sh
+          # OCR blocked by security gate: no model download or native engine in this run.
       - name: Resolve test-only dependencies and measure probe APK
         working-directory: engineering/import-spike
         run: |
           set -euo pipefail
           mkdir -p reports
-          gradle --no-daemon :probe:dependencies --configuration debugRuntimeClasspath | tee reports/dependencies.txt
-          gradle --no-daemon :probe:assembleDebug :probe:assembleDebugAndroidTest
-          python3 measure.py | tee reports/apk-size-and-abi.json
-          for group in com.tom-roush org.bouncycastle cz.adaptech.tesseract4android; do
+          gradle --no-daemon -PspikeEngine=pdf :probe:dependencies --configuration debugRuntimeClasspath | tee reports/dependencies.txt
+          gradle --no-daemon -PspikeEngine=pdf :probe:assembleDebug :probe:assembleDebugAndroidTest
+          python3 measure.py pdf-only | tee reports/apk-size-and-abi.json
+          for group in com.tom-roush org.bouncycastle; do
             find "$HOME/.gradle/caches/modules-2/files-2.1/$group" -type f \( -name '*.aar' -o -name '*.jar' -o -name '*.pom' \) -print0 | sort -z | xargs -0 -r sha256sum
           done > reports/resolved-artifact-hashes.txt
       - name: Enable emulator acceleration
@@ -67,7 +67,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run actual PDF and Arabic OCR tests on emulator
+      - name: Run targeted PDF and strict offline recovery
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: ${{ matrix.api }}
@@ -76,25 +76,6 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 1536
           script: bash engineering/import-spike/run-probe.sh
-      - name: Measure independent engine and compressed ABI candidates
-        if: always() && matrix.api == 35
-        working-directory: engineering/import-spike
-        run: |
-          set -euo pipefail
-          # Incremental ZIP rewriting left large stale padding in run #2.
-          # Delete only generated APK packaging output between variants; preserve
-          # downloaded test assets, reports and build caches.
-          for variant in pdf-only ocr-only compact-universal compact-arm64; do
-            rm -rf probe/build/outputs/apk/debug probe/build/intermediates/incremental/packageDebug
-            case "$variant" in
-              pdf-only) flags=(-PspikeEngine=pdf) ;;
-              ocr-only) flags=(-PspikeEngine=ocr) ;;
-              compact-universal) flags=(-PspikeCompact=true) ;;
-              compact-arm64) flags=(-PspikeCompact=true -PspikeAbi=arm64-v8a) ;;
-            esac
-            gradle --no-daemon "${flags[@]}" :probe:assembleDebug
-            python3 measure.py "$variant" | tee "reports/$variant-size.json"
-          done
       - name: Publish synthetic measurements and test XML (no APKs)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -12,7 +12,10 @@ android {
   if(spikeAbi != null) ndk { abiFilters.add(spikeAbi) }
  }
  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
- sourceSets.getByName("androidTest").assets.srcDir("build/generated/spike-assets")
+ if(spikeEngine=="combined"){
+  sourceSets.getByName("androidTest").java.srcDir("src/ocrTest/java")
+  sourceSets.getByName("androidTest").assets.srcDir("build/generated/spike-assets")
+ }
  packaging { jniLibs.useLegacyPackaging=compact; resources.excludes += setOf("META-INF/DEPENDENCIES","META-INF/LICENSE","META-INF/LICENSE.txt","META-INF/NOTICE","META-INF/NOTICE.txt","META-INF/versions/**","META-INF/*.SF","META-INF/*.RSA","META-INF/*.DSA") }
 }
 dependencies {

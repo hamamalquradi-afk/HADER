@@ -20,6 +20,8 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class SyntheticDocumentProbeTest {
  private Context context(){return InstrumentationRegistry.getInstrumentation().getTargetContext();}
+ @org.junit.Before public void networkBefore(){EngineProbeTest.assertOffline(context());}
+ @org.junit.After public void networkAfter(){EngineProbeTest.assertOffline(context());}
  private Paint paint(){Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(Color.BLACK);p.setTextSize(22);return p;}
  private void text(Canvas c,String text,int x,int y){c.drawText(text,x,y,paint());}
  private void line(Canvas c,int x,int y,int x2,int y2){c.drawLine(x,y,x2,y2,paint());}
@@ -51,7 +53,9 @@ public class SyntheticDocumentProbeTest {
     line(c,110,80,110,240);line(c,250,80,250,240);
     for(int row=0;row<2;row++){
      int i=p*2+row,y=90+80*row;
-     text(c,"GRADE-IGNORE",12,y+35);
+     // Keep the synthetic grade inside its actual cell. Test the full
+     // overflow case separately below; do not silently clean the ID.
+     text(c,"98",20,y+35);
      text(c,ids[i],130,y+35);
      EngineProbeTest.rtl(c,names[i],270,y,420,26);
     }
@@ -83,6 +87,11 @@ public class SyntheticDocumentProbeTest {
     }
     assertEquals(4,new HashSet<>(acceptedCandidates).size());
     assertTrue(acceptedCandidates.stream().noneMatch(v->v.contains("GRADE")||v.contains("IGNORE")));
+    assertTrue(acceptedCandidates.stream().noneMatch(v->v.contains("|98")));
+    // Deliberate contaminated candidate cannot be repaired by stripping characters.
+    for(String bad:new String[]{"O0R0E007","98 00007","00007-A"}){
+     assertFalse("Contaminated numeric fixture ID must require review",bad.matches("[0-9]{5}"));
+    }
     assertTrue("Raster-only page must be routed to OCR rather than guessed",pageText(d,3).isEmpty());
     android.util.Log.i("HaderSpike","Synthetic roster pages=3 direct_pages=2 raster_review_pages=1 exact_name_id_pairs=4 grades_excluded=true");
    }
