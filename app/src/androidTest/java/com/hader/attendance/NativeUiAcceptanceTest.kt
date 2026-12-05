@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Test
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -38,6 +40,20 @@ class NativeUiAcceptanceTest {
   }
   throw AssertionError("EditText missing")
  }
+ private fun recreate(old:MainActivity):MainActivity{
+  inst.runOnMainSync{old.recreate()}
+  val end=android.os.SystemClock.elapsedRealtime()+15000
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   var resumed:MainActivity?=null
+   inst.runOnMainSync{
+    resumed=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+     .filterIsInstance<MainActivity>().firstOrNull{it!==old}
+   }
+   resumed?.let{return it}
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("Activity recreation not observed")
+ }
  @Test fun firstLaunchCreateGroupAndStudent(){
   val c=inst.targetContext
   // Fresh emulator installation; only synthetic records, no clear-data on a user device.
@@ -45,7 +61,7 @@ class NativeUiAcceptanceTest {
   if(android.os.Build.VERSION.SDK_INT>=33){
    automation.executeShellCommand("pm grant "+c.packageName+" android.permission.POST_NOTIFICATIONS").close()
   }
-  val activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  var activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
   try{
    text("الانضمام إلى مجموعة موجودة")
    click("إنشاء مجموعة دراسية جديدة")
@@ -61,7 +77,22 @@ class NativeUiAcceptanceTest {
    click("رجوع");text("إدارة الجداول")
    automation.executeShellCommand("input keyevent 4").close()
    text("هل تريد الخروج من التطبيق؟");click("إلغاء");text("إدارة الجداول")
-   click("إدارة الطلاب");click("الرئيسية");text("إدارة الجداول")
+   click("إدارة الطلاب")
+   click("بحث بالاسم أو الرقم");enter(0,"999999");click("حفظ");text("عدد النتائج: 0")
+   activity=recreate(activity)
+   text("عدد النتائج: 0")
+   click("بحث بالاسم أو الرقم");enter(0,"00007");click("حفظ")
+   waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("الرئيسية");text("إدارة الجداول")
+   click("الفصول الدراسية");click("إنشاء فصل نشط");enter(0,"QA Term");click("حفظ")
+   click("QA Term • ACTIVE");click("عرض الجداول")
+   click("إنشاء جدول الأسبوع الحالي")
+   val draft=waitNode{it.text?.toString()?.contains("• v1 • DRAFT")==true}
+   assertTrue(draft.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+   text("مسودة غير معتمدة")
+   activity=recreate(activity);text("مسودة غير معتمدة")
+   click("رجوع");text("الجداول الأسبوعية");click("رجوع");text("الفصول الدراسية")
+   click("رجوع");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }

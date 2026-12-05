@@ -38,6 +38,16 @@ class NavigationStateTest {
   n.visit(Route(Page.STUDENTS));n.visit(Route(Page.HOME))
   assertNull(n.previous);assertEquals(Position(),n.current.position)
  }
+ @Test fun configurationRetainsSearchInMemoryButProcessRestoreRedacts(){
+  val n=NavigationState();val r=Route(Page.STUDENTS,query="00007")
+  n.visit(r);n.remember(Position(41,2,-4));n.visit(Route(Page.IMPORT_PREVIEW))
+  val restored=NavigationState();restored.restore(n.retainedEntries(),inMemory=true)
+  assertEquals(r,restored.current.route);assertEquals(Position(41,2,-4),restored.current.position)
+  assertEquals(Page.HOME,restored.previous!!.route.page)
+  val process=NavigationState();process.restore(n.safeEntries());assertEquals("",process.current.route.query)
+  try{process.restore(n.retainedEntries());fail("Sensitive query accepted from serialized state")}
+  catch(_:IllegalArgumentException){}
+ }
  @Test fun restoreRejectsTransientRoute(){
   val n=NavigationState()
   try{n.restore(listOf(RouteEntry(Route(Page.HOME)),RouteEntry(Route(Page.IMPORT_PREVIEW))));fail("Transient preview restored")}

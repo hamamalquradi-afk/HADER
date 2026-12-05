@@ -39,6 +39,12 @@ class MainActivity:Activity(){
  private var actorId:String?=null
  private var restoring=false
  private var platformBack:Any?=null
+ private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean)
+ @Suppress("DEPRECATION")
+ override fun onRetainNonConfigurationInstance():Any{
+  capturePosition()
+  return RetainedNav(actorId,navigation.retainedEntries(),navigation.current.route.page==Page.IMPORT_PREVIEW)
+ }
  private fun capturePosition(){
   if(displayed!=navigation.current.route)return
   val l=currentList
@@ -110,6 +116,7 @@ class MainActivity:Activity(){
  }
  private fun mayRestore(r:Route,u:User?):Boolean{
   if(u==null)return r.page==Page.HOME||r.page==Page.JOIN
+  if(r.term!=null&&service.terms().none{it.id==r.term})return false
   return when(r.page){
    Page.HOME,Page.TODAY,Page.WEEK->true
    Page.JOIN,Page.IMPORT_PREVIEW->false
@@ -117,24 +124,31 @@ class MainActivity:Activity(){
    Page.STUDENTS->service.canManage("STUDENTS")
    Page.TEACHERS->service.canManage("TEACHERS")
    Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
-   Page.SCHEDULES,Page.SCHEDULE_DETAIL->service.canManage("SCHEDULES")
+   Page.SCHEDULES->service.canManage("SCHEDULES")
+   Page.SCHEDULE_DETAIL->service.canManage("SCHEDULES")&&r.term!=null&&r.id!=null&&service.schedules(r.term).any{it.id==r.id}
   }
  }
  private val prefs by lazy{getSharedPreferences("enrollment",MODE_PRIVATE)}
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
   screen("حاضر | HADER",Route(Page.HOME));note("جاري فتح قاعدة البيانات المحلية")
-  val saved=savedEntries(savedInstanceState)
+  @Suppress("DEPRECATION")
+  val retained=lastNonConfigurationInstance as? RetainedNav
+  val saved=retained?.routes?:savedEntries(savedInstanceState)
+  val savedActor=if(retained!=null)retained.actorId else savedInstanceState?.getString("nav.actor")
   work({
    db=HaderDatabase.open(this);service=Administration(db,DeviceIdentity())
    val u=service.actor()
-   val allowed=saved.isNotEmpty()&&savedInstanceState?.getString("nav.actor")==u?.id&&saved.all{mayRestore(it.route,u)}
+   val allowed=saved.isNotEmpty()&&savedActor==u?.id&&saved.all{mayRestore(it.route,u)}
    u to if(allowed)saved else emptyList()
   }){(u,entries)->
    actorId=u?.id
    if(entries.isEmpty())home()
    else{
-    try{navigation.restore(entries);displayed=null;restoring=true;renderRoute(navigation.current.route)}
+    try{
+     navigation.restore(entries,inMemory=retained!=null);displayed=null;restoring=true;renderRoute(navigation.current.route)
+     if(retained?.discardedPreview==true)Toast.makeText(this,"لم تُحفظ معاينة الاستيراد؛ اختر الملف مجددًا",Toast.LENGTH_LONG).show()
+    }
     catch(_:Exception){restoring=false;home()}
    }
   }

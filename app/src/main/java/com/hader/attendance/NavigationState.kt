@@ -25,9 +25,11 @@ internal class NavigationState {
  fun safeEntries():List<RouteEntry> = entries.takeWhile{it.route.page!=Page.IMPORT_PREVIEW}.map{
   if(it.route.query.isNotEmpty()) RouteEntry(it.route.copy(query="")) else it
  }
- fun restore(saved:List<RouteEntry>){
+ // Non-configuration instance is RAM only; never serialize queries or preview rows.
+ fun retainedEntries():List<RouteEntry> = entries.takeWhile{it.route.page!=Page.IMPORT_PREVIEW}.toList()
+ fun restore(saved:List<RouteEntry>,inMemory:Boolean=false){
   require(saved.isNotEmpty()&&saved.size<=32&&saved.first().route==Route(Page.HOME))
-  require(saved.drop(1).none{it.route.page==Page.HOME||it.route.page==Page.IMPORT_PREVIEW||it.route.query.isNotEmpty()})
+  require(saved.drop(1).none{it.route.page==Page.HOME||it.route.page==Page.IMPORT_PREVIEW||(!inMemory&&it.route.query.isNotEmpty())})
   entries.clear();entries.addAll(saved)
  }
 }
