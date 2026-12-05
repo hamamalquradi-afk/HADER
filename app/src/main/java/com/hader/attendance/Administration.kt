@@ -75,6 +75,56 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   rows.forEach{Rules.name(it.name);require(used.add(Rules.universityId(it.number))){"رقم جامعي مكرر"}}
   rows.forEach{addStudent(a,it.name,it.number,false)};rows.size
  }
+ private fun catalogPermission(kind:DraftKind)=when(kind){
+  DraftKind.TEACHERS->"TEACHERS";DraftKind.SUBJECTS->"SUBJECTS";DraftKind.TIMETABLE->"SCHEDULES"
+ }
+ private fun catalogContext(kind:DraftKind,termId:String?,scheduleId:String?):CatalogContext{
+  // Bulk operations require full permission; scoped deputies retain manual workflows.
+  val a=requireAccess(catalogPermission(kind))
+  if(kind==DraftKind.TEACHERS)require(termId==null) else termFor(a,requireNotNull(termId),true)
+  if(kind!=DraftKind.TIMETABLE)require(scheduleId==null)
+  val teachers=d.teachers(a.groupId).map{CatalogRef(it.id,it.name)}.sortedBy{it.id}
+  val activeTeachers=d.teachers(a.groupId).filter{it.active}.map{CatalogRef(it.id,it.name)}.sortedBy{it.id}
+  val subjects=if(termId==null)emptyList() else d.subjects(termId).filter{it.active}.map{CatalogRef(it.id,it.name,it.teacherId)}.sortedBy{it.id}
+  val s=if(kind==DraftKind.TIMETABLE)requireNotNull(d.schedule(requireNotNull(scheduleId))) else null
+  if(s!=null){
+   require(s.termId==termId&&s.status=="DRAFT"){"اختر مسودة غير معتمدة"}
+   val current=d.approvedForGroup(a.groupId,s.weekStart)
+   require(if(s.baseScheduleId==null)current.isEmpty() else current.singleOrNull()?.id==s.baseScheduleId){"المسودة قديمة"}
+  }
+  return CatalogContext(ImportScope(a.id,a.groupId),termId,s?.let{LocalDate.parse(it.weekStart)},
+   if(kind==DraftKind.TEACHERS)teachers else activeTeachers,subjects,s,s?.let{d.lectures(it.id).sortedBy{l->l.id}}?:emptyList())
+ }
+ internal fun prepareCatalogReview(input:java.io.InputStream,format:String,kind:DraftKind,termId:String?=null,scheduleId:String?=null):CatalogReview{
+  val c=catalogContext(kind,termId,scheduleId)
+  return CatalogReview(CatalogDraftReader.read(input,format,kind,c,true))
+ }
+ internal fun commitCatalogReview(review:CatalogReview)=tx{
+  val original=review.draft.context;val kind=review.draft.kind
+  val current=catalogContext(kind,original.termId,original.schedule?.id)
+  require(current==original){"تغير الحساب أو البيانات؛ أعد المعاينة"}
+  val plan=review.plan()
+  val a=requireAccess(catalogPermission(kind))
+  if(kind==DraftKind.TEACHERS){
+   val all=d.teachers(a.groupId).map{Rules.normalized(it.name)}.toSet()
+   require(plan.none{Rules.normalized(it.fields.getValue("teacher")) in all}){"دكتور موجود؛ راجع الهوية"}
+  }
+  if(kind==DraftKind.SUBJECTS){
+   val all=d.subjects(requireNotNull(original.termId)).map{Rules.normalized(it.name)}.toSet()
+   require(plan.none{Rules.normalized(it.fields.getValue("subject")) in all}){"مادة موجودة؛ راجع الفصل"}
+  }
+  // Existing domain methods run inside the enclosing transaction. No approval call.
+  plan.forEach{row->
+   when(kind){
+    DraftKind.TEACHERS->addTeacher(row.fields.getValue("teacher"))
+    DraftKind.SUBJECTS->addSubject(requireNotNull(original.termId),requireNotNull(row.teacherId),row.fields.getValue("subject"))
+    DraftKind.TIMETABLE->putLecture(requireNotNull(original.schedule).id,null,requireNotNull(row.subjectId),
+     LocalDate.parse(row.fields.getValue("date")),Rules.minute(row.fields.getValue("start")),Rules.minute(row.fields.getValue("end")),
+     row.fields.getValue("room"),"SCHEDULED",requireNotNull(row.teacherId))
+   }
+  }
+  plan.size
+ }
  fun teachers(q:String=""):List<Teacher>{val a=requireAccess("TEACHERS");return Rules.sortedNames(d.teachers(a.groupId).filter{Rules.matches(it.name,"",q)},{it.name},{it.id})}
  fun teacherChoices():List<Teacher>{val a=current();require(canManage("SUBJECTS")||canManage("TEACHERS")||canManage("SCHEDULES"));return d.teachers(a.groupId).filter{it.active}}
  fun addTeacher(name:String)=tx{

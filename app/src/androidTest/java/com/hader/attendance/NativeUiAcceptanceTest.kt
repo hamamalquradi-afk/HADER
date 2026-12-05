@@ -28,7 +28,22 @@ class NativeUiAcceptanceTest {
   throw AssertionError("Expected UI node not found")
  }
  private fun text(s:String)=waitNode{it.text?.toString()==s}
- private fun click(s:String){val node=text(s);assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))}
+ private fun clickMatching(label:String,predicate:(AccessibilityNodeInfo)->Boolean){
+  val end=android.os.SystemClock.elapsedRealtime()+15000
+  var scrolls=0
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   val all=nodes(automation.rootInActiveWindow)
+   val node=all.firstOrNull{predicate(it)&&it.isVisibleToUser&&it.isEnabled}
+   if(node!=null&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
+   if(node==null&&scrolls<10){
+    val scroll=all.firstOrNull{it.isVisibleToUser&&it.className=="android.widget.ScrollView"&&it.isScrollable}
+    if(scroll!=null&&scroll.performAction(if(scrolls<5)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))scrolls++
+   }
+   android.os.SystemClock.sleep(200)
+  }
+  throw AssertionError("Unable to click visible enabled control: "+label)
+ }
+ private fun click(s:String)=clickMatching(s){it.text?.toString()==s}
  private fun enter(index:Int,value:String){
   val end=android.os.SystemClock.elapsedRealtime()+10000
   while(android.os.SystemClock.elapsedRealtime()<end){
@@ -114,7 +129,7 @@ class NativeUiAcceptanceTest {
    // Editable review: missing name, explicit edit and selection, cancel final confirm.
    click("لصق كشف CSV");enter(0,"name,university_id,grade\n,00008,98\nطالب آخر,00009,90");click("حفظ")
    text("معاينة الاستيراد")
-   waitNode{it.text?.toString()?.contains("صف 2")==true}.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+   clickMatching("صف 2"){it.text?.toString()?.contains("صف 2")==true}
    click("تعديل الصف");enter(0,"طالب معدل");click("حفظ")
    click("تحديد الصفوف الصالحة")
    click("تأكيد الاستيراد النهائي");click("إلغاء")
@@ -122,6 +137,14 @@ class NativeUiAcceptanceTest {
    text("عدد النتائج: 3")
    waitNode{it.text?.toString()?.contains("طالب معدل • 00008")==true}
    click("الرئيسية");text("إدارة الجداول")
+   click("إدارة الدكاترة");click("استيراد الدكاترة");click("لصق CSV")
+   enter(0,"teacher\nدكتور اصطناعي");click("حفظ")
+   text("معاينة الاستيراد");click("تحديد الصفوف الصالحة");click("تأكيد الاستيراد النهائي");click("تأكيد")
+   text("الدكاترة");text("دكتور اصطناعي");click("الرئيسية");text("إدارة الجداول")
+   click("إدارة المواد");click("استيراد المواد");click("لصق CSV")
+   enter(0,"subject,teacher\nمادة اصطناعية,دكتور اصطناعي");click("حفظ")
+   text("معاينة الاستيراد");click("تحديد الصفوف الصالحة");click("تأكيد الاستيراد النهائي");click("تأكيد")
+   text("مادة اصطناعية");click("الرئيسية");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }

@@ -72,6 +72,38 @@ class PhaseTwoAndroidTest {
   db.dao().updateUser(a)
   assertEquals(0,svc.studentCount())
  }
+ @Test fun catalogReviewCreatesOnlyAfterSelectionAndKeepsDraft(){
+  val t=svc.createTerm("Term")
+  val teachers=svc.prepareCatalogReview("teacher\nدكتور نموذج".byteInputStream(),"csv",DraftKind.TEACHERS)
+  assertTrue(svc.teachers().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(teachers)}
+  assertEquals(1,svc.commitCatalogReview(teachers.selectValid()))
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(teachers.selectValid())}
+  val subjects=svc.prepareCatalogReview("subject,teacher\nمادة نموذج,دكتور نموذج".byteInputStream(),"csv",DraftKind.SUBJECTS,t.id)
+  assertTrue(svc.subjects(t.id).isEmpty());assertEquals(1,svc.commitCatalogReview(subjects.selectValid()))
+  val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false)
+  val input="date,start,end,subject,teacher,room\n2026-12-05,08:00,09:00,مادة نموذج,دكتور نموذج,001"
+  val preview=svc.prepareCatalogReview(input.byteInputStream(),"csv",DraftKind.TIMETABLE,t.id,s.id).selectValid()
+  assertTrue(svc.lectures(s.id).isEmpty())
+  assertEquals(1,svc.commitCatalogReview(preview))
+  assertEquals("001",svc.lectures(s.id).single().room)
+  assertEquals("DRAFT",svc.schedules(t.id).single().status)
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(preview)}
+  val overlapping=svc.prepareCatalogReview(input.byteInputStream(),"csv",DraftKind.TIMETABLE,t.id,s.id).selectValid()
+  assertTrue(overlapping.rows.none{it.selected})
+  assertEquals(1,svc.lectures(s.id).size)
+ }
+ @Test fun catalogReviewRejectsStaleAndUnauthorizedCommit(){
+  val preview=svc.prepareCatalogReview("teacher\nدكتور أول\nدكتور ثان".byteInputStream(),"csv",DraftKind.TEACHERS).selectValid()
+  val a=svc.actor()!!
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(preview)}
+  db.dao().updateUser(a)
+  assertTrue(svc.teachers().isEmpty())
+  svc.addTeacher("دكتور ثان")
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(preview)}
+  assertEquals(1,svc.teachers().size)
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}
