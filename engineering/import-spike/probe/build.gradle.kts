@@ -12,6 +12,7 @@ android {
   if(spikeAbi != null) ndk { abiFilters.add(spikeAbi) }
  }
  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
+ if(spikeEngine=="pdf")sourceSets.getByName("androidTest").assets.srcDir("build/generated/shared-pdf-assets")
  if(spikeEngine=="combined"){
   sourceSets.getByName("androidTest").java.srcDir("src/ocrTest/java")
   sourceSets.getByName("androidTest").assets.srcDir("build/generated/spike-assets")
