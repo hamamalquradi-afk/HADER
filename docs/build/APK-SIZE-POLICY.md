@@ -24,3 +24,6 @@ Final Release APK: 3–8 MB; installed app: 8–20 MB. Seek the smallest feasibl
 | 02 (acceptance candidate) | 0.2.0 | Debug | 2083210 | 2.083210 | PENDING device test | Run 47366668096 / Artifact 15857826113 |
 
 Phase 02 acceptance candidate increased by 1269065 bytes (1.269065 MB, 155.877%) versus Phase 01. This is a Debug build comparison, not a prediction for the feature-complete Release. Room runtime is the only new direct production dependency; compiler and test dependencies are build/test-only. No large images/fonts, heavy UI engine or XLSX library. Installed size pending physical measurement; no R8/resource shrinking until final Release.
+
+## T002 size review
+Baseline APK 2083210 bytes; compressed DEX 2052718 bytes, resources 2385, other entries 19597; remaining bytes are container/signature overhead. No new runtime dependencies. T002 candidate size and delta PENDING until verified APK from retry run 47514451588. Do not substitute the ZIP size or earlier candidate measurement.
