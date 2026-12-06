@@ -43,11 +43,11 @@ class DeviceIdentity internal constructor(private val alias:String="hader.instal
  fun sign(message:String):String=b64(Signature.getInstance("SHA256withECDSA").run{
   initSign(store.getKey(alias,null) as java.security.PrivateKey); update(message.toByteArray(Charsets.UTF_8)); sign()
  })
- fun decryptGrant(ownerKey:String,wrapped:String,iv:String,ciphertext:String):String{
+ fun decryptGrant(ownerKey:String,wrapped:String,iv:String,ciphertext:String,version:String="HADER-GRANT-v2"):String{
   val raw=Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding").run{init(Cipher.DECRYPT_MODE,store.getKey(encAlias,null),oaep);doFinal(decode(wrapped))}
   try {
    require(raw.size==32);val nonce=decode(iv);require(nonce.size==12)
-   val plain=Cipher.getInstance("AES/GCM/NoPadding").run{init(Cipher.DECRYPT_MODE,SecretKeySpec(raw,"AES"),GCMParameterSpec(128,nonce));updateAAD(aad(ownerKey,publicKey));doFinal(decode(ciphertext))}
+   val plain=Cipher.getInstance("AES/GCM/NoPadding").run{init(Cipher.DECRYPT_MODE,SecretKeySpec(raw,"AES"),GCMParameterSpec(128,nonce));updateAAD(aad(ownerKey,publicKey,version));doFinal(decode(ciphertext))}
    return String(plain,Charsets.UTF_8)
   }finally{raw.fill(0)}
  }
@@ -56,22 +56,22 @@ class DeviceIdentity internal constructor(private val alias:String="hader.instal
   private fun b64(bytes:ByteArray)=Base64.getEncoder().encodeToString(bytes)
   private fun decode(s:String)=Base64.getDecoder().decode(s)
   private fun random(n:Int)=ByteArray(n).also{SecureRandom().nextBytes(it)}
-  private fun aad(owner:String,recipient:String)="HADER-GRANT-v2|$owner|$recipient".toByteArray(Charsets.UTF_8)
+  private fun aad(owner:String,recipient:String,version:String):ByteArray{require(version in setOf("HADER-GRANT-v2","HADER-GRANT-v3"));return "$version|$owner|$recipient".toByteArray(Charsets.UTF_8)}
   fun nonce()=Base64.getUrlEncoder().withoutPadding().encodeToString(random(32))
   fun verify(key:String,message:String,signature:String):Boolean=try{
    require(key.length<=512&&signature.length<=512)
    val pub=KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode(key)))
    Signature.getInstance("SHA256withECDSA").run{initVerify(pub);update(message.toByteArray(Charsets.UTF_8));verify(decode(signature))}
   }catch(_:Exception){false}
-  fun encryptGrant(owner:String,recipient:String,recipientEncryption:String,payload:String):String {
+  fun encryptGrant(owner:String,recipient:String,recipientEncryption:String,payload:String,version:String="HADER-GRANT-v2"):String {
    require(recipientEncryption.length<=1024)
    val pub=KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(decode(recipientEncryption))) as RSAPublicKey
    require(pub.modulus.bitLength()==2048)
    val raw=random(32);val iv=random(12)
    try{
     val wrapped=Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding").run{init(Cipher.ENCRYPT_MODE,pub,oaep);doFinal(raw)}
-    val ciphertext=Cipher.getInstance("AES/GCM/NoPadding").run{init(Cipher.ENCRYPT_MODE,SecretKeySpec(raw,"AES"),GCMParameterSpec(128,iv));updateAAD(aad(owner,recipient));doFinal(payload.toByteArray(Charsets.UTF_8))}
-    return listOf("HADER-GRANT-v2",owner,b64(wrapped),b64(iv),b64(ciphertext)).joinToString("|")
+    val ciphertext=Cipher.getInstance("AES/GCM/NoPadding").run{init(Cipher.ENCRYPT_MODE,SecretKeySpec(raw,"AES"),GCMParameterSpec(128,iv));updateAAD(aad(owner,recipient,version));doFinal(payload.toByteArray(Charsets.UTF_8))}
+    return listOf(version,owner,b64(wrapped),b64(iv),b64(ciphertext)).joinToString("|")
    }finally{raw.fill(0)}
   }
  }

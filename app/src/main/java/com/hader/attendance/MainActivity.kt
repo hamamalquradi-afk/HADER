@@ -273,8 +273,8 @@ class MainActivity:Activity(){
   }
  }
  private fun enroll(uid:String){
-  choose("اعتماد جهاز",listOf("إنشاء تحدي جديد (10 دقائق)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا")){i->
-   if(i==0)work({service.challengeText(uid)}){showText("أرسل التحدي",it)}
+  choose("اعتماد جهاز",listOf("إنشاء تحدي متوافق (10 دقائق)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","إنشاء تحدي للعلاقات الجديدة (V3)")){i->
+   if(i==0||i==3)work({service.challengeText(uid,i==3)}){showText("أرسل التحدي",it)}
    else form("إثبات الجهاز",listOf("النص الموقّع" to "")){v->confirm(if(i==2)"تغيير الجهاز يلغي الاعتماد السابق محليًا؛ يلزم إيصال الإلغاء للأجهزة الأخرى." else "اعتماد الجهاز لهذا الحساب؟"){
     work({val p=v[0].trim().split("|");require(p.size==4);service.approveDevice(p[0],p[1],p[2],p[3],i==2,uid)}){showGrant(it)}
    }}

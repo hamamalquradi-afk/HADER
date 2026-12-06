@@ -212,6 +212,32 @@ class PhaseTwoAndroidTest {
   val batches=svc.importHistory();assertEquals(4,batches.size);assertTrue(batches.all{it.format=="xlsx"&&it.savedCount==1})
   assertEquals(setOf("STUDENTS","TEACHERS","SUBJECTS","TIMETABLE"),batches.map{it.kind}.toSet())
  }
+ @Test fun advancedEnrollmentOnlyOwnMembershipAndTeacherRelations(){
+  val term=svc.createTerm("Term");val a=svc.addTeacher("Teacher A");val b=svc.addTeacher("Teacher B")
+  val s=svc.addSubject(term.id,a.id,"Subject");svc.setAdditionalTeacher(s.id,b.id,true)
+  val first=svc.addStudent("Synthetic A","00001");val second=svc.addStudent("Synthetic B","00002")
+  val g=svc.addSubgroup(term.id,"A")
+  svc.setSubgroupMember(g.id,first.id,true);svc.setSubgroupMember(g.id,second.id,true)
+  svc.setMembershipMode(s.id,"EXPLICIT");svc.setSubjectMember(s.id,first.id,"CARRYOVER");svc.setSubjectMember(s.id,second.id,"REGULAR")
+  val (learner,device)=other();val c=svc.challengeText(first.userId,true);val proof=learner.proof(c).split("|")
+  assertTrue(proof[3].startsWith("v3:"))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3].removePrefix("v3:"),false)}
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+  assertTrue(grant.startsWith("HADER-GRANT-v3|"))
+  val pieces=grant.split("|")
+  assertThrows(Exception::class.java){device.decryptGrant(pieces[1],pieces[2],pieces[3],pieces[4])}
+  val payload=org.json.JSONObject(device.decryptGrant(pieces[1],pieces[2],pieces[3],pieces[4],pieces[0]))
+  val cat=payload.getJSONObject("catalog")
+  assertEquals(0,cat.getJSONArray("students").length())
+  assertEquals(first.id,cat.getJSONArray("subjectMembers").getJSONObject(0).getString("studentId"))
+  assertEquals(1,cat.getJSONArray("subjectMembers").length());assertEquals(1,cat.getJSONArray("subgroupMembers").length())
+  assertEquals(2,cat.getJSONArray("subjectTeachers").length())
+  learner.acceptGrant(grant,proof[0],svc.ownerFingerprint())
+  val remote=extraDbs.last().dao()
+  assertEquals("EXPLICIT",remote.subject(s.id)!!.membershipMode);assertEquals("CARRYOVER",remote.membershipHistory(s.id).single().enrollmentType)
+  assertEquals(first.id,remote.subgroupHistory(g.id).single().studentId);assertNull(remote.student(second.id))
+  assertEquals(setOf(a.id,b.id),remote.subjectTeachers(s.id).map{it.teacherId}.toSet())
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}

@@ -347,20 +347,22 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun approveDevice(challengeId:String,key:String,encryptionKey:String,proof:String,allowReplacement:Boolean,expectedUser:String?=null)=tx{
   val a=owner();val c=requireNotNull(d.challenge(challengeId));val u=requireNotNull(d.user(c.userId))
   require((expectedUser==null||expectedUser==u.id)&&u.groupId==a.groupId&&u.active&&u.role!=Rules.OWNER&&!c.consumed&&now()<c.expiresAt)
-  val message="HADER-ENROLL-v1|"+a.groupId+"|"+u.id+"|"+c.id+"|"+c.nonce+"|"+key+"|"+encryptionKey
-  require(DeviceIdentity.verify(key,message,proof)){"إثبات الجهاز غير صالح"}
+  val advanced=proof.startsWith("v3:")
+  val message=(if(advanced)"HADER-ENROLL-v3|" else "HADER-ENROLL-v1|")+a.groupId+"|"+u.id+"|"+c.id+"|"+c.nonce+"|"+key+"|"+encryptionKey
+  require(DeviceIdentity.verify(key,message,if(advanced)proof.removePrefix("v3:")else proof)){"إثبات الجهاز غير صالح"}
+  val grantVersion=if(advanced)"HADER-GRANT-v3" else "HADER-GRANT-v2"
   val old=d.binding(u.id);require(old==null||allowReplacement){"يلزم اعتماد تغيير الجهاز"}
   val revision=(old?.revision?:0)+1
   val payload=org.json.JSONObject().apply{
-   put("kind","HADER-GRANT-v2");put("group",a.groupId);put("groupName",requireNotNull(d.group(a.groupId)).name)
+   put("kind",grantVersion);put("group",a.groupId);put("groupName",requireNotNull(d.group(a.groupId)).name)
    put("ownerKey",identity.publicKey);put("user",u.id);put("name",u.name);put("role",u.role);put("key",key)
    put("revision",revision);put("challenge",c.id);put("expires",now()+600000)
    d.studentForUser(u.id)?.let{put("profileId",it.id);put("number",it.universityId)}
    d.teacherForUser(u.id)?.let{put("profileId",it.id)}
    put("permissions",org.json.JSONArray(d.delegations(u.id).map{g->org.json.JSONObject().apply{put("permission",g.permissionId);put("subject",g.subjectId?:org.json.JSONObject.NULL)}}))
-   put("catalog",EnrollmentCatalog.export(d,a.groupId,u))
+   put("catalog",EnrollmentCatalog.export(d,a.groupId,u,advanced))
   }
-  val grant=DeviceIdentity.encryptGrant(identity.publicKey,key,encryptionKey,payload.toString())
+  val grant=DeviceIdentity.encryptGrant(identity.publicKey,key,encryptionKey,payload.toString(),grantVersion)
   require(grant.length<2_000_000){"ملف التسجيل كبير جدًا"}
   val signed=identity.sign(grant)
   if(old==null)d.binding(DeviceBinding(id(),u.id,key,revision,now()))else{
@@ -371,22 +373,25 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   grant+"|"+signed
  }
  fun ownerFingerprint():String {owner();return fingerprint(identity.publicKey)}
- fun challengeText(userId:String):String{
+ fun challengeText(userId:String,advanced:Boolean=false):String{
   val c=challenge(userId);val a=owner()
-  return listOf(a.groupId,c.userId,c.id,c.nonce).joinToString("|")
+  return (listOf(a.groupId,c.userId,c.id,c.nonce)+if(advanced)listOf("CATALOG-v3")else emptyList()).joinToString("|")
  }
  fun proof(challenge:String):String {
-  require(actor()==null&&challenge.length<1000);val p=challenge.trim().split("|");require(p.size==4&&p.all{it.isNotBlank()})
-  val msg="HADER-ENROLL-v1|"+p.joinToString("|")+"|"+identity.publicKey+"|"+identity.encryptionKey
-  return p[2]+"|"+identity.publicKey+"|"+identity.encryptionKey+"|"+identity.sign(msg)
+  require(actor()==null&&challenge.length<1000);val p=challenge.trim().split("|")
+  require((p.size==4||p.size==5&&p[4]=="CATALOG-v3")&&p.all{it.isNotBlank()})
+  val advanced=p.size==5
+  val msg=(if(advanced)"HADER-ENROLL-v3|" else "HADER-ENROLL-v1|")+p.take(4).joinToString("|")+"|"+identity.publicKey+"|"+identity.encryptionKey
+  return p[2]+"|"+identity.publicKey+"|"+identity.encryptionKey+"|"+(if(advanced)"v3:"else "")+identity.sign(msg)
  }
  fun acceptGrant(token:String,expectedChallenge:String,expectedFingerprint:String)=tx{
   require(actor()==null&&token.length<2_000_000)
-  val parts=token.trim().split("|");require(parts.size==6&&parts[0]=="HADER-GRANT-v2")
+  val parts=token.trim().split("|");require(parts.size==6&&parts[0] in setOf("HADER-GRANT-v2","HADER-GRANT-v3"))
+  val advanced=parts[0]=="HADER-GRANT-v3"
   val key=parts[1]
   require(key.length<=512&&fingerprint(key).equals(expectedFingerprint.replace(" ","").trim(),true)&&DeviceIdentity.verify(key,parts.take(5).joinToString("|"),parts[5])){"توقيع المندوب أو بصمته غير صحيح"}
-  val j=org.json.JSONObject(identity.decryptGrant(key,parts[2],parts[3],parts[4]))
-  require(j.getString("kind")=="HADER-GRANT-v2"&&j.getString("ownerKey")==key&&j.getString("key")==identity.publicKey&&j.getString("challenge")==expectedChallenge&&expectedChallenge.isNotBlank()&&now()<j.getLong("expires")){"التفويض غير صالح لهذا الجهاز"}
+  val j=org.json.JSONObject(identity.decryptGrant(key,parts[2],parts[3],parts[4],parts[0]))
+  require(j.getString("kind")==parts[0]&&j.getString("ownerKey")==key&&j.getString("key")==identity.publicKey&&j.getString("challenge")==expectedChallenge&&expectedChallenge.isNotBlank()&&now()<j.getLong("expires")){"التفويض غير صالح لهذا الجهاز"}
   val role=j.getString("role");require(role in listOf(Rules.STUDENT,Rules.TEACHER,Rules.DEPUTY))
   val g=StudyGroup(j.getString("group"),Rules.name(j.getString("groupName")),key,now())
   d.roles(Rules.roles.map(::Role));d.permissions(Rules.permissions.map(::Permission));d.group(g)
@@ -397,9 +402,11 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    Rules.TEACHER->d.teacher(Teacher(j.getString("profileId"),u.id,g.id,u.name,true))
    Rules.DEPUTY->Unit
   }
-  EnrollmentCatalog.install(d,g.id,u,j.getJSONObject("catalog"))
   val perms=j.getJSONArray("permissions")
   require(u.role==Rules.DEPUTY||perms.length()==0)
+  require(perms.length()<=5000)
+  val fullRoster=(0 until perms.length()).any{i->val x=perms.getJSONObject(i);x.getString("permission")=="STUDENTS"&&x.isNull("subject")}
+  EnrollmentCatalog.install(d,g.id,u,j.getJSONObject("catalog"),advanced,fullRoster)
   for(i in 0 until perms.length()){
    val grant=perms.getJSONObject(i);val perm=grant.getString("permission")
    val sub=if(grant.isNull("subject"))null else grant.getString("subject")
