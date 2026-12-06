@@ -94,6 +94,22 @@ interface HaderDao {
  @Insert fun transfer(v:OwnershipTransfer)
  @Update fun updateTransfer(v:OwnershipTransfer)
  @Query("SELECT * FROM OwnershipTransfers WHERE id=:id") fun transfer(id:String):OwnershipTransfer?
+ @Insert fun subgroup(v:Subgroup)
+ @Update fun updateSubgroup(v:Subgroup)
+ @Query("SELECT * FROM Subgroups WHERE termId=:t ORDER BY label,id") fun subgroups(t:String):List<Subgroup>
+ @Query("SELECT * FROM Subgroups WHERE id=:id") fun subgroup(id:String):Subgroup?
+ @Insert fun studentSubgroup(v:StudentSubgroup)
+ @Update fun updateStudentSubgroup(v:StudentSubgroup)
+ @Query("SELECT * FROM StudentSubgroups WHERE subgroupId=:id ORDER BY validFrom,studentId") fun subgroupHistory(id:String):List<StudentSubgroup>
+ @Insert fun subjectMembership(v:SubjectMembership)
+ @Update fun updateSubjectMembership(v:SubjectMembership)
+ @Query("SELECT * FROM SubjectMemberships WHERE subjectId=:id ORDER BY validFrom,studentId") fun membershipHistory(id:String):List<SubjectMembership>
+ @Insert fun room(v:RoomRecord)
+ @Update fun updateRoom(v:RoomRecord)
+ @Query("SELECT * FROM Rooms WHERE groupId=:g ORDER BY label,id") fun rooms(g:String):List<RoomRecord>
+ @Query("SELECT * FROM Rooms WHERE id=:id") fun room(id:String):RoomRecord?
+ @Query("SELECT COUNT(*) FROM LectureAssignments a JOIN Lectures l ON a.lectureId=l.id JOIN WeeklySchedules w ON l.scheduleId=w.id WHERE a.roomId=:id AND w.status IN ('DRAFT','APPROVED') AND l.status<>'CANCELLED'") fun roomInUse(id:String):Int
+ @Query("SELECT COUNT(*) FROM LectureAssignments WHERE subgroupId=:id") fun subgroupInUse(id:String):Int
  @Insert fun importBatch(v:ImportBatch)
  @Insert fun importItem(v:ImportItem)
  @Query("SELECT * FROM ImportBatches WHERE groupId=:g ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>

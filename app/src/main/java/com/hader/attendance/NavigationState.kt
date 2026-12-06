@@ -1,7 +1,7 @@
 package com.hader.attendance
 
 /** UI-only route history. No database writes or credentials. */
-internal enum class Page { HOME, JOIN, STUDENTS, TEACHERS, TERMS, SUBJECTS, ADMINS, SCHEDULES, SCHEDULE_DETAIL, TODAY, WEEK, AUDIT, IMPORT_HISTORY, IMPORT_PREVIEW }
+internal enum class Page { HOME, JOIN, STUDENTS, TEACHERS, TERMS, SUBJECTS, ADMINS, SCHEDULES, SCHEDULE_DETAIL, TODAY, WEEK, AUDIT, IMPORT_HISTORY, SUBGROUPS, SUBGROUP_MEMBERS, SUBJECT_MEMBERS, ROOMS, IMPORT_PREVIEW }
 internal data class Route(val page:Page,val term:String?=null,val id:String?=null,val query:String="",val offset:Int=0)
 internal data class Position(val scroll:Int=0,val first:Int=0,val top:Int=0)
 internal data class RouteEntry(val route:Route,val position:Position=Position())

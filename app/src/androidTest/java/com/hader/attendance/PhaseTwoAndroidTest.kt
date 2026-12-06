@@ -127,6 +127,46 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(p)}
   assertEquals(1,svc.importHistory().size)
  }
+ @Test fun subgroupAndSubjectMembershipHistory(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val subject=svc.addSubject(t.id,teacher.id,"Subject")
+  val st=svc.addStudent("Synthetic","00001");val g=svc.addSubgroup(t.id,"A")
+  svc.setSubgroupMember(g.id,st.id,true);assertEquals(st.id,svc.subgroupMembers(g.id).single().id)
+  assertThrows(IllegalArgumentException::class.java){svc.setSubgroupMember(g.id,st.id,true)}
+  svc.setSubgroupMember(g.id,st.id,false);svc.setSubgroupMember(g.id,st.id,true)
+  assertEquals(2,db.dao().subgroupHistory(g.id).size)
+  val rows=db.dao().subgroupHistory(g.id);assertTrue(rows[0].validUntil!!<=rows[1].validFrom)
+  svc.setMembershipMode(subject.id,"EXPLICIT");svc.setSubjectMember(subject.id,st.id,"REGULAR")
+  svc.setSubjectMember(subject.id,st.id,"CARRYOVER");assertEquals("CARRYOVER",svc.subjectMembers(subject.id).single().second)
+  assertEquals(2,db.dao().membershipHistory(subject.id).size)
+  svc.setSubjectMember(subject.id,st.id,null);assertTrue(svc.subjectMembers(subject.id).isEmpty())
+  svc.archiveSubgroup(g.id);assertTrue(svc.subgroupMembers(g.id).isEmpty())
+ }
+ @Test fun roomArchiveAndScopeGuards(){
+  val r=svc.addRoom("001");assertThrows(IllegalArgumentException::class.java){svc.addRoom("001")}
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val subject=svc.addSubject(t.id,teacher.id,"Subject")
+  val week=LocalDate.of(2026,12,5);val schedule=svc.newSchedule(t.id,week,false)
+  svc.setRoomActive(r.id,false)
+  assertThrows(IllegalArgumentException::class.java){svc.putLecture(schedule.id,null,subject.id,week,480,540,"001","SCHEDULED")}
+  svc.setRoomActive(r.id,true);svc.putLecture(schedule.id,null,subject.id,week,480,540,"001","SCHEDULED")
+  assertEquals(r.id,db.dao().lectureAssignments(svc.lectures(schedule.id).single().id).single().roomId)
+  assertThrows(IllegalArgumentException::class.java){svc.setRoomActive(r.id,false)}
+  val actor=svc.actor()!!;db.dao().updateUser(actor.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.addRoom("002")}
+  assertThrows(IllegalArgumentException::class.java){svc.subgroups(t.id)}
+  db.dao().updateUser(actor)
+ }
+ @Test fun membershipOverlapGuardAndLegacyWireFailsClosed(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val subject=svc.addSubject(t.id,teacher.id,"Subject")
+  val st=svc.addStudent("Synthetic","00001");val g=svc.addSubgroup(t.id,"A")
+  svc.setSubgroupMember(g.id,st.id,true)
+  val first=db.dao().subgroupHistory(g.id).single()
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){db.dao().studentSubgroup(first.copy(validFrom=first.validFrom+1))}
+  assertThrows(IllegalArgumentException::class.java){EnrollmentCatalog.export(db.dao(),svc.actor()!!.groupId,db.dao().user(st.userId)!!)}
+  svc.setSubgroupMember(g.id,st.id,false)
+  assertNotNull(EnrollmentCatalog.export(db.dao(),svc.actor()!!.groupId,db.dao().user(st.userId)!!))
+  svc.setMembershipMode(subject.id,"EXPLICIT")
+  assertThrows(IllegalArgumentException::class.java){EnrollmentCatalog.export(db.dao(),svc.actor()!!.groupId,db.dao().user(st.userId)!!)}
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}

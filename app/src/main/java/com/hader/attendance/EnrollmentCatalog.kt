@@ -26,6 +26,10 @@ internal object EnrollmentCatalog {
     else->true
    }
   }
+  require(subjects.none{it.membershipMode!="UNVERIFIED"||d.membershipHistory(it.id).any{m->m.validUntil==null}} &&
+   terms.none{term->d.subgroups(term.id).any{g->d.subgroupHistory(g.id).any{m->m.validUntil==null}}}){
+   "بيانات العضوية الجديدة تحتاج بروتوكول تسجيل متوافق؛ لا يمكن إرسال تفويض ناقص"
+  }
   val subIds=subjects.map{it.id}.toSet()
   val schedules=terms.flatMap{d.schedules(it.id)}.filter{it.status=="APPROVED"&&it.weekStart>=week.minusWeeks(1).toString()&&it.weekStart<=week.plusWeeks(1).toString()}
   val lectures=schedules.flatMap{d.lectures(it.id)}.filter{it.subjectId in subIds&&(u.role!=Rules.TEACHER||it.teacherId==teacherId)}

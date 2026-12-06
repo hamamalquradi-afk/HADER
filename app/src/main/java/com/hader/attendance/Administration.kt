@@ -197,6 +197,73 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val a=requireAccess("SUBJECTS",sid);val s=requireNotNull(d.subject(sid));termFor(a,s.termId,true);require(d.teacher(teacherId)?.groupId==a.groupId)
   d.updateSubject(s.copy(teacherId=teacherId,name=Rules.name(name),active=active));audit(a,"UPDATE_SUBJECT",sid)
  }
+ // Advanced local administration; owner only until delegated wire scopes are versioned.
+ private fun catalogLabel(value:String,max:Int)=value.trim().also{
+  require(it.isNotEmpty()&&it.length<=max&&it.none{c->c.isISOControl()||Character.getType(c)==Character.FORMAT.toInt()}){"اسم غير صالح"}
+ }
+ private fun ownedSubgroup(a:User,id:String,write:Boolean=false)=requireNotNull(d.subgroup(id)).also{termFor(a,it.termId,write)}
+ private fun ownedSubject(a:User,id:String,write:Boolean=false)=requireNotNull(d.subject(id)).also{termFor(a,it.termId,write)}
+ private fun ownedStudent(a:User,id:String)=requireNotNull(d.student(id)).also{require(it.groupId==a.groupId){"الطالب خارج المجموعة"}}
+ private fun nextBoundary(values:List<Long>):Long=maxOf(now(),(values.maxOrNull()?:0)+1)
+ fun subgroups(tid:String):List<Subgroup>{val a=owner();termFor(a,tid);return d.subgroups(tid)}
+ fun addSubgroup(tid:String,label:String)=tx{
+  val a=owner();termFor(a,tid,true);val name=catalogLabel(label,200)
+  require(d.subgroups(tid).none{it.labelKey==name}){"اسم المجموعة الفرعية موجود"}
+  Subgroup(id(),tid,name,name,true,now()).also{d.subgroup(it);audit(a,"CREATE_SUBGROUP",it.id)}
+ }
+ fun archiveSubgroup(gid:String)=tx{
+  val a=owner();val g=ownedSubgroup(a,gid,true);require(g.active)
+  require(d.subgroupInUse(gid)==0){"المجموعة مرتبطة بجدول؛ لا يمكن أرشفتها الآن"}
+  d.subgroupHistory(gid).filter{it.validUntil==null}.forEach{d.updateStudentSubgroup(it.copy(validUntil=nextBoundary(listOf(it.validFrom))))}
+  d.updateSubgroup(g.copy(active=false));audit(a,"ARCHIVE_SUBGROUP",gid)
+ }
+ fun subgroupMembers(gid:String):List<Student>{
+  val a=owner();ownedSubgroup(a,gid)
+  val ids=d.subgroupHistory(gid).filter{it.validUntil==null}.map{it.studentId}.toSet()
+  return d.students(a.groupId).filter{it.id in ids}
+ }
+ fun setSubgroupMember(gid:String,sid:String,include:Boolean)=tx{
+  val a=owner();val g=ownedSubgroup(a,gid,true);val s=ownedStudent(a,sid)
+  require(g.active&&(!include||s.active))
+  val history=d.subgroupHistory(gid).filter{it.studentId==sid}
+  val open=history.singleOrNull{it.validUntil==null}
+  if(include){require(open==null){"الطالب مسجل بالفعل"};d.studentSubgroup(StudentSubgroup(sid,gid,nextBoundary(history.map{it.validUntil?:it.validFrom}),null))}
+  else{requireNotNull(open);d.updateStudentSubgroup(open.copy(validUntil=nextBoundary(listOf(open.validFrom))))}
+  audit(a,if(include)"ADD_SUBGROUP_MEMBER" else "END_SUBGROUP_MEMBER",gid,sid)
+ }
+ fun membershipSubject(sid:String):Subject{val a=owner();return ownedSubject(a,sid)}
+ fun subjectMembers(sid:String):List<Pair<Student,String>>{
+  val a=owner();ownedSubject(a,sid)
+  val rows=d.membershipHistory(sid).filter{it.validUntil==null}.associateBy{it.studentId}
+  return d.students(a.groupId).mapNotNull{s->rows[s.id]?.let{s to it.enrollmentType}}
+ }
+ fun setMembershipMode(sid:String,mode:String)=tx{
+  val a=owner();val s=ownedSubject(a,sid,true);require(s.active&&mode in listOf("UNVERIFIED","ALL_GROUP","EXPLICIT"))
+  d.updateSubject(s.copy(membershipMode=mode));audit(a,"SET_MEMBERSHIP_MODE",sid,mode)
+ }
+ fun setSubjectMember(sid:String,studentId:String,type:String?)=tx{
+  val a=owner();val s=ownedSubject(a,sid,true);val st=ownedStudent(a,studentId)
+  require(s.active&&(type==null||st.active));require(type==null||type in listOf("REGULAR","CARRYOVER"))
+  val history=d.membershipHistory(sid).filter{it.studentId==studentId};val open=history.singleOrNull{it.validUntil==null}
+  if(type==null){requireNotNull(open);d.updateSubjectMembership(open.copy(validUntil=nextBoundary(listOf(open.validFrom))))}
+  else{
+   require(open?.enrollmentType!=type){"الطالب مسجل بالفعل"}
+   val boundary=nextBoundary(history.map{it.validUntil?:it.validFrom})
+   if(open!=null)d.updateSubjectMembership(open.copy(validUntil=boundary))
+   d.subjectMembership(SubjectMembership(studentId,sid,boundary,null,type))
+  }
+  audit(a,if(type==null)"END_SUBJECT_MEMBER" else "SET_SUBJECT_MEMBER",sid,studentId)
+ }
+ fun rooms():List<RoomRecord>{val a=owner();return d.rooms(a.groupId)}
+ fun addRoom(label:String)=tx{
+  val a=owner();val name=catalogLabel(label,100);require(d.rooms(a.groupId).none{it.labelKey==name}){"القاعة موجودة"}
+  RoomRecord(id(),a.groupId,name,name,true,now()).also{d.room(it);audit(a,"CREATE_ROOM",it.id)}
+ }
+ fun setRoomActive(rid:String,active:Boolean)=tx{
+  val a=owner();val room=requireNotNull(d.room(rid));require(room.groupId==a.groupId)
+  require(active||d.roomInUse(rid)==0){"القاعة مرتبطة بجدول قائم"}
+  d.updateRoom(room.copy(active=active));audit(a,"SET_ROOM_ACTIVE",rid,active.toString())
+ }
  fun admins():List<User>{val a=owner();return d.users(a.groupId).filter{it.role==Rules.DEPUTY}}
  fun createDeputy(name:String,permissions:Set<String>,subjectId:String?=null)=tx{
   val a=owner();require(permissions.isNotEmpty()&&permissions.all{it in Rules.permissions})
@@ -241,6 +308,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(status in listOf("SCHEDULED","CANCELLED","MAKEUP"))
   val oldLecture=lectureId?.let{requireNotNull(d.lecture(it))};val teacher=teacherId?:oldLecture?.teacherId?:sub.teacherId
   require(d.teacher(teacher)?.let{it.groupId==a.groupId&&it.active}==true){"الدكتور غير صالح"}
+  val chosenRoom=room.take(100)
+  require(status=="CANCELLED"||d.rooms(a.groupId).none{it.labelKey==chosenRoom.trim()&&!it.active}){"القاعة مؤرشفة"}
   val rowId=lectureId?:id();val l=Lecture(rowId,s.id,sub.id,teacher,date.toString(),start,end,room.take(100),status,oldLecture?.logicalId?:rowId)
   if(lectureId==null)d.lecture(l) else {val old=requireNotNull(d.lecture(lectureId));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);d.updateLecture(l)}
   d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,if(status=="CANCELLED")"CANCEL_LECTURE" else "EDIT_LECTURE",l.id);l

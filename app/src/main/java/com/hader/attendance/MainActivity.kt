@@ -114,6 +114,10 @@ class MainActivity:Activity(){
    Page.WEEK->viewSchedule(false)
    Page.AUDIT->audit(r.offset)
    Page.IMPORT_HISTORY->importHistory()
+   Page.SUBGROUPS->subgroups(requireNotNull(r.term))
+   Page.SUBGROUP_MEMBERS->subgroupMembers(requireNotNull(r.term),requireNotNull(r.id))
+   Page.SUBJECT_MEMBERS->subjectMembers(requireNotNull(r.term),requireNotNull(r.id))
+   Page.ROOMS->rooms()
    Page.IMPORT_PREVIEW->students()
   }
  }
@@ -123,7 +127,7 @@ class MainActivity:Activity(){
   return when(r.page){
    Page.HOME,Page.TODAY,Page.WEEK->true
    Page.JOIN,Page.IMPORT_PREVIEW->false
-   Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY->u.role==Rules.OWNER
+   Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.ROOMS->u.role==Rules.OWNER
    Page.STUDENTS->service.canManage("STUDENTS")
    Page.TEACHERS->service.canManage("TEACHERS")
    Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
@@ -237,7 +241,7 @@ class MainActivity:Activity(){
    if("SCHEDULES" in grants)button("إدارة الجداول"){schedules()}
    if(u.role==Rules.DEPUTY)button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->work({service.signTransferAcceptance(v[0])}){showText("إثبات القبول — أرسله للمندوب",it)}}}
    if(u.role==Rules.OWNER){
-    button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()}
+    button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()};button("إدارة القاعات"){rooms()}
     button("الإعدادات وبصمة المندوب"){work({service.ownerFingerprint()}){showText("بصمة المندوب — تحقق منها مباشرة",it)}}
     FridayReminder.schedule(this)
     if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("asked",false)){
@@ -394,7 +398,7 @@ class MainActivity:Activity(){
  private fun terms():Unit=work({service.terms()}){items->
   screen("الفصول الدراسية",Route(Page.TERMS))
   button("إنشاء فصل نشط"){form("فصل جديد",listOf("اسم الفصل" to "")){v->work({service.createTerm(v[0])}){terms()}}}
-  listRows(items.map{it.name+" • "+it.status}){i->val t=items[i];choose(t.name,listOf("عرض المواد","عرض الجداول","أرشفة الفصل","إغلاق الفصل","تنشيط فصل مغلق")){a->when(a){0->subjects(t.id);1->schedules(t.id);2->confirm("أرشفة الفصل دون حذف أي بيانات؟"){work({service.archiveTerm(t.id)}){terms()}};3->confirm("إغلاق الفصل دون حذف سجلاته؟"){work({service.closeTerm(t.id)}){terms()}};4->confirm("تنشيط هذا الفصل؟"){work({service.activateTerm(t.id)}){terms()}}}}}
+  listRows(items.map{it.name+" • "+it.status}){i->val t=items[i];choose(t.name,listOf("عرض المواد","عرض الجداول","أرشفة الفصل","إغلاق الفصل","تنشيط فصل مغلق","المجموعات الفرعية")){a->when(a){5->subgroups(t.id);0->subjects(t.id);1->schedules(t.id);2->confirm("أرشفة الفصل دون حذف أي بيانات؟"){work({service.archiveTerm(t.id)}){terms()}};3->confirm("إغلاق الفصل دون حذف سجلاته؟"){work({service.closeTerm(t.id)}){terms()}};4->confirm("تنشيط هذا الفصل؟"){work({service.activateTerm(t.id)}){terms()}}}}}
  }
  private fun subjects(termId:String?=null,query:String=""):Unit=work({val t=termId?:service.activeTerm()?.id; t to (t?.let{service.subjects(it).filter{s->Rules.matches(s.name,"",query)}}?:emptyList())}){(t,items)->
   screen("المواد",Route(Page.SUBJECTS,term=t,query=query))
@@ -405,11 +409,45 @@ class MainActivity:Activity(){
     button("استيراد المواد"){catalogImport(DraftKind.SUBJECTS,t)}
     button("إضافة مادة"){work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){i->form("مادة جديدة",listOf("اسم المادة" to "")){v->work({service.addSubject(t,ts[i].id,v[0])}){subjects(t)}}}}}
    }
-   listRows(items.map{it.name+if(it.active)"" else " (مؤرشفة)"}){i->val s=items[i];if(manage)choose(s.name,listOf("تعديل الاسم والدكتور","تغيير حالة المادة")){a->
-    if(a==1)confirm("تغيير حالة المادة مع الحفاظ على السجلات؟"){work({service.updateSubject(s.id,s.teacherId,s.name,!s.active)}){subjects(t)}}
+   listRows(items.map{it.name+if(it.active)"" else " (مؤرشفة)"}){i->val s=items[i];if(manage)work({service.actor()?.role==Rules.OWNER}){owner->
+    val options=listOf("تعديل الاسم والدكتور","تغيير حالة المادة")+(if(owner)listOf("تسجيل الطلاب في المادة")else emptyList())
+    choose(s.name,options){a->
+    if(a==2)subjectMembers(t,s.id)
+    else if(a==1)confirm("تغيير حالة المادة مع الحفاظ على السجلات؟"){work({service.updateSubject(s.id,s.teacherId,s.name,!s.active)}){subjects(t)}}
     else work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->form("تعديل المادة",listOf("الاسم" to s.name)){v->work({service.updateSubject(s.id,ts[k].id,v[0],s.active)}){subjects(t)}}}}
-   }}
+   }}}
   }
+ }
+ private fun subgroups(tid:String):Unit=work({service.subgroups(tid)}){items->
+  screen("المجموعات الفرعية",Route(Page.SUBGROUPS,term=tid))
+  button("إضافة مجموعة فرعية"){form("مجموعة جديدة",listOf("اسم المجموعة" to "")){v->work({service.addSubgroup(tid,v[0])}){subgroups(tid)}}}
+  listRows(items.map{it.label+if(it.active)"" else " (مؤرشفة)"}){i->val g=items[i];choose(g.label,listOf("الطلاب","أرشفة المجموعة")){k->
+   if(k==0)subgroupMembers(tid,g.id) else confirm("أرشفة المجموعة وإنهاء عضوياتها دون حذف التاريخ؟"){work({service.archiveSubgroup(g.id)}){subgroups(tid)}}
+  }}
+ }
+ private fun subgroupMembers(tid:String,gid:String):Unit=work({service.subgroupMembers(gid)}){items->
+  screen("طلاب المجموعة الفرعية",Route(Page.SUBGROUP_MEMBERS,term=tid,id=gid))
+  note("عدد المسجلين: "+items.size)
+  button("إضافة طالب للمجموعة"){work({service.students().filter{it.active&&items.none{m->m.id==it.id}}}){ss->choose("اختر الطالب",ss.map{it.name+" • "+it.universityId}){i->
+   confirm("إضافة الطالب المحدد؟"){work({service.setSubgroupMember(gid,ss[i].id,true)}){subgroupMembers(tid,gid)}}
+  }}}
+  listRows(items.map{it.name+" • "+it.universityId}){i->confirm("إنهاء العضوية مع حفظ التاريخ؟"){work({service.setSubgroupMember(gid,items[i].id,false)}){subgroupMembers(tid,gid)}}}
+ }
+ private fun subjectMembers(tid:String,sid:String):Unit=work({service.membershipSubject(sid) to service.subjectMembers(sid)}){(s,items)->
+  screen("تسجيل الطلاب في المادة",Route(Page.SUBJECT_MEMBERS,term=tid,id=sid));note(s.name)
+  note("نمط التسجيل: "+when(s.membershipMode){"EXPLICIT"->"طلاب محددون";"ALL_GROUP"->"جميع طلاب المجموعة";else->"غير مؤكد"})
+  note("العضويات محلية؛ لا يُرسل تفويض قديم يفقد بيانات التسجيل")
+  button("تحديد نمط التسجيل"){choose("نمط التسجيل",listOf("غير مؤكد","جميع طلاب المجموعة","طلاب محددون")){i->
+   confirm("تأكيد نمط تسجيل المادة؟"){work({service.setMembershipMode(sid,listOf("UNVERIFIED","ALL_GROUP","EXPLICIT")[i])}){subjectMembers(tid,sid)}}
+  }}
+  button("تسجيل طالب"){work({service.students().filter{it.active}}){ss->choose("اختر الطالب",ss.map{it.name+" • "+it.universityId}){i->choose("نوع التسجيل",listOf("منتظم","مادة محمولة")){k->
+   confirm("حفظ التسجيل المحدد؟"){work({service.setSubjectMember(sid,ss[i].id,if(k==0)"REGULAR" else "CARRYOVER")}){subjectMembers(tid,sid)}}
+  }}}}
+  listRows(items.map{it.first.name+" • "+it.first.universityId+" • "+if(it.second=="CARRYOVER")"محمولة" else "منتظم"}){i->confirm("إنهاء تسجيل الطالب مع حفظ التاريخ؟"){work({service.setSubjectMember(sid,items[i].first.id,null)}){subjectMembers(tid,sid)}}}
+ }
+ private fun rooms():Unit=work({service.rooms()}){items->
+  screen("إدارة القاعات",Route(Page.ROOMS));button("إضافة قاعة"){form("قاعة جديدة",listOf("اسم القاعة" to "")){v->work({service.addRoom(v[0])}){rooms()}}}
+  listRows(items.map{it.label+if(it.active)"" else " (مؤرشفة)"}){i->val r=items[i];confirm(if(r.active)"أرشفة القاعة؟" else "تنشيط القاعة؟"){work({service.setRoomActive(r.id,!r.active)}){rooms()}}}
  }
  private fun admins():Unit=work({service.admins()}){items->
   screen("المسؤولون",Route(Page.ADMINS))

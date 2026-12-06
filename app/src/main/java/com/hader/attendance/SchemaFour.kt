@@ -95,7 +95,17 @@ internal object SchemaFour {
    db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_guard_"+table+"_"+op+" BEFORE "+op+" ON "+table+" WHEN "+predicate+" BEGIN SELECT RAISE(ABORT,'Invalid "+label+"'); END")
   }
  }
+ private fun periodGuards(db:SupportSQLiteDatabase){
+  for((table,left,right) in listOf(Triple("StudentSubgroups","studentId","subgroupId"),Triple("SubjectMemberships","studentId","subjectId"),Triple("SubjectTeachers","subjectId","teacherId"))){
+   for(op in listOf("INSERT","UPDATE")){
+    val self=if(op=="UPDATE")" AND NOT (p."+left+"=OLD."+left+" AND p."+right+"=OLD."+right+" AND p.validFrom=OLD.validFrom)" else ""
+    val overlap="EXISTS(SELECT 1 FROM "+table+" p WHERE p."+left+"=NEW."+left+" AND p."+right+"=NEW."+right+self+" AND (p.validUntil IS NULL OR NEW.validFrom<p.validUntil) AND (NEW.validUntil IS NULL OR p.validFrom<NEW.validUntil))"
+    db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_period_"+table+"_"+op+" BEFORE "+op+" ON "+table+" WHEN "+overlap+" BEGIN SELECT RAISE(ABORT,'Overlapping membership period'); END")
+   }
+  }
+ }
  val CALLBACK=object:RoomDatabase.Callback(){
-  override fun onCreate(db:SupportSQLiteDatabase){super.onCreate(db);install(db)}
+  override fun onCreate(db:SupportSQLiteDatabase){super.onCreate(db);install(db);periodGuards(db)}
+  override fun onOpen(db:SupportSQLiteDatabase){super.onOpen(db);periodGuards(db)}
  }
 }
