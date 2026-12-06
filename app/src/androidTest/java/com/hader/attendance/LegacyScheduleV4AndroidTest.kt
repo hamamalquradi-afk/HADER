@@ -318,6 +318,36 @@ class LegacyScheduleV4AndroidTest {
         }
     }
 
+    @Test fun v4PreviewPreservesLegacyFieldsAndRejectsOtherGroups() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val dao = candidate.legacySchedule()
+            val preview = dao.preview("g", "term", "w", 42L) as LegacySchedulePreview.Representable
+            assertEquals("teacher1", preview.subjects.single().teacherId)
+            assertEquals("teacher2", preview.lectures.single().teacherId)
+            assertEquals(" قاعة ١ ", preview.lectures.single().room)
+            assertEquals("slot", preview.lectures.single().logicalId)
+            assertEquals(LegacySchedulePreview.NoSuchSchedule, dao.preview("another-group", "term", "w", 42L))
+        } finally {
+            candidate.close()
+        }
+    }
+
+    @Test fun v4PreviewDoesNotDiscardAdditionalTeachersOrMembershipRules() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val db = candidate.openHelper.writableDatabase
+            val dao = candidate.legacySchedule()
+            db.execSQL("INSERT INTO LectureAssignments VALUES ('extra','lecture','teacher1',NULL,NULL,'أول',NULL,NULL)")
+            assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "w", 42L))
+            db.execSQL("DELETE FROM LectureAssignments WHERE id='extra'")
+            db.execSQL("INSERT INTO SubjectMemberships VALUES ('s','subject',0,NULL,'REGULAR')")
+            assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "w", 42L))
+        } finally {
+            candidate.close()
+        }
+    }
+
     private fun applicationTables(db: SupportSQLiteDatabase): Set<String> =
         readPragma(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','room_master_table')", listOf(0))
             .map { safeIdentifier(checkNotNull(it.single())) }.toSet()
