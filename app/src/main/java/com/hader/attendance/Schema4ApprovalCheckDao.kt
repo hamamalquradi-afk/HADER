@@ -1,10 +1,13 @@
 package com.hader.attendance
 
+import androidx.room.Insert
 import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.Transaction
+import java.time.LocalDate
+import java.util.UUID
 
-/** Readiness checks to run inside the eventual authenticated approval transaction. */
+/** Schedule approval for the isolated V4 probe; not wired to app entry points. */
 internal enum class ScheduleApprovalIssue {
     NOT_AN_ACTIVE_DRAFT,
     STALE_BASE,
@@ -93,6 +96,68 @@ internal abstract class Schema4ApprovalCheckDao {
         )""",
     )
     protected abstract fun conflictingStudents(schedule: String, at: Long): Boolean
+
+    @Query("""SELECT u.* FROM Users u JOIN DeviceBindings b ON b.userId=u.id
+          JOIN StudyGroups g ON g.id=u.groupId
+          WHERE u.active=1 AND b.active=1 AND b.publicKey=:key AND u.publicKey=:key
+            AND ((u.role='OWNER' AND g.ownerKey=:key) OR (u.role='DEPUTY' AND EXISTS (
+              SELECT 1 FROM Delegations d WHERE d.userId=u.id AND d.active=1
+              AND d.permissionId='SCHEDULES' AND d.subjectId IS NULL)))""")
+    protected abstract fun scheduleManagerForDevice(key: String): V4User?
+
+    @Query("SELECT * FROM WeeklySchedules WHERE id=:schedule")
+    protected abstract fun revision(schedule: String): V4WeeklySchedule
+
+    @Query("SELECT * FROM Lectures WHERE scheduleId=:schedule")
+    protected abstract fun events(schedule: String): List<V4Lecture>
+
+    @Query("""SELECT count(*) FROM Lectures l JOIN Subjects s ON s.id=l.subjectId
+          JOIN WeeklySchedules w ON w.id=l.scheduleId
+          WHERE l.scheduleId=:schedule AND s.termId<>w.termId""")
+    protected abstract fun foreignTermSubjects(schedule: String): Int
+
+    @Query("""UPDATE Lectures SET subjectLabelSnapshot=(SELECT name FROM Subjects s WHERE s.id=Lectures.subjectId)
+          WHERE scheduleId=:schedule AND subjectId IS NOT NULL""")
+    protected abstract fun snapshotSubjects(schedule: String)
+
+    @Query("""UPDATE LectureAssignments SET
+          teacherLabelSnapshot=COALESCE((SELECT name FROM Teachers t WHERE t.id=LectureAssignments.teacherId),teacherLabelSnapshot),
+          roomLabelSnapshot=COALESCE((SELECT label FROM Rooms r WHERE r.id=LectureAssignments.roomId),roomLabelSnapshot),
+          subgroupLabelSnapshot=COALESCE((SELECT label FROM Subgroups g WHERE g.id=LectureAssignments.subgroupId),subgroupLabelSnapshot)
+          WHERE lectureId IN (SELECT id FROM Lectures WHERE scheduleId=:schedule)""")
+    protected abstract fun snapshotAssignments(schedule: String)
+
+    @Query("UPDATE WeeklySchedules SET status='SUPERSEDED' WHERE id=:base AND status='APPROVED'")
+    protected abstract fun supersede(base: String): Int
+
+    @Query("""UPDATE WeeklySchedules SET status='APPROVED', actorId=:actor, updatedAt=:at, approvedAt=:at
+          WHERE id=:schedule AND status='DRAFT'""")
+    protected abstract fun promote(schedule: String, actor: String, at: Long): Int
+
+    @Insert
+    protected abstract fun addApprovalAudit(row: V4AuditLog)
+
+    @Transaction
+    open fun approve(identity: DeviceIdentity, schedule: String, at: Long) {
+        // Use the local Keystore identity, never an actor ID supplied by UI/import data.
+        val actor = requireNotNull(scheduleManagerForDevice(identity.publicKey)) { "غير مصرح" }
+        val issues = inspect(actor.groupId, schedule, at)
+        require(issues.isEmpty()) { issues.joinToString() }
+        val draft = revision(schedule)
+        val week = LocalDate.parse(draft.weekStart)
+        require(Rules.week(week) == week && foreignTermSubjects(schedule) == 0)
+        require(events(schedule).all {
+            (it.eventType != "LECTURE" || it.subjectId != null) &&
+                Rules.validDay(week, LocalDate.parse(it.date)) &&
+                it.startMinute in 0..1439 && it.endMinute in 1..1440 && it.startMinute < it.endMinute
+        })
+        snapshotSubjects(schedule)
+        snapshotAssignments(schedule)
+        draft.baseScheduleId?.let { check(supersede(it) == 1) }
+        check(promote(schedule, actor.id, at) == 1)
+        addApprovalAudit(V4AuditLog(UUID.randomUUID().toString(), actor.id, "APPROVE_SCHEDULE",
+            schedule, draft.baseScheduleId.orEmpty(), at))
+    }
 
     @Transaction
     open fun inspect(group: String, schedule: String, at: Long): Set<ScheduleApprovalIssue> {

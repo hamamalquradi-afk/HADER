@@ -428,6 +428,65 @@ class LegacyScheduleV4AndroidTest {
         }
     }
 
+    @Test fun approvalUsesBoundManagerAndPreservesHistoricalAttendance() =
+        withApprovalProbe { candidate, db, identity ->
+            val adapter = LegacyScheduleAndroidDatabase(db)
+            val checks = candidate.approvalChecks()
+            db.execSQL("INSERT INTO Delegations VALUES ('scope','manager','SCHEDULES','subject',1,0)")
+            assertTrue(runCatching { checks.approve(identity, "draft", 50) }.exceptionOrNull() is IllegalArgumentException)
+            db.execSQL("UPDATE Delegations SET subjectId=NULL WHERE id='scope'")
+            db.execSQL("UPDATE DeviceBindings SET active=0 WHERE userId='manager'")
+            assertTrue(runCatching { checks.approve(identity, "draft", 50) }.exceptionOrNull() is IllegalArgumentException)
+            db.execSQL("UPDATE DeviceBindings SET active=1 WHERE userId='manager'")
+            assertEquals(0L, adapter.number("SELECT count(*) FROM AuditLogs"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM WeeklySchedules WHERE id='w' AND status='APPROVED'"))
+            checks.approve(identity, "draft", 50)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM WeeklySchedules WHERE id='draft' AND status='APPROVED' AND approvedAt=50 AND actorId='manager'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM WeeklySchedules WHERE id='w' AND status='SUPERSEDED' AND approvedAt IS NULL"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE id='x' AND subjectLabelSnapshot='مادة'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE id='x-a' AND roomLabelSnapshot='room 1' AND teacherLabelSnapshot='أول'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM AuditLogs WHERE actorId='manager' AND operation='APPROVE_SCHEDULE' AND targetId='draft'"))
+        }
+
+    @Test fun approvalRollsBackSnapshotsAndRevisionWhenAuditFails() =
+        withApprovalProbe { candidate, db, identity ->
+            val adapter = LegacyScheduleAndroidDatabase(db)
+            db.execSQL("INSERT INTO Delegations VALUES ('all','manager','SCHEDULES',NULL,1,0)")
+            db.execSQL("""CREATE TRIGGER fail_approval_audit BEFORE INSERT ON AuditLogs
+                BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END""")
+            val result = runCatching { candidate.approvalChecks().approve(identity, "draft", 50) }
+            assertTrue(result.exceptionOrNull()?.message?.contains("synthetic audit failure") == true)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM WeeklySchedules WHERE id='w' AND status='APPROVED'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM WeeklySchedules WHERE id='draft' AND status='DRAFT' AND approvedAt IS NULL"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE id='x' AND subjectLabelSnapshot IS NULL"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE id='x-a' AND roomLabelSnapshot IS NULL"))
+            assertEquals(0L, adapter.number("SELECT count(*) FROM AuditLogs"))
+        }
+
+    private fun withApprovalProbe(block: (Schema4ProbeDatabase, SupportSQLiteDatabase, DeviceIdentity) -> Unit) =
+        withLegacyRoomFile { context, name ->
+            val alias = "hader.schema4.qa." + java.util.UUID.randomUUID()
+            val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+            try {
+                val db = candidate.openHelper.writableDatabase
+                val identity = DeviceIdentity(alias)
+                seedDraftForApproval(db)
+                db.execSQL("INSERT INTO Roles VALUES ('DEPUTY')")
+                db.execSQL("INSERT INTO Permissions VALUES ('SCHEDULES')")
+                db.execSQL("INSERT INTO Users VALUES ('manager','g','نائب','DEPUTY',?,1,1)", arrayOf(identity.publicKey))
+                db.execSQL("INSERT INTO DeviceBindings VALUES ('manager-binding','manager',?,1,1,1)", arrayOf(identity.publicKey))
+                block(candidate, db, identity)
+            } finally {
+                candidate.close()
+                java.security.KeyStore.getInstance("AndroidKeyStore").apply {
+                    load(null)
+                    deleteEntry(alias)
+                    deleteEntry(alias + ".encryption")
+                }
+            }
+        }
+
     private fun seedDraftForApproval(db: SupportSQLiteDatabase) {
         db.execSQL("INSERT INTO WeeklySchedules VALUES ('draft','term','2026-12-05',2,'DRAFT','u1',5,'w',NULL)")
         db.execSQL("INSERT INTO Lectures VALUES ('x','draft','subject','2026-12-05',540,600,'SCHEDULED','slot-x','LECTURE',NULL,NULL)")
