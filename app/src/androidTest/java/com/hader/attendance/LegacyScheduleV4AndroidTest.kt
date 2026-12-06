@@ -198,7 +198,7 @@ class LegacyScheduleV4AndroidTest {
                 assertEquals(tables, applicationTables(db))
                 val triggerSql = "SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name"
                 val freshGuards = readPragma(fresh, triggerSql, listOf(0,1))
-                assertEquals(20, freshGuards.size)
+                assertEquals(schema4GuardNames, freshGuards.map { it.first() }.toSet())
                 assertEquals(freshGuards, readPragma(db, triggerSql, listOf(0,1)))
                 for (table in tables) {
                     assertEquals("Column mismatch for $table",
@@ -254,21 +254,26 @@ class LegacyScheduleV4AndroidTest {
     @Test fun roomOpensAndReopensExistingV3FileAfterMigration() = withLegacyRoomFile { context, name ->
         val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
         try {
-            val db = LegacyScheduleAndroidDatabase(candidate.openHelper.writableDatabase)
+            val sql = candidate.openHelper.writableDatabase
+            val db = LegacyScheduleAndroidDatabase(sql)
             assertEquals(4L, db.number("PRAGMA user_version"))
             assertEquals(1L, db.number("PRAGMA foreign_keys"))
             assertEquals(1, candidate.probe().subjectCount())
             assertEquals(1L, db.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
             assertEquals(1L, db.number("SELECT count(*) FROM Students WHERE universityId='00017'"))
             assertEquals(1L, db.number("SELECT count(*) FROM LectureAssignments WHERE lectureId='lecture' AND teacherId='teacher2'"))
-            assertEquals(11L, db.number("SELECT count(*) FROM sqlite_master WHERE type='trigger'"))
+            assertEquals(schema4GuardNames, guardNames(sql))
         } finally {
             candidate.close()
         }
         val reopened = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
         try {
             assertEquals(1, reopened.probe().subjectCount())
-            val db = LegacyScheduleAndroidDatabase(reopened.openHelper.writableDatabase)
+            val sql = reopened.openHelper.writableDatabase
+            val db = LegacyScheduleAndroidDatabase(sql)
+            assertEquals(schema4GuardNames, guardNames(sql))
+            val mutation = runCatching { sql.execSQL("UPDATE Lectures SET startMinute=560 WHERE id='lecture'") }
+            assertTrue(mutation.exceptionOrNull()?.message?.contains("protected schedule history") == true)
             assertEquals(1L, db.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND status='PRESENT'"))
         } finally {
             reopened.close()
@@ -546,6 +551,26 @@ class LegacyScheduleV4AndroidTest {
         db.execSQL("INSERT INTO Rooms VALUES ('r1','g','room 1','room 1',1,0),('r2','g','room 2','room 2',1,0)")
         db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('x-a','x','teacher1','r1'),('y-a','y','teacher2','r2')")
     }
+
+    private val schema4GuardNames = buildSet {
+        add("ImportBatches_immutable_scope")
+        for (operation in listOf("INSERT", "UPDATE")) {
+            add("StudentSubgroups_guard_$operation")
+            add("SubjectMemberships_guard_$operation")
+            add("ImportBatches_scope_$operation")
+            add("ImportItems_scope_$operation")
+            add("LectureAssignments_scope_$operation")
+        }
+        for (operation in listOf("INSERT", "UPDATE", "DELETE")) {
+            add("WeeklySchedules_history_$operation")
+            add("Lectures_history_$operation")
+            add("LectureAssignments_history_$operation")
+        }
+    }
+
+    private fun guardNames(db: SupportSQLiteDatabase): Set<String?> =
+        readPragma(db, "SELECT name FROM sqlite_master WHERE type='trigger'", listOf(0))
+            .map { it.single() }.toSet()
 
     private fun applicationTables(db: SupportSQLiteDatabase): Set<String> =
         readPragma(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','room_master_table')", listOf(0))
