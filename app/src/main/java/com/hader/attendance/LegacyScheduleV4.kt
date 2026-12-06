@@ -127,6 +127,7 @@ internal object LegacyScheduleV4 {
         compare(db, "SELECT $lectureColumns FROM Lectures", "SELECT $lectureColumns FROM temp.old_Lectures")
         compare(db, "SELECT subjectId,teacherId FROM SubjectTeachers", "SELECT id,teacherId FROM temp.old_Subjects")
         compare(db, "SELECT lectureId,teacherId FROM LectureAssignments", "SELECT id,teacherId FROM temp.old_Lectures")
+        Schema4MembershipDraft.installInTransaction(db)
         checkForeignKeys(db)
         for (table in copyOrder) db.execute("DROP TABLE temp.old_$table")
     }

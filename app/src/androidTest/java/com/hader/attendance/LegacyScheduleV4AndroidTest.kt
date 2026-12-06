@@ -88,6 +88,50 @@ class LegacyScheduleV4AndroidTest {
         assertEquals(0L, adapter.number("SELECT count(*) FROM sqlite_master WHERE name='Rooms'"))
     }
 
+    @Test fun membershipPeriodsAreHalfOpenAndCannotOverlap() = usingV3 { db, adapter ->
+        seed(db)
+        db.beginTransaction()
+        try {
+            LegacyScheduleV4.applyInTransaction(adapter)
+            db.execSQL("INSERT INTO Subgroups VALUES ('subgroup','term','أ','أ',1,0)")
+            db.execSQL("INSERT INTO StudentSubgroups VALUES ('s','subgroup',0,10),('s','subgroup',10,NULL)")
+            val insert = runCatching { db.execSQL("INSERT INTO StudentSubgroups VALUES ('s','subgroup',11,20)") }
+            assertTrue(insert.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            val update = runCatching { db.execSQL("UPDATE StudentSubgroups SET validUntil=11 WHERE validFrom=0") }
+            assertTrue(update.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            // Updating an existing non-overlapping interval does not collide with itself.
+            db.execSQL("UPDATE StudentSubgroups SET validUntil=20 WHERE validFrom=10")
+            assertEquals(2L, adapter.number("SELECT count(*) FROM StudentSubgroups"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM StudentSubgroups WHERE validFrom=10 AND validUntil=20"))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Test fun subjectMembershipRejectsOtherGroupsAndUnknownEnrollmentTypes() = usingV3 { db, adapter ->
+        seed(db)
+        db.execSQL("INSERT INTO StudyGroups VALUES ('g2','أخرى','synthetic-2',1)")
+        db.execSQL("INSERT INTO Users VALUES ('s2-user','g2','طالب آخر','STUDENT',NULL,1,1)")
+        db.execSQL("INSERT INTO Students VALUES ('s2','s2-user','g2','طالب آخر','00018',1)")
+        db.beginTransaction()
+        try {
+            LegacyScheduleV4.applyInTransaction(adapter)
+            val outOfScope = runCatching { db.execSQL("INSERT INTO SubjectMemberships VALUES ('s2','subject',0,NULL,'REGULAR')") }
+            val invalidType = runCatching { db.execSQL("INSERT INTO SubjectMemberships VALUES ('s','subject',0,NULL,'UNKNOWN')") }
+            val invalidRange = runCatching { db.execSQL("INSERT INTO SubjectMemberships VALUES ('s','subject',7,7,'REGULAR')") }
+            assertTrue(outOfScope.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(invalidType.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(invalidRange.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            db.execSQL("INSERT INTO SubjectMemberships VALUES ('s','subject',0,NULL,'CARRYOVER')")
+            assertEquals(1L, adapter.number("SELECT count(*) FROM SubjectMemberships"))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+
     private fun seed(db: SupportSQLiteDatabase) {
         val statements = listOf(
             "INSERT INTO StudyGroups VALUES ('g','مجموعة اختبار','synthetic',1)",

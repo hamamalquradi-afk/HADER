@@ -45,7 +45,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.LegacyScheduleV4AndroidTest
-      - name: Require all three real Android test executions
+      - name: Require all five real Android test executions
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -56,12 +56,14 @@ jobs:
           cases = [c for root in suite for c in root.findall('testcase')]
           expected = {'schedulesAndAttendanceArePreservedOnAndroid',
                       'invalidLegacyRoomRollsBackOnAndroid',
-                      'requiresTransactionAndEnabledForeignKeysOnAndroid'}
+                      'requiresTransactionAndEnabledForeignKeysOnAndroid',
+                      'membershipPeriodsAreHalfOpenAndCannotOverlap',
+                      'subjectMembershipRejectsOtherGroupsAndUnknownEnrollmentTypes'}
           observed = {c.attrib.get('name') for c in cases
                       if c.attrib.get('classname') == 'com.hader.attendance.LegacyScheduleV4AndroidTest'}
           assert observed == expected and len(cases) == len(expected), (observed, len(cases))
           assert not any(c.find(tag) is not None for c in cases for tag in ('skipped', 'failure', 'error'))
-          print('3/3 synthetic migration tests passed')
+          print('5/5 synthetic migration tests passed')
           PY
       - name: Upload draft test reports only
         if: always()
