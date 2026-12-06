@@ -46,3 +46,6 @@ Verified TEST-ONLY APK 2,142,358 bytes (2.142358 MB), run47581631966 artifact159
 
 ## Schema4 Build #18
 Actual TEST-ONLY APK 2,169,262 bytes, run47650644960, artifact15988562019. +26,904 bytes vs 2,142,358 reference, no runtime dependency added. Budget unchanged. #19/#20 final measurements pending.
+
+## V0.2.1 signed field candidate — Build21
+Actual signed APK 2,181,716 bytes, original artifact15990528741, SHA256 3cd773556b9d8543e0e2c04e986f1dd8f561e93925f80df8f652fe5a76c503dc. Within 8,000,000-byte cap. Original historical update API26/35 successful, physical QA pending. Later source builds22/23 failed, 24/25 pending; no measured new APK. No new engine dependency.
