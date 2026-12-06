@@ -104,6 +104,29 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(preview)}
   assertEquals(1,svc.teachers().size)
  }
+ @Test fun confirmedStudentHistoryAtomicAndMinimal(){
+  val p=svc.prepareStudentReview("name,university_id,grade\nطالب نموذج,00007,98\nطالب آخر,00008,90".byteInputStream(),"csv")
+  assertTrue(svc.importHistory().isEmpty())
+  val selected=p.toggle(2)
+  assertEquals(1,svc.commitStudentReview(selected))
+  val b=svc.importHistory().single()
+  assertEquals(2,b.totalCount);assertEquals(1,b.savedCount);assertEquals(1,b.rejectedCount)
+  assertEquals(p.source!!.digest,b.sourceSha256)
+  val item=db.dao().importItems(b.id).single()
+  assertEquals(2,item.sourceRow);assertEquals(svc.students("00007").single().id,item.studentId)
+  assertNull(item.candidateName);assertNull(item.candidateNumber)
+  assertThrows(IllegalArgumentException::class.java){svc.commitStudentReview(selected)}
+  assertEquals(1,svc.importHistory().size);assertEquals(1,svc.studentCount())
+ }
+ @Test fun catalogHistoryLinksActualCreatedRecord(){
+  val p=svc.prepareCatalogReview("teacher\nدكتور نموذج".byteInputStream(),"csv",DraftKind.TEACHERS).selectValid()
+  assertEquals(1,svc.commitCatalogReview(p))
+  val b=svc.importHistory().single()
+  assertEquals("TEACHERS",b.kind);assertEquals("COMMITTED",b.status)
+  assertEquals(svc.teachers().single().id,db.dao().importItems(b.id).single().teacherId)
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(p)}
+  assertEquals(1,svc.importHistory().size)
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}

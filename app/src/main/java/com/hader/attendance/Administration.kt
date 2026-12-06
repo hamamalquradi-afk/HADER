@@ -32,6 +32,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun studentCount():Int{val a=requireAccess("STUDENTS");return d.studentCount(a.groupId)}
  fun boundUsers():Set<String>{val a=requireAccess("STUDENTS");return d.activeBindingUsers(a.groupId).toSet()}
+ fun importHistory():List<ImportBatch>{val a=owner();return d.importBatches(a.groupId)}
  fun canApproveSchedule():Boolean=scope(current(),"SCHEDULES")
  fun groupName():String=d.group(current().groupId)?.name.orEmpty()
  fun students(q:String=""):List<Student>{val a=requireAccess("STUDENTS");return Rules.sortedNames(d.students(a.groupId).filter{Rules.matches(it.name,it.universityId,q)},{it.name},{it.universityId})}
@@ -56,8 +57,30 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  internal fun prepareStudentReview(input:java.io.InputStream,format:String):StudentReview{
   val a=requireAccess("STUDENTS")
-  val rows=StudentImport.candidates(input,format)
-  return StudentReview(ImportScope(a.id,a.groupId),rows,d.students(a.groupId).map{it.universityId}.toSet())
+  val bytes=StudentImport.bytes(input)
+  val rows=StudentImport.candidates(bytes.inputStream(),format)
+  return StudentReview(ImportScope(a.id,a.groupId),rows,d.students(a.groupId).map{it.universityId}.toSet(),ImportSourceMeta.from(bytes,format))
+ }
+ private fun recordBatch(a:User,kind:String,source:ImportSourceMeta,target:String,termId:String?,scheduleId:String?,
+  total:Int,plan:List<List<String>>,items:List<ImportItem>):Int{
+  val n=items.size;require(n in 1..total&&n==plan.size)
+  val batch=id();val time=now()
+  d.importBatch(ImportBatch(batch,a.groupId,a.id,kind,source.format,source.digest,"structured-v1",target,termId,scheduleId,
+   ImportHistory.planHash(plan),total,n,n,total-n,"COMMITTED",time,time))
+  items.forEach{d.importItem(it.copy(batchId=batch))}
+  audit(a,"IMPORT_BATCH",batch,kind)
+  return n
+ }
+ private fun importedItem(row:Int,student:String?=null,teacher:String?=null,subject:String?=null,lecture:String?=null)=
+  ImportItem(id(),"",null,row,null,"CREATED",null,null,null,student,teacher,subject,lecture,null,null,null)
+ internal fun commitStudentReview(review:StudentReview)=tx{
+  val a=requireAccess("STUDENTS");val source=requireNotNull(review.source)
+  val chosen=review.rows.filter{it.selected};val plan=review.plan()
+  val n=commitStudentReview(review.scope,plan)
+  val byNumber=d.students(a.groupId).associateBy{it.universityId}
+  val items=chosen.zip(plan).map{(row,value)->importedItem(row.sourceRow,student=requireNotNull(byNumber[value.number]).id)}
+  require(n==items.size)
+  recordBatch(a,"STUDENTS",source,"group",null,null,review.rows.size,plan.map{listOf(it.name,it.number)},items)
  }
  internal fun commitStudentReview(scope:ImportScope,rows:List<ImportRow>)=tx{
   val a=requireAccess("STUDENTS")
@@ -97,7 +120,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  internal fun prepareCatalogReview(input:java.io.InputStream,format:String,kind:DraftKind,termId:String?=null,scheduleId:String?=null):CatalogReview{
   val c=catalogContext(kind,termId,scheduleId)
-  return CatalogReview(CatalogDraftReader.read(input,format,kind,c,true))
+  val bytes=StudentImport.bytes(input)
+  return CatalogReview(CatalogDraftReader.read(bytes.inputStream(),format,kind,c,true),ImportSourceMeta.from(bytes,format))
  }
  internal fun commitCatalogReview(review:CatalogReview)=tx{
   val original=review.draft.context;val kind=review.draft.kind
@@ -113,17 +137,19 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    val all=d.subjects(requireNotNull(original.termId)).map{Rules.normalized(it.name)}.toSet()
    require(plan.none{Rules.normalized(it.fields.getValue("subject")) in all}){"مادة موجودة؛ راجع الفصل"}
   }
+  val source=requireNotNull(review.source)
   // Existing domain methods run inside the enclosing transaction. No approval call.
-  plan.forEach{row->
+  val items=plan.map{row->
    when(kind){
-    DraftKind.TEACHERS->addTeacher(row.fields.getValue("teacher"))
-    DraftKind.SUBJECTS->addSubject(requireNotNull(original.termId),requireNotNull(row.teacherId),row.fields.getValue("subject"))
-    DraftKind.TIMETABLE->putLecture(requireNotNull(original.schedule).id,null,requireNotNull(row.subjectId),
+    DraftKind.TEACHERS->importedItem(row.sourceRow,teacher=addTeacher(row.fields.getValue("teacher")).id)
+    DraftKind.SUBJECTS->importedItem(row.sourceRow,subject=addSubject(requireNotNull(original.termId),requireNotNull(row.teacherId),row.fields.getValue("subject")).id)
+    DraftKind.TIMETABLE->importedItem(row.sourceRow,lecture=putLecture(requireNotNull(original.schedule).id,null,requireNotNull(row.subjectId),
      LocalDate.parse(row.fields.getValue("date")),Rules.minute(row.fields.getValue("start")),Rules.minute(row.fields.getValue("end")),
-     row.fields.getValue("room"),"SCHEDULED",requireNotNull(row.teacherId))
+     row.fields.getValue("room"),"SCHEDULED",requireNotNull(row.teacherId)).id)
    }
   }
-  plan.size
+  recordBatch(a,kind.name,source,original.schedule?.id?:original.termId?:"group",original.termId,original.schedule?.id,
+   review.rows.size,plan.map{row->CatalogDraftReader.fields(kind).map{row.fields.getValue(it)}},items)
  }
  fun teachers(q:String=""):List<Teacher>{val a=requireAccess("TEACHERS");return Rules.sortedNames(d.teachers(a.groupId).filter{Rules.matches(it.name,"",q)},{it.name},{it.id})}
  fun teacherChoices():List<Teacher>{val a=current();require(canManage("SUBJECTS")||canManage("TEACHERS")||canManage("SCHEDULES"));return d.teachers(a.groupId).filter{it.active}}
@@ -217,7 +243,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(d.teacher(teacher)?.let{it.groupId==a.groupId&&it.active}==true){"الدكتور غير صالح"}
   val rowId=lectureId?:id();val l=Lecture(rowId,s.id,sub.id,teacher,date.toString(),start,end,room.take(100),status,oldLecture?.logicalId?:rowId)
   if(lectureId==null)d.lecture(l) else {val old=requireNotNull(d.lecture(lectureId));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);d.updateLecture(l)}
-  d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,if(status=="CANCELLED")"CANCEL_LECTURE" else "EDIT_LECTURE",l.id)
+  d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,if(status=="CANCELLED")"CANCEL_LECTURE" else "EDIT_LECTURE",l.id);l
  }
  fun approve(scheduleId:String)=tx{
   val a=requireAccess("SCHEDULES");val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")

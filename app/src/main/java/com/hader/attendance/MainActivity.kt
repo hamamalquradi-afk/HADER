@@ -113,6 +113,7 @@ class MainActivity:Activity(){
    Page.TODAY->viewSchedule(true)
    Page.WEEK->viewSchedule(false)
    Page.AUDIT->audit(r.offset)
+   Page.IMPORT_HISTORY->importHistory()
    Page.IMPORT_PREVIEW->students()
   }
  }
@@ -122,7 +123,7 @@ class MainActivity:Activity(){
   return when(r.page){
    Page.HOME,Page.TODAY,Page.WEEK->true
    Page.JOIN,Page.IMPORT_PREVIEW->false
-   Page.TERMS,Page.ADMINS,Page.AUDIT->u.role==Rules.OWNER
+   Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY->u.role==Rules.OWNER
    Page.STUDENTS->service.canManage("STUDENTS")
    Page.TEACHERS->service.canManage("TEACHERS")
    Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
@@ -236,7 +237,7 @@ class MainActivity:Activity(){
    if("SCHEDULES" in grants)button("إدارة الجداول"){schedules()}
    if(u.role==Rules.DEPUTY)button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->work({service.signTransferAcceptance(v[0])}){showText("إثبات القبول — أرسله للمندوب",it)}}}
    if(u.role==Rules.OWNER){
-    button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()}
+    button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()}
     button("الإعدادات وبصمة المندوب"){work({service.ownerFingerprint()}){showText("بصمة المندوب — تحقق منها مباشرة",it)}}
     FridayReminder.schedule(this)
     if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("asked",false)){
@@ -325,7 +326,7 @@ class MainActivity:Activity(){
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
-    confirm("حفظ "+plan.size+" طالبًا واستبعاد "+(review.rows.size-plan.size)+" صفًا؟"){work({service.commitStudentReview(review.scope,plan)}){n->
+    confirm("حفظ "+plan.size+" طالبًا واستبعاد "+(review.rows.size-plan.size)+" صفًا؟"){work({service.commitStudentReview(review)}){n->
      Toast.makeText(this,"تم استيراد "+n,Toast.LENGTH_LONG).show()
      students(navigation.previous?.route?.query.orEmpty())
     }}
@@ -474,6 +475,11 @@ class MainActivity:Activity(){
   if(s==null)note("لا يوجد جدول معتمد")else if(s.weekStart!=Rules.week(LocalDate.now()).toString())note("تنبيه: جدول سابق للمرجع فقط، ليس جدول الأسبوع الحالي")
   ls.forEach{l->note((ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
+ }
+ private fun importHistory():Unit=work({service.importHistory()}){items->
+  screen("سجل الاستيراد",Route(Page.IMPORT_HISTORY));note("آخر 100 عملية حفظ مؤكدة")
+  if(items.isEmpty())note("لا توجد عمليات استيراد محفوظة")
+  items.forEach{b->note(when(b.kind){"STUDENTS"->"الطلاب";"TEACHERS"->"الدكاترة";"SUBJECTS"->"المواد";"TIMETABLE"->"المحاضرات";else->"استيراد"}+" • "+b.format.uppercase(java.util.Locale.ROOT)+"\n"+java.util.Date(b.createdAt)+" • محفوظ: "+b.savedCount+" • مستبعد: "+b.rejectedCount)}
  }
  private fun audit(offset:Int=0):Unit=work({service.auditLogs(offset)}){items->screen("سجل العمليات",Route(Page.AUDIT,offset=offset));if(offset>0)button("الصفحة السابقة"){audit(maxOf(0,offset-100))};if(items.size==100)button("الصفحة التالية"){audit(offset+100)};items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId+"\n"+it.reason)}}
 }

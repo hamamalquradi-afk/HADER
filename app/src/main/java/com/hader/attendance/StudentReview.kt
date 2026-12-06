@@ -4,7 +4,7 @@ package com.hader.attendance
 // contents are held in this review model; it is never serialized to disk or Bundle.
 internal data class ReviewRow(val sourceRow:Int,val name:String,val number:String,val selected:Boolean=false)
 internal data class ImportScope(val actorId:String,val groupId:String)
-internal data class StudentReview(val scope:ImportScope,val rows:List<ReviewRow>,val existing:Set<String>){
+internal data class StudentReview(val scope:ImportScope,val rows:List<ReviewRow>,val existing:Set<String>,val source:ImportSourceMeta?=null){
  init{require(rows.size<=5000&&rows.map{it.sourceRow}.distinct().size==rows.size)}
  fun edit(row:Int,name:String,number:String)=copy(rows=rows.map{if(it.sourceRow==row)it.copy(name=name,number=number,selected=false) else it})
  fun toggle(row:Int)=copy(rows=rows.map{if(it.sourceRow==row)it.copy(selected=!it.selected) else it})

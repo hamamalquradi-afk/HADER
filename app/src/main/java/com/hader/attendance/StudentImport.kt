@@ -13,7 +13,7 @@ data class ImportIssue(val row:Int,val reason:String)
 data class ImportPreview(val rows:List<ImportRow>,val issues:List<ImportIssue>)
 object StudentImport {
  private const val MAX=8*1024*1024
- private fun bytes(input:InputStream,limit:Int=MAX):ByteArray {
+ internal fun bytes(input:InputStream,limit:Int=MAX):ByteArray {
   val out=ByteArrayOutputStream();val buf=ByteArray(8192)
   while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=limit){"الملف أكبر من الحد المسموح"};out.write(buf,0,n)}
   return out.toByteArray()
