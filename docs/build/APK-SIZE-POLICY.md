@@ -43,3 +43,6 @@ Verified TEST-ONLY APK 2,117,234 bytes (2.117234 MB), run47579878514 artifact159
 
 ## T004 Build #16 measurement
 Verified TEST-ONLY APK 2,142,358 bytes (2.142358 MB), run47581631966 artifact15958818416, +25,124 bytes/+1.18664% vs #14. 91/91 tests, no new runtime dependency. Isolated PDF probe unchanged historical measurement 5,796,984 bytes, not integrated. 8MB cap unchanged. Installed size and stable historical upgrade remain pending.
+
+## Schema4 Build #18
+Actual TEST-ONLY APK 2,169,262 bytes, run47650644960, artifact15988562019. +26,904 bytes vs 2,142,358 reference, no runtime dependency added. Budget unchanged. #19/#20 final measurements pending.
