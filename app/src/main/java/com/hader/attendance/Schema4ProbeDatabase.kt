@@ -144,6 +144,7 @@ internal abstract class Schema4ProbeDatabase : RoomDatabase() {
                         val adapter = LegacyScheduleAndroidDatabase(db)
                         Schema4MembershipDraft.installGuards(adapter)
                         Schema4ImportHistoryDraft.installGuards(adapter)
+                        Schema4ScheduleAssignmentGuards.install(adapter)
                     }
                 }).build()
     }

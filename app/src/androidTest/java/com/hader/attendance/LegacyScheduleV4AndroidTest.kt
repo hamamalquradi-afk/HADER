@@ -198,7 +198,7 @@ class LegacyScheduleV4AndroidTest {
                 assertEquals(tables, applicationTables(db))
                 val triggerSql = "SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name"
                 val freshGuards = readPragma(fresh, triggerSql, listOf(0,1))
-                assertEquals(9, freshGuards.size)
+                assertEquals(11, freshGuards.size)
                 assertEquals(freshGuards, readPragma(db, triggerSql, listOf(0,1)))
                 for (table in tables) {
                     assertEquals("Column mismatch for $table",
@@ -261,7 +261,7 @@ class LegacyScheduleV4AndroidTest {
             assertEquals(1L, db.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
             assertEquals(1L, db.number("SELECT count(*) FROM Students WHERE universityId='00017'"))
             assertEquals(1L, db.number("SELECT count(*) FROM LectureAssignments WHERE lectureId='lecture' AND teacherId='teacher2'"))
-            assertEquals(9L, db.number("SELECT count(*) FROM sqlite_master WHERE type='trigger'"))
+            assertEquals(11L, db.number("SELECT count(*) FROM sqlite_master WHERE type='trigger'"))
         } finally {
             candidate.close()
         }
@@ -343,6 +343,44 @@ class LegacyScheduleV4AndroidTest {
             db.execSQL("DELETE FROM LectureAssignments WHERE id='extra'")
             db.execSQL("INSERT INTO SubjectMemberships VALUES ('s','subject',0,NULL,'REGULAR')")
             assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "w", 42L))
+        } finally {
+            candidate.close()
+        }
+    }
+
+    @Test fun assignmentTuplesCannotRepeatEvenWithNullResources() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val db = candidate.openHelper.writableDatabase
+            val adapter = LegacyScheduleAndroidDatabase(db)
+            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId) VALUES ('another','lecture','teacher1')")
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId) VALUES ('duplicate','lecture','teacher1')")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            db.execSQL("UPDATE LectureAssignments SET teacherLabelSnapshot='snapshot' WHERE id='another'")
+            assertEquals(2L, adapter.number("SELECT count(*) FROM LectureAssignments"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE teacherLabelSnapshot='snapshot'"))
+        } finally {
+            candidate.close()
+        }
+    }
+
+    @Test fun assignmentResourcesCannotCrossGroupOrTerm() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val db = candidate.openHelper.writableDatabase
+            val adapter = LegacyScheduleAndroidDatabase(db)
+            db.execSQL("INSERT INTO StudyGroups(id,name,ownerKey,createdAt) VALUES ('other','other','synthetic-other',1)")
+            db.execSQL("INSERT INTO Rooms VALUES ('outside','other','outside','outside',1,0)")
+            db.execSQL("INSERT INTO AcademicTerms VALUES ('another-term','g','another term','ARCHIVED',1)")
+            db.execSQL("INSERT INTO Subgroups VALUES ('elsewhere','another-term','other','other',1,0)")
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('bad','lecture','teacher1','outside')")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(runCatching {
+                db.execSQL("UPDATE LectureAssignments SET subgroupId='elsewhere' WHERE lectureId='lecture'")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE subgroupId IS NULL"))
         } finally {
             candidate.close()
         }
