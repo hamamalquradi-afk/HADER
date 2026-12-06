@@ -22,7 +22,7 @@ class StableUpdateQaTest {
  private fun integrity(db:HaderDatabase) {
   db.openHelper.readableDatabase.query("PRAGMA integrity_check").use{c->assertTrue(c.moveToFirst());assertEquals("ok",c.getString(0))}
   db.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use{c->assertFalse(c.moveToFirst())}
-  assertEquals(3,db.openHelper.readableDatabase.version)
+  assertEquals(4,db.openHelper.readableDatabase.version)
  }
  private fun snapshot(db:HaderDatabase,svc:Administration,key:DeviceIdentity):JSONObject {
   val owner=requireNotNull(svc.actor())
@@ -58,32 +58,8 @@ class StableUpdateQaTest {
    put("audit",logs.map{it.id+":"+it.operation+":"+it.targetId}.sorted().joinToString("|"))
   }
  }
- @Test fun seed(){
-  assertEquals(1,versionCode(context))
-  assertFalse("Must start from a fresh emulator, not user data",context.getDatabasePath("hader.db").exists())
-  assertFalse(snapshotFile.exists())
-  val key=DeviceIdentity()
-  val db=HaderDatabase.open(context)
-  try{
-   val svc=Administration(db,key)
-   svc.createGroup("HADER QA synthetic group","QA owner")
-   svc.addStudent("طالب اصطناعي أول","00001")
-   svc.addStudent("Synthetic student two","00002")
-   val teacher=svc.addTeacher("QA teacher");val term=svc.createTerm("QA term")
-   val subject=svc.addSubject(term.id,teacher.id,"QA subject")
-   val week=Rules.week(LocalDate.now())
-   val schedule=svc.newSchedule(term.id,week,false)
-   svc.putLecture(schedule.id,null,subject.id,week,480,540,"QA room","SCHEDULED")
-   svc.approve(schedule.id)
-   svc.createDeputy("QA deputy",setOf("STUDENTS","SCHEDULES"))
-   val expected=snapshot(db,svc,key)
-   val challenge=DeviceIdentity.nonce()
-   expected.put("challenge",challenge);expected.put("proof",key.sign(challenge))
-   snapshotFile.writeText(expected.toString(),Charsets.UTF_8)
-  }finally{db.close()}
- }
  @Test fun verify(){
-  assertEquals(2,versionCode(context))
+  assertEquals(3,versionCode(context))
   assertTrue("Private seed must survive install -r",snapshotFile.isFile)
   val expected=JSONObject(snapshotFile.readText(Charsets.UTF_8))
   val key=DeviceIdentity()
@@ -98,6 +74,16 @@ class StableUpdateQaTest {
    val encrypted=DeviceIdentity.encryptGrant(key.publicKey,key.publicKey,key.encryptionKey,"QA update proof").split("|")
    assertEquals("QA update proof",key.decryptGrant(key.publicKey,encrypted[2],encrypted[3],encrypted[4]))
    assertEquals(2,svc.students().size)
+   val d=db.dao()
+   val subjectId=expected.getString("subject");val lectureId=expected.getString("lecture")
+   assertEquals("UNVERIFIED",d.subject(subjectId)!!.membershipMode)
+   assertEquals("LEGACY_UNKNOWN",d.subjectTeachers(subjectId).single().origin)
+   assertEquals(d.lecture(lectureId)!!.teacherId,d.lectureAssignments(lectureId).single().teacherId)
+   assertEquals("QA room",d.lectureAssignments(lectureId).single().roomLabelSnapshot)
+   db.openHelper.readableDatabase.query("SELECT s.lectureId,r.studentId,r.status FROM AttendanceRecords r JOIN AttendanceSessions s ON s.id=r.sessionId WHERE r.id='qa-history-record' AND s.id='qa-history-session'").use{c->
+    assertTrue(c.moveToFirst());assertEquals(lectureId,c.getString(0));assertEquals(svc.students().first{it.universityId=="00001"}.id,c.getString(1));assertEquals("PRESENT",c.getString(2));assertFalse(c.moveToNext())
+   }
+   assertTrue(d.importBatches(expected.getString("group")).isEmpty())
   }finally{db.close()}
  }
 }

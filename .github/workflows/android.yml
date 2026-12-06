@@ -67,6 +67,9 @@ jobs:
           done
   build:
     needs: gate
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -195,12 +198,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          out=dist/HADER-V0.2.0-debug.apk
+          out=dist/HADER-V0.2.1-debug.apk
           cp app/build/outputs/apk/debug/app-debug.apk "$out"
           test -s "$out"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/aapt" dump badging "$out" | tee dist/apk-metadata.txt
-          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" dist/apk-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" dist/apk-metadata.txt
           grep -Fx "sdkVersion:'26'" dist/apk-metadata.txt
           grep -Fx "targetSdkVersion:'35'" dist/apk-metadata.txt
           grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" dist/apk-metadata.txt
@@ -208,7 +211,7 @@ jobs:
           grep -F 'CN=Android Debug' dist/apk-signature.txt
           grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" dist/apk-signature.txt
           echo 'TEST-ONLY - ephemeral Android Debug' > dist/signing-mode.txt
-          (cd dist && sha256sum HADER-V0.2.0-debug.apk | tee SHA256SUMS)
+          (cd dist && sha256sum HADER-V0.2.1-debug.apk | tee SHA256SUMS)
           apk_size=$(stat -c '%s' "$out")
           printf 'APK size: %s bytes\n' "$apk_size" | tee dist/apk-size.txt
           if (( apk_size < 1 || apk_size > 8000000 )); then
@@ -219,25 +222,44 @@ jobs:
         if: ${{ inputs.mode != 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-V0.2.0-TEST-ONLY
+          name: HADER-V0.2.1-TEST-ONLY
           path: dist/
           if-no-files-found: error
-      - name: Prepare two APK versions and update instrumentation (no signing secrets)
+      - name: Fetch exact original STABLE-TEST delivery
+        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: HADER-V0.2.0-stable-test
+          github-token: ${{ github.token }}
+          run-id: 47547314544
+          path: historical-apk
+      - name: Check out historical seed test source
+        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1de248cfcf3a4b48a7f8a086e67e8d865e028b2e
+          path: historical-seed
+          persist-credentials: false
+      - name: Prepare original baseline and candidate verification (no signing secrets)
         if: ${{ inputs.mode == 'STABLE-TEST' }}
         run: |
           set -euo pipefail
           mkdir -p signing-input
-          cp dist/HADER-V0.2.0-debug.apk signing-input/candidate.apk
+          cp historical-apk/HADER-V0.2.0-stable-test.apk signing-input/baseline.apk
+          printf '%s  %s\n' '523dc5d1bd34fba9817b03518ef0a1a151cfabd07506f6151ac80f98eb694f05' signing-input/baseline.apk | sha256sum -c -
+          test "$(stat -c '%s' signing-input/baseline.apk)" = 2095700
+          cp dist/HADER-V0.2.1-debug.apk signing-input/candidate.apk
           gradle --no-daemon -PhaderStableUpdateQa=true :app:assembleDebugAndroidTest
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk signing-input/update-test.apk
-          gradle --no-daemon -PhaderUpdateBaseline=true :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk signing-input/baseline.apk
+          python3 engineering/historical-seed-qa.py
+          gradle --no-daemon -p historical-seed -PhaderStableUpdateQa=true :app:assembleDebugAndroidTest
+          cp historical-seed/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk signing-input/seed-test.apk
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/aapt" dump badging signing-input/baseline.apk > "$RUNNER_TEMP/hader-baseline-metadata.txt"
           "$bt/aapt" dump badging signing-input/candidate.apk > "$RUNNER_TEMP/hader-candidate-metadata.txt"
-          grep -E "^package: name='com.hader.attendance' versionCode='1' versionName='0.2.0'" "$RUNNER_TEMP/hader-baseline-metadata.txt"
-          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
-          (cd signing-input && sha256sum baseline.apk candidate.apk update-test.apk > SHA256SUMS)
+          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/hader-baseline-metadata.txt"
+          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
+          (cd signing-input && sha256sum baseline.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
       - name: Upload code-only signing inputs
         if: ${{ inputs.mode == 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -305,8 +327,14 @@ jobs:
           unset KS_B64
           bt="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p signed
-          for f in baseline candidate update-test; do
-            "$bt/apksigner" sign --ks "$work/hader-test.p12" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "signed/$f.apk" "signing-input/$f.apk"
+          # Keep the original historical APK byte-for-byte. Never re-sign it.
+          printf '%s  %s\n' '523dc5d1bd34fba9817b03518ef0a1a151cfabd07506f6151ac80f98eb694f05' signing-input/baseline.apk | sha256sum -c -
+          for f in baseline candidate seed-test update-test; do
+            if [[ "$f" = baseline ]]; then
+              cp signing-input/baseline.apk signed/baseline.apk
+            else
+              "$bt/apksigner" sign --ks "$work/hader-test.p12" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "signed/$f.apk" "signing-input/$f.apk"
+            fi
             "$bt/apksigner" verify --verbose --print-certs "signed/$f.apk" > "signed/$f-signature.txt"
             actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "signed/$f-signature.txt" | tr 'A-F' 'a-f')"
             test "$actual" = "$expected"
@@ -318,12 +346,12 @@ jobs:
           unset STORE_PASS KEY_PASS KEY_ALIAS CERT_SHA
           "$bt/aapt" dump badging signed/baseline.apk > signed/baseline-metadata.txt
           "$bt/aapt" dump badging signed/candidate.apk > signed/candidate-metadata.txt
-          grep -E "^package: name='com.hader.attendance' versionCode='1' versionName='0.2.0'" signed/baseline-metadata.txt
-          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" signed/candidate-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" signed/baseline-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" signed/candidate-metadata.txt
           grep -Fx "sdkVersion:'26'" signed/candidate-metadata.txt
           grep -Fx "targetSdkVersion:'35'" signed/candidate-metadata.txt
           grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" signed/candidate-metadata.txt
-          echo 'STABLE-TEST (synthetic data only)' > signed/signing-mode.txt
+          echo 'STABLE-TEST field candidate (synthetic data only; Phase 02 incomplete)' > signed/signing-mode.txt
       - name: Encrypt signed instrumentation before public artifact handoff
         shell: bash
         env:
@@ -335,13 +363,15 @@ jobs:
           [[ "$QA_TRANSPORT_KEY" =~ ^[0-9a-f]{64}$ ]]
           GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/hader-gpg.XXXXXX")"
           export GNUPGHOME
-          trap 'rm -rf -- "$GNUPGHOME" signed/update-test.apk' EXIT
-          (cd signed && sha256sum update-test.apk > update-test.sha256)
-          printf '%s\n' "$QA_TRANSPORT_KEY" | gpg --batch --yes --pinentry-mode loopback --no-symkey-cache --passphrase-fd 0 --cipher-algo AES256 --symmetric --output signed/update-test.apk.gpg signed/update-test.apk
-          rm -f signed/update-test.apk
+          trap 'rm -rf -- "$GNUPGHOME" signed/seed-test.apk signed/update-test.apk' EXIT
+          for f in seed-test update-test; do
+            (cd signed && sha256sum "$f.apk" > "$f.sha256")
+            printf '%s\n' "$QA_TRANSPORT_KEY" | gpg --batch --yes --pinentry-mode loopback --no-symkey-cache --passphrase-fd 0 --cipher-algo AES256 --symmetric --output "signed/$f.apk.gpg" "signed/$f.apk"
+            rm -f "signed/$f.apk"
+            test ! -e "signed/$f.apk"
+          done
           unset QA_TRANSPORT_KEY
-          test ! -e signed/update-test.apk
-          (cd signed && sha256sum baseline.apk candidate.apk update-test.apk.gpg > SHA256SUMS)
+          (cd signed && sha256sum baseline.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg > SHA256SUMS)
       - name: Hand off signed APKs only for update QA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -387,9 +417,11 @@ jobs:
           export GNUPGHOME
           trap 'rm -rf -- "$GNUPGHOME"' EXIT
           mkdir -m 700 "$RUNNER_TEMP/hader-qa"
-          printf '%s\n' "$QA_TRANSPORT_KEY" | gpg --batch --yes --pinentry-mode loopback --no-symkey-cache --passphrase-fd 0 --output "$RUNNER_TEMP/hader-qa/update-test.apk" --decrypt signed/update-test.apk.gpg
+          for f in seed-test update-test; do
+            printf '%s\n' "$QA_TRANSPORT_KEY" | gpg --batch --yes --pinentry-mode loopback --no-symkey-cache --passphrase-fd 0 --output "$RUNNER_TEMP/hader-qa/$f.apk" --decrypt "signed/$f.apk.gpg"
+            (cd "$RUNNER_TEMP/hader-qa" && sha256sum -c "$GITHUB_WORKSPACE/signed/$f.sha256")
+          done
           unset QA_TRANSPORT_KEY
-          (cd "$RUNNER_TEMP/hader-qa" && sha256sum -c "$GITHUB_WORKSPACE/signed/update-test.sha256")
       - name: Real APK upgrade and retained data test
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -399,13 +431,14 @@ jobs:
           disable-animations: true
           script: >-
             bash -euo pipefail -c 'adb install signed/baseline.apk;
-            adb install "$RUNNER_TEMP/hader-qa/update-test.apk";
+            adb install "$RUNNER_TEMP/hader-qa/seed-test.apk";
             adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#seed com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/seed.txt;
             grep -F "OK (1 test)" update-report/seed.txt;
             if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/seed.txt; then exit 1; fi;
             adb shell am force-stop com.hader.attendance;
             adb install -r signed/candidate.apk | tee update-report/install.txt;
             grep -Fx Success update-report/install.txt;
+            adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
             adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verify com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify.txt;
             grep -F "OK (1 test)" update-report/verify.txt;
             if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify.txt; then exit 1; fi'
@@ -432,12 +465,12 @@ jobs:
           set -euo pipefail
           (cd signed && sha256sum -c SHA256SUMS)
           mkdir -p delivery
-          cp signed/candidate.apk delivery/HADER-V0.2.0-stable-test.apk
+          cp signed/candidate.apk delivery/HADER-V0.2.1-stable-test.apk
           cp signed/candidate-signature.txt delivery/apk-signature.txt
           cp signed/candidate-metadata.txt delivery/apk-metadata.txt
           cp signed/signing-mode.txt delivery/
-          (cd delivery && sha256sum HADER-V0.2.0-stable-test.apk | tee SHA256SUMS)
-          apk_size=$(stat -c '%s' delivery/HADER-V0.2.0-stable-test.apk)
+          (cd delivery && sha256sum HADER-V0.2.1-stable-test.apk | tee SHA256SUMS)
+          apk_size=$(stat -c '%s' delivery/HADER-V0.2.1-stable-test.apk)
           printf 'APK size: %s bytes\n' "$apk_size" | tee delivery/apk-size.txt
           if (( apk_size < 1 || apk_size > 8000000 )); then
             echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
@@ -445,6 +478,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-V0.2.0-stable-test
+          name: HADER-V0.2.1-stable-test
           path: delivery/
           if-no-files-found: error
