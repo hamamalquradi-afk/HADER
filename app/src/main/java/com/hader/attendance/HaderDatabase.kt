@@ -119,6 +119,10 @@ interface HaderDao {
  @Delete fun deleteSubjectTeacher(v:SubjectTeacher)
  @Query("SELECT * FROM SubjectTeachers WHERE subjectId=:s ORDER BY validFrom,teacherId") fun subjectTeachers(s:String):List<SubjectTeacher>
  @Query("SELECT * FROM LectureAssignments WHERE lectureId=:l ORDER BY id") fun lectureAssignments(l:String):List<LectureAssignment>
+ @Query("UPDATE Lectures SET subjectLabelSnapshot=:label WHERE id=:id AND scheduleId=:scheduleId AND EXISTS (SELECT 1 FROM WeeklySchedules WHERE id=:scheduleId AND status='DRAFT')")
+ fun freezeLectureSubject(id:String,scheduleId:String,label:String):Int
+ @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacherLabel, roomLabelSnapshot=:roomLabel WHERE id=:id AND lectureId=:lectureId AND EXISTS (SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lectureId AND w.status='DRAFT')")
+ fun freezeAssignmentLabels(id:String,lectureId:String,teacherLabel:String,roomLabel:String):Int
  @Insert fun revocation(v:DeviceRevocation)
  @Query("SELECT * FROM DeviceRevocations WHERE userId=:u ORDER BY revision DESC") fun revocations(u:String):List<DeviceRevocation>
 }

@@ -60,6 +60,17 @@ class SchemaFourMigrationTest {
     assertEquals("001",d.lectureAssignments("lec").single().roomLabelSnapshot)
     assertEquals(if(version==3)"logical-legacy" else "lec",d.lecture("lec")!!.logicalId)
     assertEquals("APPROVED",d.schedule("week")!!.status);assertNull(d.schedule("week")!!.approvedAt)
+    val oldSchedule=d.schedule("week")!!;val oldLecture=d.lecture("lec")!!
+    val oldAssignment=d.lectureAssignments("lec").single()
+    assertEquals("Subject",oldLecture.subjectLabelSnapshot)
+    assertEquals("Teacher",oldAssignment.teacherLabelSnapshot)
+    svc.updateSubject("sub","teach","Renamed subject",true)
+    svc.updateTeacher("teach","Renamed teacher")
+    assertEquals(oldSchedule,d.schedule("week"));assertNull(d.schedule("week")!!.approvedAt)
+    assertEquals(oldLecture,d.lecture("lec"))
+    assertEquals(oldAssignment,d.lectureAssignments("lec").single())
+    assertEquals(0,d.freezeLectureSubject("lec","week","Invalid"))
+    assertEquals(0,d.freezeAssignmentLabels(oldAssignment.id,"lec","Invalid","Invalid"))
     assertEquals("sub",d.delegations("u").single().subjectId)
     val raw=b.openHelper.writableDatabase
     raw.query("SELECT sessionId,studentId,status FROM AttendanceRecords WHERE id='record'").use{assertTrue(it.moveToFirst());assertEquals("session",it.getString(0));assertEquals("st",it.getString(1));assertEquals("PRESENT",it.getString(2))}

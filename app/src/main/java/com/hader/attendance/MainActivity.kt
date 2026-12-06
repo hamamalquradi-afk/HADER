@@ -497,12 +497,16 @@ class MainActivity:Activity(){
   ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())
  }){(s,ls,ss,approve)->
   screen("جدول "+s.weekStart,Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id));note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
+  if(s.status!="DRAFT")note(scheduleApprovalNote(s))
   if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("استيراد محاضرات المسودة"){catalogImport(DraftKind.TIMETABLE,s.termId,s.id)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
   listRows(ls.map{l->scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
  }
  private fun scheduleSubjectLabel(s:WeeklySchedule?,l:Lecture,ss:List<Subject>):String =
-  (if(s?.status=="DRAFT") ss.find{it.id==l.subjectId}?.name?:l.subjectLabelSnapshot else l.subjectLabelSnapshot?:ss.find{it.id==l.subjectId}?.name)?:"مادة"
+  ScheduleHistory.subjectLabel(s?.status=="DRAFT",l.subjectLabelSnapshot,ss.find{it.id==l.subjectId}?.name)
+ private fun scheduleApprovalNote(s:WeeklySchedule):String =
+  s.approvedAt?.let{"وقت الاعتماد: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}
+   ?:"وقت الاعتماد غير موثق؛ التسميات المحفوظة تعكس البيانات المتاحة عند حفظها أو ترحيلها"
  private fun time(m:Int)=String.format(java.util.Locale.ROOT,"%02d:%02d",m/60,m%60)
  private fun lectureText(l:Lecture)=l.date+" "+time(l.startMinute)+"–"+time(l.endMinute)+" "+l.room+" "+l.status
  private fun editLecture(s:WeeklySchedule,l:Lecture?,ss:List<Subject>){
@@ -526,6 +530,7 @@ class MainActivity:Activity(){
  }){(s,ls,ss)->
   screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي",Route(if(today)Page.TODAY else Page.WEEK));temporalRefresh={viewSchedule(today)}
   if(s==null)note("لا يوجد جدول معتمد")else if(s.weekStart!=Rules.week(LocalDate.now()).toString())note("تنبيه: جدول سابق للمرجع فقط، ليس جدول الأسبوع الحالي")
+  s?.let{note(scheduleApprovalNote(it))}
   ls.forEach{l->note(scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
  }

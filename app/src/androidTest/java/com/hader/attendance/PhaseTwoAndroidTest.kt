@@ -275,28 +275,49 @@ class PhaseTwoAndroidTest {
   }finally{ctx.deleteDatabase(name)}
  }
  @Test fun approvalFreezesSubjectLabelsAndTimeAcrossRevisions(){
-  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Original teacher")
   val sub=svc.addSubject(t.id,teacher.id,"Original label");val week=LocalDate.of(2026,12,5)
-  val s=svc.newSchedule(t.id,week,false)
-  val l=svc.putLecture(s.id,null,sub.id,week,480,540,"Room","SCHEDULED")
-  svc.putLecture(s.id,l.id,sub.id,week,490,550,"Room","SCHEDULED")
-  assertEquals("Original label",db.dao().lecture(l.id)!!.subjectLabelSnapshot)
-  assertNull(db.dao().schedule(s.id)!!.approvedAt)
+  val d=db.dao();val s=svc.newSchedule(t.id,week,false)
+  val l=svc.putLecture(s.id,null,sub.id,week,480,540,"Room A","SCHEDULED")
+  svc.putLecture(s.id,l.id,sub.id,week,490,550,"Room A","SCHEDULED")
+  assertEquals("Original label",d.lecture(l.id)!!.subjectLabelSnapshot)
+  assertNull(d.schedule(s.id)!!.approvedAt)
   svc.updateSubject(sub.id,teacher.id,"Approved label",true)
+  svc.updateTeacher(teacher.id,"Approved teacher")
   svc.approve(s.id)
-  val original=db.dao().schedule(s.id)!!
+  val original=d.schedule(s.id)!!
+  val originalLecture=d.lecture(l.id)!!
+  val originalAssignment=d.lectureAssignments(l.id).single()
   assertNotNull(original.approvedAt)
   assertEquals(original.updatedAt,original.approvedAt)
-  assertEquals("Approved label",db.dao().lecture(l.id)!!.subjectLabelSnapshot)
+  assertEquals("Approved label",originalLecture.subjectLabelSnapshot)
+  assertEquals("Approved teacher",originalAssignment.teacherLabelSnapshot)
+  assertEquals("Room A",originalAssignment.roomLabelSnapshot)
   svc.updateSubject(sub.id,teacher.id,"Next label",true)
+  svc.updateTeacher(teacher.id,"Next teacher")
   val revised=svc.reviseApproved(s.id)
-  assertNull(db.dao().schedule(revised.id)!!.approvedAt)
+  val copied=d.lectures(revised.id).single()
+  assertNull(d.schedule(revised.id)!!.approvedAt)
+  assertNotEquals(originalLecture.id,copied.id)
+  assertEquals(originalLecture.logicalId,copied.logicalId)
+  svc.putLecture(revised.id,copied.id,sub.id,week,500,560,"Room B","SCHEDULED")
+  assertEquals(original,d.schedule(s.id))
+  assertEquals(originalLecture,d.lecture(l.id))
+  assertEquals(originalAssignment,d.lectureAssignments(l.id).single())
+  assertEquals(0,d.freezeLectureSubject(l.id,s.id,"Invalid"))
+  assertEquals(0,d.freezeAssignmentLabels(originalAssignment.id,l.id,"Invalid","Invalid"))
   svc.approve(revised.id)
-  assertEquals("Next label",db.dao().lectures(revised.id).single().subjectLabelSnapshot)
-  assertEquals("Approved label",db.dao().lecture(l.id)!!.subjectLabelSnapshot)
-  val historical=db.dao().schedule(s.id)!!
-  assertEquals("SUPERSEDED",historical.status)
-  assertEquals(original.approvedAt,historical.approvedAt)
+  val latest=d.schedule(revised.id)!!
+  assertNotNull(latest.approvedAt)
+  assertEquals(latest.updatedAt,latest.approvedAt)
+  assertEquals("Next label",d.lecture(copied.id)!!.subjectLabelSnapshot)
+  assertEquals("Next teacher",d.lectureAssignments(copied.id).single().teacherLabelSnapshot)
+  assertEquals("Room B",d.lectureAssignments(copied.id).single().roomLabelSnapshot)
+  assertEquals(original.copy(status="SUPERSEDED"),d.schedule(s.id))
+  assertEquals(originalLecture,d.lecture(l.id))
+  assertEquals(originalAssignment,d.lectureAssignments(l.id).single())
+  assertEquals(0,d.freezeLectureSubject(l.id,s.id,"Invalid"))
+  assertEquals(0,d.freezeAssignmentLabels(originalAssignment.id,l.id,"Invalid","Invalid"))
  }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}

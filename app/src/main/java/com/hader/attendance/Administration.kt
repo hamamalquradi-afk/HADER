@@ -336,12 +336,17 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val current=d.approvedForGroup(a.groupId,s.weekStart)
   require(if(s.baseScheduleId==null)current.isEmpty() else current.singleOrNull()?.id==s.baseScheduleId){"المسودة قديمة؛ انسخ الجدول الحالي"}
   for(i in list.indices)for(j in i+1 until list.size){val x=list[i];val y=list[j];require(x.date!=y.date||!Rules.overlap(x.startMinute,x.endMinute,y.startMinute,y.endMinute)){"تعارض المحاضرات"}}
-  // Freeze the subject label only when a revision is approved; never rewrite the previous revision.
+  // Freeze display data only on this draft, in the same approval transaction.
   val approvedAt=now()
   allLectures.forEach{l->
    val subject=requireNotNull(d.subject(l.subjectId))
-   require(subject.termId==s.termId){"المادة خارج الفصل"}
-   d.updateLecture(l.copy(subjectLabelSnapshot=subject.name))
+   val teacher=requireNotNull(d.teacher(l.teacherId))
+   require(subject.termId==s.termId&&teacher.groupId==a.groupId){"علاقة المحاضرة خارج النطاق"}
+   val assignment=requireNotNull(d.lectureAssignments(l.id).singleOrNull()){"تعيين المحاضرة غير مدعوم"}
+   // The current editor is single-assignment only; never flatten advanced assignments.
+   require(assignment.id==l.id&&assignment.teacherId==l.teacherId&&assignment.subgroupId==null){"تعيين المحاضرة غير مدعوم"}
+   require(d.freezeLectureSubject(l.id,s.id,subject.name)==1)
+   require(d.freezeAssignmentLabels(assignment.id,l.id,teacher.name,l.room)==1)
   }
   current.forEach{d.updateSchedule(it.copy(status="SUPERSEDED"))}
   d.updateSchedule(s.copy(status="APPROVED",actorId=a.id,updatedAt=approvedAt,approvedAt=approvedAt));audit(a,"APPROVE_SCHEDULE",s.id)
