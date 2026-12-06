@@ -209,7 +209,12 @@ jobs:
           grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" dist/apk-signature.txt
           echo 'TEST-ONLY - ephemeral Android Debug' > dist/signing-mode.txt
           (cd dist && sha256sum HADER-V0.2.0-debug.apk | tee SHA256SUMS)
-          stat -c 'APK size: %s bytes' "$out" | tee dist/apk-size.txt
+          apk_size=$(stat -c '%s' "$out")
+          printf 'APK size: %s bytes\n' "$apk_size" | tee dist/apk-size.txt
+          if (( apk_size < 1 || apk_size > 8000000 )); then
+            echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
+            exit 1
+          fi
       - name: Upload TEST-ONLY APK
         if: ${{ inputs.mode != 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -432,7 +437,12 @@ jobs:
           cp signed/candidate-metadata.txt delivery/apk-metadata.txt
           cp signed/signing-mode.txt delivery/
           (cd delivery && sha256sum HADER-V0.2.0-stable-test.apk | tee SHA256SUMS)
-          stat -c 'APK size: %s bytes' delivery/HADER-V0.2.0-stable-test.apk | tee delivery/apk-size.txt
+          apk_size=$(stat -c '%s' delivery/HADER-V0.2.0-stable-test.apk)
+          printf 'APK size: %s bytes\n' "$apk_size" | tee delivery/apk-size.txt
+          if (( apk_size < 1 || apk_size > 8000000 )); then
+            echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
+            exit 1
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: HADER-V0.2.0-stable-test
