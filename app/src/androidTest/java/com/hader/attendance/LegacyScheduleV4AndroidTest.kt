@@ -576,16 +576,20 @@ class LegacyScheduleV4AndroidTest {
             owner.approve(schedule.id)
             val historical = owner.lectures(schedule.id).single { it.subjectId == visible.id }
 
-            androidx.room.Room.databaseBuilder(context, HaderDatabase::class.java, name).build().use { old ->
+            val old = androidx.room.Room.databaseBuilder(context, HaderDatabase::class.java, name).build()
+            try {
                 val recipient = Administration(old, teacherKey)
                 val p = recipient.proof(owner.challengeText(teacher.userId)).split("|")
                 val signedGrant = owner.approveDevice(p[0], p[1], p[2], p[3], false)
                 recipient.acceptGrant(signedGrant, p[0], owner.ownerFingerprint())
                 assertEquals(listOf(visible.id), recipient.subjects(term.id).map { it.id })
                 assertEquals(listOf(historical.id), recipient.lectures(schedule.id).map { it.id })
+            } finally {
+                old.close()
             }
 
-            Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory()).use { v4 ->
+            val v4 = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+            try {
                 val sql = v4.openHelper.writableDatabase
                 val d = LegacyScheduleAndroidDatabase(sql)
                 val preview = v4.legacySchedule().preview(groupOwner.groupId, term.id, schedule.id, 42)
@@ -603,6 +607,8 @@ class LegacyScheduleV4AndroidTest {
                 assertEquals(1L, d.number("SELECT count(*) FROM DeviceBindings WHERE active=1 AND userId=? AND publicKey=?", teacher.userId, teacherKey.publicKey))
                 val message = "HADER-SCHEMA4-SYNTHETIC-KEY-CHECK"
                 assertTrue(DeviceIdentity.verify(teacherKey.publicKey, message, DeviceIdentity(teacherAlias).sign(message)))
+            } finally {
+                v4.close()
             }
         } finally {
             ownerDb.close()
