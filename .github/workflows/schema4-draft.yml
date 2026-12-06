@@ -45,7 +45,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.LegacyScheduleV4AndroidTest
-      - name: Require all seven real Android test executions
+      - name: Require all eight real Android test executions
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -60,18 +60,21 @@ jobs:
                       'membershipPeriodsAreHalfOpenAndCannotOverlap',
                       'subjectMembershipRejectsOtherGroupsAndUnknownEnrollmentTypes',
                       'importHistoryRejectsDuplicateConfirmedPlanAndKeepsLeadingZeros',
-                      'importHistoryRejectsOutOfScopeActorAndAmbiguousTargets'}
+                      'importHistoryRejectsOutOfScopeActorAndAmbiguousTargets',
+                      'migratedTablesMatchFreshRoomSchemaOnAndroid'}
           observed = {c.attrib.get('name') for c in cases
                       if c.attrib.get('classname') == 'com.hader.attendance.LegacyScheduleV4AndroidTest'}
           assert observed == expected and len(cases) == len(expected), (observed, len(cases))
           assert not any(c.find(tag) is not None for c in cases for tag in ('skipped', 'failure', 'error'))
-          print('7/7 synthetic migration tests passed')
+          print('8/8 synthetic migration tests passed')
           PY
       - name: Upload draft test reports only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: HADER-Schema4-draft-API${{ matrix.api }}-reports
-          path: app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          path: |
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+            app/schemas/com.hader.attendance.Schema4ProbeDatabase/4.json
           if-no-files-found: warn
           retention-days: 14

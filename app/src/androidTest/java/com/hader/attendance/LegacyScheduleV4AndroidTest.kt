@@ -184,6 +184,57 @@ class LegacyScheduleV4AndroidTest {
     }
 
 
+    @Test fun migratedTablesMatchFreshRoomSchemaOnAndroid() = usingV3 { db, adapter ->
+        seed(db)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        androidx.room.Room.inMemoryDatabaseBuilder(context, Schema4ProbeDatabase::class.java).build().use { probe ->
+            val fresh = probe.openHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                LegacyScheduleV4.applyInTransaction(adapter)
+                val tables = applicationTables(fresh)
+                assertEquals(26, tables.size)
+                assertEquals(tables, applicationTables(db))
+                for (table in tables) {
+                    assertEquals("Column mismatch for $table",
+                        readPragma(fresh, "PRAGMA table_info($table)", listOf(1,2,3,4,5)).toSet(),
+                        readPragma(db, "PRAGMA table_info($table)", listOf(1,2,3,4,5)).toSet())
+                    assertEquals("Foreign-key mismatch for $table",
+                        readPragma(fresh, "PRAGMA foreign_key_list($table)", listOf(1,2,3,4,5,6,7)).toSet(),
+                        readPragma(db, "PRAGMA foreign_key_list($table)", listOf(1,2,3,4,5,6,7)).toSet())
+                    val indexes = readPragma(fresh, "PRAGMA index_list($table)", listOf(1,2,3,4)).toSet()
+                    assertEquals("Index mismatch for $table", indexes, readPragma(db, "PRAGMA index_list($table)", listOf(1,2,3,4)).toSet())
+                    for (row in indexes) {
+                        val index = safeIdentifier(checkNotNull(row.first()))
+                        assertEquals("Index columns mismatch for $index",
+                            readPragma(fresh, "PRAGMA index_xinfo($index)", listOf(0,2,3,4,5)),
+                            readPragma(db, "PRAGMA index_xinfo($index)", listOf(0,2,3,4,5)))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    private fun applicationTables(db: SupportSQLiteDatabase): Set<String> =
+        readPragma(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','room_master_table')", listOf(0))
+            .map { safeIdentifier(checkNotNull(it.single())) }.toSet()
+
+    private fun safeIdentifier(value: String): String {
+        check(value.matches(Regex("[A-Za-z_][A-Za-z0-9_]*")))
+        return value
+    }
+
+    private fun readPragma(db: SupportSQLiteDatabase, sql: String, columns: List<Int>): List<List<String?>> =
+        db.query(sql).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(columns.map { cursor.getString(it) })
+            }
+        }
+
+
     private fun seed(db: SupportSQLiteDatabase) {
         val statements = listOf(
             "INSERT INTO StudyGroups VALUES ('g','مجموعة اختبار','synthetic',1)",
