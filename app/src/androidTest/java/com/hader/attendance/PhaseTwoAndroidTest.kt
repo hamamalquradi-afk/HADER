@@ -14,10 +14,10 @@ class PhaseTwoAndroidTest {
  private lateinit var key:DeviceIdentity
  private val testAliases=mutableListOf<String>()
  private val extraDbs=mutableListOf<HaderDatabase>()
- private fun other():Pair<Administration,DeviceIdentity>{val alias="hader.qa."+java.util.UUID.randomUUID();testAliases.add(alias);val k=DeviceIdentity(alias);val b=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).build();extraDbs.add(b);return Administration(b,k) to k}
+ private fun other():Pair<Administration,DeviceIdentity>{val alias="hader.qa."+java.util.UUID.randomUUID();testAliases.add(alias);val k=DeviceIdentity(alias);val b=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).addCallback(SchemaFour.CALLBACK).build();extraDbs.add(b);return Administration(b,k) to k}
  private fun enroll(target:Administration,uid:String,replace:Boolean=false):String{val c=svc.challengeText(uid);val p=target.proof(c).split("|");return svc.approveDevice(p[0],p[1],p[2],p[3],replace) }
  private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
- @Before fun setup(){db=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).build();key=DeviceIdentity();svc=Administration(db,key);svc.createGroup("Synthetic group","Synthetic owner")}
+ @Before fun setup(){db=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).addCallback(SchemaFour.CALLBACK).build();key=DeviceIdentity();svc=Administration(db,key);svc.createGroup("Synthetic group","Synthetic owner")}
  @After fun close(){extraDbs.forEach{it.close()};db.close();val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)};testAliases.forEach{store.deleteEntry(it);store.deleteEntry(it+".encryption")}}
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}
@@ -166,7 +166,7 @@ class PhaseTwoAndroidTest {
     old.execSQL("INSERT INTO DeviceBindings VALUES('b','u',?,1,1)",arrayOf(key.publicKey))
     old.version=1
    }
-   val migrated=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2,HaderDatabase.MIGRATION_2_3).build()
+   val migrated=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2,HaderDatabase.MIGRATION_2_3,HaderDatabase.MIGRATION_3_4).addCallback(SchemaFour.CALLBACK).build()
    try{assertEquals("00001",Administration(migrated,key).students().single().universityId);assertTrue(migrated.dao().binding("u")!!.active);assertTrue(migrated.dao().revocations("u").isEmpty())}finally{migrated.close()}
   }finally{context.deleteDatabase(name)}
  }

@@ -1,0 +1,85 @@
+package com.hader.attendance
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Historical DDL fixture, no owner files. Each supported starting version is
+ * opened through Room's real migration chain, not through a destructive fallback. */
+@RunWith(AndroidJUnit4::class)
+class SchemaFourMigrationTest {
+ private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
+ @Test fun migrateV1()=migrate(1)
+ @Test fun migrateV2()=migrate(2)
+ @Test fun migrateV3()=migrate(3)
+ private fun migrate(version:Int){
+  val name="hader-schema4-qa-"+java.util.UUID.randomUUID()+".db"
+  val key=DeviceIdentity();val publicBefore=key.publicKey;val message="synthetic-schema4"
+  try{
+   context.openOrCreateDatabase(name,android.content.Context.MODE_PRIVATE,null).use{old->
+    old.setForeignKeyConstraintsEnabled(true)
+    InstrumentationRegistry.getInstrumentation().context.assets.open("schema-v1.sql").bufferedReader().use{it.readLines()}.filter{it.isNotBlank()&&!it.startsWith("--")}.forEach{old.execSQL(it)}
+    old.execSQL("INSERT INTO Roles VALUES('OWNER'),('STUDENT'),('TEACHER')")
+    old.execSQL("INSERT INTO Permissions VALUES('SCHEDULES')")
+    old.execSQL("INSERT INTO StudyGroups VALUES('g','QA',?,1)",arrayOf(publicBefore))
+    old.execSQL("INSERT INTO Users VALUES('u','g','Owner','OWNER',?,1,1)",arrayOf(publicBefore))
+    old.execSQL("INSERT INTO Users VALUES('s','g','Student','STUDENT',NULL,1,1),('t','g','Teacher','TEACHER',NULL,1,1)")
+    old.execSQL("INSERT INTO Students VALUES('st','s','g','طالب نموذج','00007',1)")
+    old.execSQL("INSERT INTO Teachers VALUES('teach','t','g','Teacher',1)")
+    old.execSQL("INSERT INTO AcademicTerms VALUES('term','g','Term','ACTIVE',1)")
+    old.execSQL("INSERT INTO Subjects VALUES('sub','term','teach','Subject',1)")
+    old.execSQL("INSERT INTO Delegations VALUES('grant','u','SCHEDULES','sub',1,1)")
+    old.execSQL("INSERT INTO WeeklySchedules VALUES('week','term','2026-12-05',1,'APPROVED','u',1)")
+    old.execSQL("INSERT INTO Lectures VALUES('lec','week','sub','teach','2026-12-05',480,540,'001','SCHEDULED')")
+    old.execSQL("INSERT INTO AttendanceSessions VALUES('session','lec',1,'CLOSED')")
+    old.execSQL("INSERT INTO AttendanceRecords VALUES('record','session','st','PRESENT',1)")
+    old.execSQL("INSERT INTO DeviceBindings VALUES('bind','u',?,1,1)",arrayOf(publicBefore))
+    old.execSQL("INSERT INTO AuditLogs VALUES('audit','u','QA','st','',1)")
+    if(version>=2){
+     old.execSQL("ALTER TABLE DeviceBindings ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+     old.execSQL("CREATE TABLE IF NOT EXISTS DeviceRevocations (id TEXT NOT NULL,userId TEXT NOT NULL,revokedKey TEXT NOT NULL,revision INTEGER NOT NULL,reason TEXT NOT NULL,signedNotice TEXT NOT NULL,createdAt INTEGER NOT NULL,PRIMARY KEY(id),FOREIGN KEY(userId) REFERENCES Users(id) ON UPDATE NO ACTION ON DELETE NO ACTION)")
+     old.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_DeviceRevocations_userId_revision ON DeviceRevocations(userId,revision)")
+    }
+    if(version>=3){
+     old.execSQL("ALTER TABLE WeeklySchedules ADD COLUMN baseScheduleId TEXT")
+     old.execSQL("ALTER TABLE Lectures ADD COLUMN logicalId TEXT NOT NULL DEFAULT ''")
+     old.execSQL("UPDATE Lectures SET logicalId='logical-legacy'")
+    }
+    old.version=version
+   }
+   val b=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2,HaderDatabase.MIGRATION_2_3,HaderDatabase.MIGRATION_3_4).addCallback(SchemaFour.CALLBACK).build()
+   try{
+    val d=b.dao();val svc=Administration(b,key)
+    assertEquals("u",svc.actor()!!.id);assertEquals("00007",svc.students().single().universityId)
+    assertEquals("UNVERIFIED",d.subject("sub")!!.membershipMode)
+    assertEquals("teach",d.subjectTeachers("sub").single().teacherId)
+    assertEquals("LEGACY_UNKNOWN",d.subjectTeachers("sub").single().origin)
+    assertEquals("001",d.lectureAssignments("lec").single().roomLabelSnapshot)
+    assertEquals(if(version==3)"logical-legacy" else "lec",d.lecture("lec")!!.logicalId)
+    assertEquals("APPROVED",d.schedule("week")!!.status);assertNull(d.schedule("week")!!.approvedAt)
+    assertEquals("sub",d.delegations("u").single().subjectId)
+    val raw=b.openHelper.writableDatabase
+    raw.query("SELECT sessionId,studentId,status FROM AttendanceRecords WHERE id='record'").use{assertTrue(it.moveToFirst());assertEquals("session",it.getString(0));assertEquals("st",it.getString(1));assertEquals("PRESENT",it.getString(2))}
+    raw.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+    assertTrue(d.importBatches("g").isEmpty())
+    assertEquals(publicBefore,DeviceIdentity().publicKey);assertTrue(DeviceIdentity.verify(publicBefore,message,key.sign(message)))
+   }finally{b.close()}
+  }finally{context.deleteDatabase(name)}
+ }
+ @Test fun freshDatabaseMirrorsLegacyWrites(){
+  val b=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).addCallback(SchemaFour.CALLBACK).build()
+  try{
+   val svc=Administration(b,DeviceIdentity());svc.createGroup("QA","Owner")
+   val term=svc.createTerm("Term");val t=svc.addTeacher("Teacher");val sub=svc.addSubject(term.id,t.id,"Subject")
+   assertEquals(t.id,b.dao().subjectTeachers(sub.id).single().teacherId)
+   val week=java.time.LocalDate.of(2026,12,5);val s=svc.newSchedule(term.id,week,false)
+   svc.putLecture(s.id,null,sub.id,week,480,540,"001","SCHEDULED")
+   val l=svc.lectures(s.id).single();assertEquals("001",b.dao().lectureAssignments(l.id).single().roomLabelSnapshot)
+   svc.putLecture(s.id,l.id,sub.id,week,480,540,"002","SCHEDULED")
+   assertEquals("002",b.dao().lectureAssignments(l.id).single().roomLabelSnapshot)
+  }finally{b.close()}
+ }
+}
