@@ -117,6 +117,7 @@ class MainActivity:Activity(){
    Page.SUBGROUPS->subgroups(requireNotNull(r.term))
    Page.SUBGROUP_MEMBERS->subgroupMembers(requireNotNull(r.term),requireNotNull(r.id))
    Page.SUBJECT_MEMBERS->subjectMembers(requireNotNull(r.term),requireNotNull(r.id))
+   Page.SUBJECT_TEACHERS->subjectTeachers(requireNotNull(r.term),requireNotNull(r.id))
    Page.ROOMS->rooms()
    Page.IMPORT_PREVIEW->students()
   }
@@ -127,7 +128,7 @@ class MainActivity:Activity(){
   return when(r.page){
    Page.HOME,Page.TODAY,Page.WEEK->true
    Page.JOIN,Page.IMPORT_PREVIEW->false
-   Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.ROOMS->u.role==Rules.OWNER
+   Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.SUBJECT_TEACHERS,Page.ROOMS->u.role==Rules.OWNER
    Page.STUDENTS->service.canManage("STUDENTS")
    Page.TEACHERS->service.canManage("TEACHERS")
    Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
@@ -410,9 +411,10 @@ class MainActivity:Activity(){
     button("إضافة مادة"){work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){i->form("مادة جديدة",listOf("اسم المادة" to "")){v->work({service.addSubject(t,ts[i].id,v[0])}){subjects(t)}}}}}
    }
    listRows(items.map{it.name+if(it.active)"" else " (مؤرشفة)"}){i->val s=items[i];if(manage)work({service.actor()?.role==Rules.OWNER}){owner->
-    val options=listOf("تعديل الاسم والدكتور","تغيير حالة المادة")+(if(owner)listOf("تسجيل الطلاب في المادة")else emptyList())
+    val options=listOf("تعديل الاسم والدكتور","تغيير حالة المادة")+(if(owner)listOf("تسجيل الطلاب في المادة","دكاترة المادة")else emptyList())
     choose(s.name,options){a->
-    if(a==2)subjectMembers(t,s.id)
+    if(a==3)subjectTeachers(t,s.id)
+    else if(a==2)subjectMembers(t,s.id)
     else if(a==1)confirm("تغيير حالة المادة مع الحفاظ على السجلات؟"){work({service.updateSubject(s.id,s.teacherId,s.name,!s.active)}){subjects(t)}}
     else work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->form("تعديل المادة",listOf("الاسم" to s.name)){v->work({service.updateSubject(s.id,ts[k].id,v[0],s.active)}){subjects(t)}}}}
    }}}
@@ -444,6 +446,17 @@ class MainActivity:Activity(){
    confirm("حفظ التسجيل المحدد؟"){work({service.setSubjectMember(sid,ss[i].id,if(k==0)"REGULAR" else "CARRYOVER")}){subjectMembers(tid,sid)}}
   }}}}
   listRows(items.map{it.first.name+" • "+it.first.universityId+" • "+if(it.second=="CARRYOVER")"محمولة" else "منتظم"}){i->confirm("إنهاء تسجيل الطالب مع حفظ التاريخ؟"){work({service.setSubjectMember(sid,items[i].first.id,null)}){subjectMembers(tid,sid)}}}
+ }
+ private fun subjectTeachers(tid:String,sid:String):Unit=work({service.assignedTeachers(sid)}){items->
+  screen("دكاترة المادة",Route(Page.SUBJECT_TEACHERS,term=tid,id=sid))
+  note("تكليفات محلية؛ المحاضرات الحالية تظل مرتبطة بالدكتور المحدد لها")
+  button("إضافة دكتور للمادة"){work({service.teacherChoices().filter{t->t.active&&items.none{it.first.id==t.id}}}){ts->
+   choose("اختر الدكتور",ts.map{it.name}){i->confirm("إضافة التكليف؟"){work({service.setAdditionalTeacher(sid,ts[i].id,true)}){subjectTeachers(tid,sid)}}}
+  }}
+  listRows(items.map{it.first.name+" • "+if(it.second)"أساسي" else "إضافي"}){i->
+   if(items[i].second)Toast.makeText(this,"يُعدّل الدكتور الأساسي من المادة",Toast.LENGTH_SHORT).show()
+   else confirm("إنهاء التكليف دون حذف التاريخ؟"){work({service.setAdditionalTeacher(sid,items[i].first.id,false)}){subjectTeachers(tid,sid)}}
+  }
  }
  private fun rooms():Unit=work({service.rooms()}){items->
   screen("إدارة القاعات",Route(Page.ROOMS));button("إضافة قاعة"){form("قاعة جديدة",listOf("اسم القاعة" to "")){v->work({service.addRoom(v[0])}){rooms()}}}

@@ -21,12 +21,12 @@ internal object EnrollmentCatalog {
   val terms=d.terms(groupId).filter{it.status=="ACTIVE"||it.id in scopedTerms}
   val subjects=terms.flatMap{d.subjects(it.id)}.filter{
    when(u.role){
-    Rules.TEACHER->it.teacherId==teacherId||d.schedules(it.termId).filter{s->s.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==it.id&&l.teacherId==teacherId}}
+    Rules.TEACHER->d.subjectTeachers(it.id).any{link->link.teacherId==teacherId&&link.validUntil==null}||d.schedules(it.termId).filter{s->s.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==it.id&&l.teacherId==teacherId}}
     Rules.DEPUTY->scope.isEmpty()||grants.any{g->g.permissionId in listOf("SUBJECTS","SCHEDULES")&&(g.subjectId==null||g.subjectId==it.id)}
     else->true
    }
   }
-  require(subjects.none{it.membershipMode!="UNVERIFIED"||d.membershipHistory(it.id).any{m->m.validUntil==null}} &&
+  require(subjects.none{it.membershipMode!="UNVERIFIED"||d.membershipHistory(it.id).any{m->m.validUntil==null}||d.subjectTeachers(it.id).count{link->link.validUntil==null}!=1} &&
    terms.none{term->d.subgroups(term.id).any{g->d.subgroupHistory(g.id).any{m->m.validUntil==null}}}){
    "بيانات العضوية الجديدة تحتاج بروتوكول تسجيل متوافق؛ لا يمكن إرسال تفويض ناقص"
   }

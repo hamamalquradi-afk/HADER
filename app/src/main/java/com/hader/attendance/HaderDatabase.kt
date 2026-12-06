@@ -114,6 +114,8 @@ interface HaderDao {
  @Insert fun importItem(v:ImportItem)
  @Query("SELECT * FROM ImportBatches WHERE groupId=:g ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>
  @Query("SELECT * FROM ImportItems WHERE batchId=:b ORDER BY sourceRow,id") fun importItems(b:String):List<ImportItem>
+ @Insert fun subjectTeacher(v:SubjectTeacher)
+ @Update fun updateSubjectTeacher(v:SubjectTeacher)
  @Query("SELECT * FROM SubjectTeachers WHERE subjectId=:s ORDER BY validFrom,teacherId") fun subjectTeachers(s:String):List<SubjectTeacher>
  @Query("SELECT * FROM LectureAssignments WHERE lectureId=:l ORDER BY id") fun lectureAssignments(l:String):List<LectureAssignment>
  @Insert fun revocation(v:DeviceRevocation)

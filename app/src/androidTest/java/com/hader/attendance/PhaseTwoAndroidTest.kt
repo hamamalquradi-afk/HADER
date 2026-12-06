@@ -167,6 +167,51 @@ class PhaseTwoAndroidTest {
   svc.setMembershipMode(subject.id,"EXPLICIT")
   assertThrows(IllegalArgumentException::class.java){EnrollmentCatalog.export(db.dao(),svc.actor()!!.groupId,db.dao().user(st.userId)!!)}
  }
+ @Test fun multipleSubjectTeachersPreserveHistoryAndRejectLegacyExport(){
+  val t=svc.createTerm("Term");val a=svc.addTeacher("Teacher A");val b=svc.addTeacher("Teacher B")
+  val s=svc.addSubject(t.id,a.id,"Subject")
+  svc.setAdditionalTeacher(s.id,b.id,true)
+  assertEquals(setOf(a.id,b.id),svc.assignedTeachers(s.id).map{it.first.id}.toSet())
+  assertEquals(a.id,svc.assignedTeachers(s.id).single{it.second}.first.id)
+  assertThrows(IllegalArgumentException::class.java){svc.setAdditionalTeacher(s.id,a.id,false)}
+  assertThrows(IllegalArgumentException::class.java){svc.updateSubject(s.id,b.id,"Subject",true)}
+  assertThrows(IllegalArgumentException::class.java){EnrollmentCatalog.export(db.dao(),svc.actor()!!.groupId,db.dao().user(b.userId)!!)}
+  svc.setAdditionalTeacher(s.id,b.id,false)
+  assertEquals(a.id,svc.assignedTeachers(s.id).single().first.id)
+  assertNotNull(db.dao().subjectTeachers(s.id).single{it.teacherId==b.id}.validUntil)
+  svc.setAdditionalTeacher(s.id,b.id,true)
+  assertEquals(2,db.dao().subjectTeachers(s.id).count{it.teacherId==b.id})
+ }
+ private fun syntheticXlsx(rows:List<List<String>>):ByteArray{
+  val bytes=java.io.ByteArrayOutputStream()
+  val xml=rows.mapIndexed{i,row->"<row r=\""+(i+1)+"\">"+row.mapIndexed{j,v->
+   val ref=('A'.code+j).toChar().toString()+(i+1)
+   "<c r=\""+ref+"\" t=\"inlineStr\"><is><t>"+v.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")+"</t></is></c>"
+  }.joinToString("")+"</row>"}.joinToString("")
+  val entries=mapOf(
+   "xl/workbook.xml" to """<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Synthetic" sheetId="1" r:id="rId1"/></sheets></workbook>""",
+   "xl/_rels/workbook.xml.rels" to """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>""",
+   "xl/worksheets/sheet1.xml" to """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"""+xml+"</sheetData></worksheet>")
+  java.util.zip.ZipOutputStream(bytes).use{zip->entries.forEach{(n,v)->zip.putNextEntry(java.util.zip.ZipEntry(n));zip.write(v.toByteArray(Charsets.UTF_8));zip.closeEntry()}}
+  return bytes.toByteArray()
+ }
+ @Test fun xlsxAllFourConfirmedImportPaths(){
+  fun x(vararg rows:List<String>)=syntheticXlsx(rows.toList()).inputStream()
+  val t=svc.createTerm("Term")
+  val st=svc.prepareStudentReview(x(listOf("الاسم","الرقم الجامعي","grade"),listOf("طالب نموذج","00007","98")),"xlsx")
+  assertEquals(1,svc.commitStudentReview(st.selectValid()))
+  val teachers=svc.prepareCatalogReview(x(listOf("teacher"),listOf("دكتور نموذج")),"xlsx",DraftKind.TEACHERS)
+  assertEquals(1,svc.commitCatalogReview(teachers.selectValid()))
+  val subjects=svc.prepareCatalogReview(x(listOf("subject","teacher"),listOf("مادة نموذج","دكتور نموذج")),"xlsx",DraftKind.SUBJECTS,t.id)
+  assertEquals(1,svc.commitCatalogReview(subjects.selectValid()))
+  val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false)
+  val lessons=svc.prepareCatalogReview(x(listOf("date","start","end","subject","teacher","room"),listOf(w.toString(),"08:00","09:00","مادة نموذج","دكتور نموذج","001")),"xlsx",DraftKind.TIMETABLE,t.id,s.id)
+  assertEquals(1,svc.commitCatalogReview(lessons.selectValid()))
+  assertEquals("00007",svc.students().single().universityId);assertEquals("001",svc.lectures(s.id).single().room)
+  assertEquals("DRAFT",db.dao().schedule(s.id)!!.status)
+  val batches=svc.importHistory();assertEquals(4,batches.size);assertTrue(batches.all{it.format=="xlsx"&&it.savedCount==1})
+  assertEquals(setOf("STUDENTS","TEACHERS","SUBJECTS","TIMETABLE"),batches.map{it.kind}.toSet())
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}

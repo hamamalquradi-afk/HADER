@@ -185,7 +185,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return when(a.role){
    Rules.OWNER->d.subjects(tid)
    Rules.DEPUTY->d.subjects(tid).filter{Rules.allowed(a.role,"SUBJECTS",d.delegations(a.id).map{it.permissionId to it.subjectId},it.id)||Rules.allowed(a.role,"SCHEDULES",d.delegations(a.id).map{it.permissionId to it.subjectId},it.id)}
-   Rules.TEACHER->d.subjects(tid).filter{subject->val teacher=d.teacherForUser(a.id)?.id;subject.teacherId==teacher||d.schedules(tid).filter{it.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==subject.id&&l.teacherId==teacher}}}
+   Rules.TEACHER->d.subjects(tid).filter{subject->val teacher=d.teacherForUser(a.id)?.id;d.subjectTeachers(subject.id).any{it.teacherId==teacher&&it.validUntil==null}||d.schedules(tid).filter{it.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==subject.id&&l.teacherId==teacher}}}
    else->d.subjects(tid)
   }
  }
@@ -195,6 +195,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun updateSubject(sid:String,teacherId:String,name:String,active:Boolean)=tx{
   val a=requireAccess("SUBJECTS",sid);val s=requireNotNull(d.subject(sid));termFor(a,s.termId,true);require(d.teacher(teacherId)?.groupId==a.groupId)
+  require(teacherId==s.teacherId||d.subjectTeachers(sid).none{it.teacherId==teacherId&&it.validUntil==null}){"أنه التكليف الإضافي للدكتور أولًا قبل اختياره دكتورًا أساسيًا"}
   d.updateSubject(s.copy(teacherId=teacherId,name=Rules.name(name),active=active));audit(a,"UPDATE_SUBJECT",sid)
  }
  // Advanced local administration; owner only until delegated wire scopes are versioned.
@@ -230,6 +231,20 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   if(include){require(open==null){"الطالب مسجل بالفعل"};d.studentSubgroup(StudentSubgroup(sid,gid,nextBoundary(history.map{it.validUntil?:it.validFrom}),null))}
   else{requireNotNull(open);d.updateStudentSubgroup(open.copy(validUntil=nextBoundary(listOf(open.validFrom))))}
   audit(a,if(include)"ADD_SUBGROUP_MEMBER" else "END_SUBGROUP_MEMBER",gid,sid)
+ }
+ fun assignedTeachers(sid:String):List<Pair<Teacher,Boolean>>{
+  val a=owner();val s=ownedSubject(a,sid)
+  val ids=d.subjectTeachers(sid).filter{it.validUntil==null}.map{it.teacherId}.toSet()
+  return d.teachers(a.groupId).filter{it.id in ids}.map{it to (it.id==s.teacherId)}
+ }
+ fun setAdditionalTeacher(sid:String,teacherId:String,include:Boolean)=tx{
+  val a=owner();val s=ownedSubject(a,sid,true);val teacher=requireNotNull(d.teacher(teacherId))
+  require(s.active&&teacher.groupId==a.groupId&&(!include||teacher.active))
+  require(s.teacherId!=teacherId){"الدكتور الأساسي يدار من تعديل المادة"}
+  val history=d.subjectTeachers(sid).filter{it.teacherId==teacherId};val open=history.singleOrNull{it.validUntil==null}
+  if(include){require(open==null){"الدكتور مرتبط بالفعل"};d.subjectTeacher(SubjectTeacher(sid,teacherId,nextBoundary(history.map{it.validUntil?:it.validFrom}),null,"CONFIRMED"))}
+  else{requireNotNull(open);d.updateSubjectTeacher(open.copy(validUntil=nextBoundary(listOf(open.validFrom))))}
+  audit(a,if(include)"ADD_SUBJECT_TEACHER" else "END_SUBJECT_TEACHER",sid,teacherId)
  }
  fun membershipSubject(sid:String):Subject{val a=owner();return ownedSubject(a,sid)}
  fun subjectMembers(sid:String):List<Pair<Student,String>>{
