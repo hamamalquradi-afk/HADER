@@ -45,7 +45,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash engineering/schema4/run-draft-tests.sh
-      - name: Require all twenty real Android test executions
+      - name: Require all twenty-one real Android test executions
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -73,7 +73,8 @@ jobs:
                       'approvalChecksRespectStudentMembershipPeriodsAndHalfOpenTimes',
                       'approvalUsesBoundManagerAndPreservesHistoricalAttendance',
                       'approvalRollsBackSnapshotsAndRevisionWhenAuditFails',
-                      'revisionCopiesAssignmentsAndDoesNotCopyAttendance'}
+                      'revisionCopiesAssignmentsAndDoesNotCopyAttendance',
+                      'approvedAndSupersededEventsRejectChangesAndReplacements'}
           observed = {c.attrib.get('name') for c in cases
                       if c.attrib.get('classname') == 'com.hader.attendance.LegacyScheduleV4AndroidTest'}
           assert observed == expected and len(cases) == len(expected), (observed, len(cases))

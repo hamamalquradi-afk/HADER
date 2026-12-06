@@ -130,6 +130,7 @@ internal object LegacyScheduleV4 {
         Schema4MembershipDraft.installInTransaction(db)
         Schema4ImportHistoryDraft.installInTransaction(db)
         Schema4ScheduleAssignmentGuards.install(db)
+        Schema4ScheduleHistoryGuards.install(db)
         checkForeignKeys(db)
         for (table in copyOrder) db.execute("DROP TABLE temp.old_$table")
     }

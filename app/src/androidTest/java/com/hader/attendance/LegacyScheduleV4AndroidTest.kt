@@ -198,7 +198,7 @@ class LegacyScheduleV4AndroidTest {
                 assertEquals(tables, applicationTables(db))
                 val triggerSql = "SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name"
                 val freshGuards = readPragma(fresh, triggerSql, listOf(0,1))
-                assertEquals(11, freshGuards.size)
+                assertEquals(20, freshGuards.size)
                 assertEquals(freshGuards, readPragma(db, triggerSql, listOf(0,1)))
                 for (table in tables) {
                     assertEquals("Column mismatch for $table",
@@ -337,12 +337,13 @@ class LegacyScheduleV4AndroidTest {
         val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
         try {
             val db = candidate.openHelper.writableDatabase
+            seedDraftForApproval(db)
             val dao = candidate.legacySchedule()
-            db.execSQL("INSERT INTO LectureAssignments VALUES ('extra','lecture','teacher1',NULL,NULL,'أول',NULL,NULL)")
-            assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "w", 42L))
+            db.execSQL("INSERT INTO LectureAssignments VALUES ('extra','x','teacher2',NULL,NULL,'أول',NULL,NULL)")
+            assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "draft", 42L))
             db.execSQL("DELETE FROM LectureAssignments WHERE id='extra'")
             db.execSQL("INSERT INTO SubjectMemberships VALUES ('s','subject',0,NULL,'REGULAR')")
-            assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "w", 42L))
+            assertEquals(LegacySchedulePreview.UpgradeRequired, dao.preview("g", "term", "draft", 42L))
         } finally {
             candidate.close()
         }
@@ -352,13 +353,14 @@ class LegacyScheduleV4AndroidTest {
         val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
         try {
             val db = candidate.openHelper.writableDatabase
+            seedDraftForApproval(db)
             val adapter = LegacyScheduleAndroidDatabase(db)
-            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId) VALUES ('another','lecture','teacher1')")
+            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId) VALUES ('another','x','teacher1')")
             assertTrue(runCatching {
-                db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId) VALUES ('duplicate','lecture','teacher1')")
-            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+                db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId) VALUES ('duplicate','x','teacher1')")
+            }.exceptionOrNull()?.message?.contains("duplicate assignment resources") == true)
             db.execSQL("UPDATE LectureAssignments SET teacherLabelSnapshot='snapshot' WHERE id='another'")
-            assertEquals(2L, adapter.number("SELECT count(*) FROM LectureAssignments"))
+            assertEquals(2L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE lectureId='x'"))
             assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE teacherLabelSnapshot='snapshot'"))
         } finally {
             candidate.close()
@@ -369,18 +371,19 @@ class LegacyScheduleV4AndroidTest {
         val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
         try {
             val db = candidate.openHelper.writableDatabase
+            seedDraftForApproval(db)
             val adapter = LegacyScheduleAndroidDatabase(db)
             db.execSQL("INSERT INTO StudyGroups(id,name,ownerKey,createdAt) VALUES ('other','other','synthetic-other',1)")
             db.execSQL("INSERT INTO Rooms VALUES ('outside','other','outside','outside',1,0)")
             db.execSQL("INSERT INTO AcademicTerms VALUES ('another-term','g','another term','ARCHIVED',1)")
             db.execSQL("INSERT INTO Subgroups VALUES ('elsewhere','another-term','other','other',1,0)")
             assertTrue(runCatching {
-                db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('bad','lecture','teacher1','outside')")
-            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+                db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('bad','x','teacher1','outside')")
+            }.exceptionOrNull()?.message?.contains("assignment resource is outside the schedule scope") == true)
             assertTrue(runCatching {
-                db.execSQL("UPDATE LectureAssignments SET subgroupId='elsewhere' WHERE lectureId='lecture'")
-            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
-            assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE subgroupId IS NULL"))
+                db.execSQL("UPDATE LectureAssignments SET subgroupId='elsewhere' WHERE lectureId='x'")
+            }.exceptionOrNull()?.message?.contains("assignment resource is outside the schedule scope") == true)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM LectureAssignments WHERE lectureId='x' AND subgroupId IS NULL"))
         } finally {
             candidate.close()
         }
@@ -469,22 +472,47 @@ class LegacyScheduleV4AndroidTest {
             val adapter = LegacyScheduleAndroidDatabase(db)
             val checks = candidate.approvalChecks()
             db.execSQL("INSERT INTO Delegations VALUES ('all','manager','SCHEDULES',NULL,1,0)")
-            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('co','lecture','teacher1','r1')")
-            val first = checks.reviseApproved(identity, "w", 51)
-            val second = checks.reviseApproved(identity, "w", 52)
+            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('co','x','teacher2','r1')")
+            checks.approve(identity, "draft", 50)
+            val first = checks.reviseApproved(identity, "draft", 51)
+            val second = checks.reviseApproved(identity, "draft", 52)
             assertEquals(3, first.revision) // The pre-existing fixture already uses revision 2.
             assertEquals(4, second.revision)
-            assertEquals("w", second.baseScheduleId)
+            assertEquals("draft", second.baseScheduleId)
             assertEquals("DRAFT", second.status)
             assertTrue(second.approvedAt == null)
-            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE scheduleId=? AND id<>'lecture' AND logicalId='slot'", second.id))
-            assertEquals(2L, adapter.number("SELECT count(*) FROM LectureAssignments a JOIN Lectures l ON l.id=a.lectureId WHERE l.scheduleId=? AND a.id<>'co' AND a.lectureId<>'lecture'", second.id))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE scheduleId=? AND id<>'x' AND logicalId='slot-x'", second.id))
+            assertEquals(2L, adapter.number("SELECT count(*) FROM LectureAssignments a JOIN Lectures l ON l.id=a.lectureId WHERE l.scheduleId=? AND a.id<>'co' AND a.lectureId<>'x' AND l.logicalId='slot-x'", second.id))
             assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceSessions WHERE lectureId='lecture'"))
             assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceSessions"))
-            assertEquals(2L, adapter.number("SELECT count(*) FROM AuditLogs WHERE operation='REVISE_SCHEDULE' AND reason='w'"))
+            assertEquals(2L, adapter.number("SELECT count(*) FROM AuditLogs WHERE operation='REVISE_SCHEDULE' AND reason='draft'"))
             checks.approve(identity, first.id, 53)
             assertTrue(ScheduleApprovalIssue.STALE_BASE in checks.inspect("g", second.id, 54))
-            assertTrue(runCatching { checks.reviseApproved(identity, "w", 54) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { checks.reviseApproved(identity, "draft", 54) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
+        }
+
+    @Test fun approvedAndSupersededEventsRejectChangesAndReplacements() =
+        withApprovalProbe { candidate, db, identity ->
+            val adapter = LegacyScheduleAndroidDatabase(db)
+            val checks = candidate.approvalChecks()
+            db.execSQL("INSERT INTO Delegations VALUES ('all','manager','SCHEDULES',NULL,1,0)")
+            fun rejected(sql: String) {
+                val failure = runCatching { db.execSQL(sql) }.exceptionOrNull()
+                assertTrue(failure?.message?.contains("protected schedule history") == true)
+            }
+            rejected("UPDATE Lectures SET startMinute=560 WHERE id='lecture'")
+            rejected("UPDATE WeeklySchedules SET status='DRAFT' WHERE id='w'")
+            rejected("INSERT OR REPLACE INTO Lectures VALUES ('lecture','draft','subject','2026-12-05',500,540,'SCHEDULED','other','LECTURE',NULL,NULL)")
+            rejected("INSERT OR REPLACE INTO WeeklySchedules VALUES ('replacement','term','2026-12-05',1,'DRAFT','u1',3,NULL,NULL)")
+            rejected("DELETE FROM LectureAssignments WHERE lectureId='lecture'")
+            db.execSQL("UPDATE Lectures SET startMinute=550 WHERE id='x'")
+            checks.approve(identity, "draft", 50)
+            rejected("UPDATE Lectures SET startMinute=560 WHERE id='x'")
+            rejected("UPDATE LectureAssignments SET teacherLabelSnapshot='changed' WHERE lectureId='x'")
+            rejected("UPDATE WeeklySchedules SET updatedAt=90 WHERE id='w'")
+            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE id='x' AND startMinute=550"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE id='lecture' AND startMinute=540"))
             assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
         }
 
