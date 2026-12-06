@@ -80,10 +80,7 @@ internal object SchemaFour {
   // Use a monotone timestamp on successive primary-teacher changes.
   db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_subject_teacher_insert AFTER INSERT ON Subjects BEGIN INSERT INTO SubjectTeachers VALUES(NEW.id,NEW.teacherId,0,NULL,'PRIMARY_COMPAT'); END")
   db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_subject_teacher_change AFTER UPDATE OF teacherId ON Subjects WHEN OLD.teacherId<>NEW.teacherId BEGIN UPDATE SubjectTeachers SET validUntil=max(validFrom+1,$clock) WHERE subjectId=OLD.id AND teacherId=OLD.teacherId AND validUntil IS NULL; INSERT INTO SubjectTeachers SELECT NEW.id,NEW.teacherId,max($clock,coalesce(max(validUntil),0)),NULL,'PRIMARY_COMPAT' FROM SubjectTeachers WHERE subjectId=NEW.id; END")
-  val room="INSERT OR IGNORE INTO Rooms SELECT lower(hex(randomblob(16))),t.groupId,trim(NEW.room),trim(NEW.room),1,$clock FROM WeeklySchedules w JOIN AcademicTerms t ON t.id=w.termId WHERE w.id=NEW.scheduleId AND trim(NEW.room)<>''"
-  val newAssignment=assignment("SELECT NEW.id,NEW.id,NEW.teacherId,r.id,NULL,a.name,NEW.room,NULL FROM Teachers a JOIN WeeklySchedules w ON w.id=NEW.scheduleId JOIN AcademicTerms t ON t.id=w.termId LEFT JOIN Rooms r ON r.groupId=t.groupId AND r.labelKey=trim(NEW.room) WHERE a.id=NEW.teacherId")
-  db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_lecture_assignment_insert AFTER INSERT ON Lectures BEGIN $room; $newAssignment; UPDATE Lectures SET subjectLabelSnapshot=(SELECT name FROM Subjects WHERE id=NEW.subjectId) WHERE id=NEW.id AND subjectLabelSnapshot IS NULL; END")
-  db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_lecture_assignment_update AFTER UPDATE OF teacherId,room,subjectId ON Lectures WHEN OLD.teacherId<>NEW.teacherId OR OLD.room<>NEW.room OR OLD.subjectId<>NEW.subjectId BEGIN SELECT CASE WHEN (SELECT COUNT(*) FROM LectureAssignments WHERE lectureId=OLD.id)<>1 OR EXISTS(SELECT 1 FROM LectureAssignments WHERE lectureId=OLD.id AND (id<>OLD.id OR subgroupId IS NOT NULL)) THEN RAISE(ABORT,'Advanced assignment cannot be changed by legacy editor') END; DELETE FROM LectureAssignments WHERE id=OLD.id; $room; $newAssignment; UPDATE Lectures SET subjectLabelSnapshot=(SELECT name FROM Subjects WHERE id=NEW.subjectId) WHERE id=NEW.id; END")
+  installLectureMirrors(db)
   // Guard cross-group insert/update and invalid effective periods on new joins.
   val guards=listOf(
    Triple("StudentSubgroups","NEW.validFrom<0 OR (NEW.validUntil IS NOT NULL AND NEW.validUntil<=NEW.validFrom) OR NOT EXISTS(SELECT 1 FROM Students s JOIN Subgroups b ON b.id=NEW.subgroupId JOIN AcademicTerms t ON t.id=b.termId WHERE s.id=NEW.studentId AND s.groupId=t.groupId)","student subgroup"),
@@ -94,6 +91,28 @@ internal object SchemaFour {
   for((table,predicate,label) in guards)for(op in listOf("INSERT","UPDATE")){
    db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_guard_"+table+"_"+op+" BEFORE "+op+" ON "+table+" WHEN "+predicate+" BEGIN SELECT RAISE(ABORT,'Invalid "+label+"'); END")
   }
+ }
+ private fun installLectureMirrors(db:SupportSQLiteDatabase){
+  val room="INSERT INTO Rooms SELECT lower(hex(randomblob(16))),t.groupId,trim(NEW.room),trim(NEW.room),1,$clock FROM WeeklySchedules w JOIN AcademicTerms t ON t.id=w.termId WHERE w.id=NEW.scheduleId AND trim(NEW.room)<>'' AND NOT EXISTS(SELECT 1 FROM Rooms existing WHERE existing.groupId=t.groupId AND existing.labelKey=trim(NEW.room))"
+  val newAssignment=assignment("SELECT NEW.id,NEW.id,NEW.teacherId,r.id,NULL,a.name,NEW.room,NULL FROM Teachers a JOIN WeeklySchedules w ON w.id=NEW.scheduleId JOIN AcademicTerms t ON t.id=w.termId LEFT JOIN Rooms r ON r.groupId=t.groupId AND r.labelKey=trim(NEW.room) WHERE a.id=NEW.teacherId")
+  db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_lecture_assignment_insert AFTER INSERT ON Lectures BEGIN $room; $newAssignment; UPDATE Lectures SET subjectLabelSnapshot=(SELECT name FROM Subjects WHERE id=NEW.subjectId) WHERE id=NEW.id AND subjectLabelSnapshot IS NULL; END")
+  db.execSQL("CREATE TRIGGER IF NOT EXISTS hader_lecture_assignment_update AFTER UPDATE OF teacherId,room,subjectId ON Lectures WHEN OLD.teacherId<>NEW.teacherId OR OLD.room<>NEW.room OR OLD.subjectId<>NEW.subjectId BEGIN SELECT CASE WHEN (SELECT COUNT(*) FROM LectureAssignments WHERE lectureId=OLD.id)<>1 OR EXISTS(SELECT 1 FROM LectureAssignments WHERE lectureId=OLD.id AND (id<>OLD.id OR subgroupId IS NOT NULL)) THEN RAISE(ABORT,'Advanced assignment cannot be changed by legacy editor') END; DELETE FROM LectureAssignments WHERE id=OLD.id; $room; $newAssignment; UPDATE Lectures SET subjectLabelSnapshot=(SELECT name FROM Subjects WHERE id=NEW.subjectId) WHERE id=NEW.id; END")
+ }
+ /** Schema4 was already delivered. Upgrade its triggers atomically on open without
+  * touching rows or changing the Room identity hash. An outer INSERT OR ABORT
+  * overrides an inner INSERT OR IGNORE inside a SQLite trigger. */
+ private fun repairLectureMirrors(db:SupportSQLiteDatabase){
+  val names=listOf("hader_lecture_assignment_insert","hader_lecture_assignment_update")
+  val stale=names.any{name->
+   db.query("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",arrayOf(name)).use{!it.moveToFirst()||!it.getString(0).contains("NOT EXISTS(SELECT 1 FROM Rooms existing")}
+  }
+  if(!stale)return
+  db.beginTransaction()
+  try{
+   names.forEach{db.execSQL("DROP TRIGGER IF EXISTS "+it)}
+   installLectureMirrors(db)
+   db.setTransactionSuccessful()
+  }finally{db.endTransaction()}
  }
  private fun periodGuards(db:SupportSQLiteDatabase){
   for((table,left,right) in listOf(Triple("StudentSubgroups","studentId","subgroupId"),Triple("SubjectMemberships","studentId","subjectId"),Triple("SubjectTeachers","subjectId","teacherId"))){
@@ -106,6 +125,6 @@ internal object SchemaFour {
  }
  val CALLBACK=object:RoomDatabase.Callback(){
   override fun onCreate(db:SupportSQLiteDatabase){super.onCreate(db);install(db);periodGuards(db)}
-  override fun onOpen(db:SupportSQLiteDatabase){super.onOpen(db);periodGuards(db)}
+  override fun onOpen(db:SupportSQLiteDatabase){super.onOpen(db);repairLectureMirrors(db);periodGuards(db)}
  }
 }

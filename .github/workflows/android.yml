@@ -168,7 +168,7 @@ jobs:
           roots=[ET.parse(f).getroot() for f in files]
           counts={k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ('tests','failures','errors','skipped')}
           print(counts)
-          assert counts['tests']>=36 and not any(counts[k] for k in ('failures','errors','skipped'))
+          assert counts['tests']>=37 and not any(counts[k] for k in ('failures','errors','skipped'))
           PY
       - name: Save API 35 instrumentation reports
         run: |
@@ -191,7 +191,7 @@ jobs:
           roots=[ET.parse(f).getroot() for f in files]
           counts={k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ('tests','failures','errors','skipped')}
           print(counts)
-          assert counts['tests']>=36 and not any(counts[k] for k in ('failures','errors','skipped'))
+          assert counts['tests']>=37 and not any(counts[k] for k in ('failures','errors','skipped'))
           PY
       - name: APK metadata and temporary signature verification
         shell: bash

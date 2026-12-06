@@ -149,6 +149,14 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){svc.putLecture(schedule.id,null,subject.id,week,480,540,"001","SCHEDULED")}
   svc.setRoomActive(r.id,true);svc.putLecture(schedule.id,null,subject.id,week,480,540,"001","SCHEDULED")
   assertEquals(r.id,db.dao().lectureAssignments(svc.lectures(schedule.id).single().id).single().roomId)
+  val second=svc.putLecture(schedule.id,null,subject.id,week,540,600,"001","SCHEDULED")
+  val edited=svc.putLecture(schedule.id,second.id,subject.id,week,540,600," 001 ","SCHEDULED")
+  assertEquals(r.id,db.dao().lectureAssignments(edited.id).single().roomId)
+  assertEquals(1,svc.rooms().size)
+  svc.approve(schedule.id);val revised=svc.reviseApproved(schedule.id)
+  assertEquals(2,svc.lectures(revised.id).size)
+  assertTrue(svc.lectures(revised.id).all{db.dao().lectureAssignments(it.id).single().roomId==r.id})
+  assertEquals(1,svc.rooms().size)
   assertThrows(IllegalArgumentException::class.java){svc.setRoomActive(r.id,false)}
   val actor=svc.actor()!!;db.dao().updateUser(actor.copy(role=Rules.STUDENT))
   assertThrows(IllegalArgumentException::class.java){svc.addRoom("002")}
@@ -237,6 +245,34 @@ class PhaseTwoAndroidTest {
   assertEquals("EXPLICIT",remote.subject(s.id)!!.membershipMode);assertEquals("CARRYOVER",remote.membershipHistory(s.id).single().enrollmentType)
   assertEquals(first.id,remote.subgroupHistory(g.id).single().studentId);assertNull(remote.student(second.id))
   assertEquals(setOf(a.id,b.id),remote.subjectTeachers(s.id).map{it.teacherId}.toSet())
+ }
+ @Test fun repairAlreadyInstalledSchema4RoomTriggers(){
+  val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+  val name="hader-trigger-qa-"+java.util.UUID.randomUUID()+".db"
+  val alias="hader.qa."+java.util.UUID.randomUUID();testAliases.add(alias);val identity=DeviceIdentity(alias)
+  fun open()=Room.databaseBuilder(ctx,HaderDatabase::class.java,name).addCallback(SchemaFour.CALLBACK).build()
+  try{
+   val first=open()
+   val ids=try{
+    val local=Administration(first,identity);local.createGroup("QA","Owner")
+    val term=local.createTerm("Term");val teacher=local.addTeacher("Teacher");val subject=local.addSubject(term.id,teacher.id,"Subject")
+    val w=LocalDate.of(2026,12,5);val draft=local.newSchedule(term.id,w,false);val room=local.addRoom("001")
+    val raw=first.openHelper.writableDatabase
+    val oldSql=raw.query("SELECT sql FROM sqlite_master WHERE name='hader_lecture_assignment_insert'").use{it.moveToFirst();it.getString(0)}
+    val fixedSuffix=" AND NOT EXISTS(SELECT 1 FROM Rooms existing WHERE existing.groupId=t.groupId AND existing.labelKey=trim(NEW.room))"
+    assertTrue(oldSql.contains(fixedSuffix))
+    raw.execSQL("DROP TRIGGER hader_lecture_assignment_insert")
+    raw.execSQL(oldSql.replace("INSERT INTO Rooms SELECT","INSERT OR IGNORE INTO Rooms SELECT").replace(fixedSuffix,""))
+    listOf(subject.id,draft.id,room.id)
+   }finally{first.close()}
+   val reopened=open()
+   try{
+    val local=Administration(reopened,identity);val w=LocalDate.of(2026,12,5)
+    val lesson=local.putLecture(ids[1],null,ids[0],w,480,540,"001","SCHEDULED")
+    assertEquals(ids[2],reopened.dao().lectureAssignments(lesson.id).single().roomId)
+    assertEquals(1,local.rooms().size)
+   }finally{reopened.close()}
+  }finally{ctx.deleteDatabase(name)}
  }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
