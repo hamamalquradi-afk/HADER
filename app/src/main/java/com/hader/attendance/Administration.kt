@@ -325,7 +325,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(d.teacher(teacher)?.let{it.groupId==a.groupId&&it.active}==true){"الدكتور غير صالح"}
   val chosenRoom=room.take(100)
   require(status=="CANCELLED"||d.rooms(a.groupId).none{it.labelKey==chosenRoom.trim()&&!it.active}){"القاعة مؤرشفة"}
-  val rowId=lectureId?:id();val l=Lecture(rowId,s.id,sub.id,teacher,date.toString(),start,end,room.take(100),status,oldLecture?.logicalId?:rowId)
+  val rowId=lectureId?:id();val l=Lecture(rowId,s.id,sub.id,teacher,date.toString(),start,end,room.take(100),status,oldLecture?.logicalId?:rowId,subjectLabelSnapshot=sub.name)
   if(lectureId==null)d.lecture(l) else {val old=requireNotNull(d.lecture(lectureId));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);d.updateLecture(l)}
   d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,if(status=="CANCELLED")"CANCEL_LECTURE" else "EDIT_LECTURE",l.id);l
  }
@@ -336,8 +336,15 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val current=d.approvedForGroup(a.groupId,s.weekStart)
   require(if(s.baseScheduleId==null)current.isEmpty() else current.singleOrNull()?.id==s.baseScheduleId){"المسودة قديمة؛ انسخ الجدول الحالي"}
   for(i in list.indices)for(j in i+1 until list.size){val x=list[i];val y=list[j];require(x.date!=y.date||!Rules.overlap(x.startMinute,x.endMinute,y.startMinute,y.endMinute)){"تعارض المحاضرات"}}
+  // Freeze the subject label only when a revision is approved; never rewrite the previous revision.
+  val approvedAt=now()
+  allLectures.forEach{l->
+   val subject=requireNotNull(d.subject(l.subjectId))
+   require(subject.termId==s.termId){"المادة خارج الفصل"}
+   d.updateLecture(l.copy(subjectLabelSnapshot=subject.name))
+  }
   current.forEach{d.updateSchedule(it.copy(status="SUPERSEDED"))}
-  d.updateSchedule(s.copy(status="APPROVED",actorId=a.id,updatedAt=now()));audit(a,"APPROVE_SCHEDULE",s.id)
+  d.updateSchedule(s.copy(status="APPROVED",actorId=a.id,updatedAt=approvedAt,approvedAt=approvedAt));audit(a,"APPROVE_SCHEDULE",s.id)
  }
  fun challenge(userId:String)=tx {
   val a=owner();val u=requireNotNull(d.user(userId));require(u.groupId==a.groupId&&u.active&&u.role!=Rules.OWNER)

@@ -274,6 +274,30 @@ class PhaseTwoAndroidTest {
    }finally{reopened.close()}
   }finally{ctx.deleteDatabase(name)}
  }
+ @Test fun approvalFreezesSubjectLabelsAndTimeAcrossRevisions(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val sub=svc.addSubject(t.id,teacher.id,"Original label");val week=LocalDate.of(2026,12,5)
+  val s=svc.newSchedule(t.id,week,false)
+  val l=svc.putLecture(s.id,null,sub.id,week,480,540,"Room","SCHEDULED")
+  svc.putLecture(s.id,l.id,sub.id,week,490,550,"Room","SCHEDULED")
+  assertEquals("Original label",db.dao().lecture(l.id)!!.subjectLabelSnapshot)
+  assertNull(db.dao().schedule(s.id)!!.approvedAt)
+  svc.updateSubject(sub.id,teacher.id,"Approved label",true)
+  svc.approve(s.id)
+  val original=db.dao().schedule(s.id)!!
+  assertNotNull(original.approvedAt)
+  assertEquals(original.updatedAt,original.approvedAt)
+  assertEquals("Approved label",db.dao().lecture(l.id)!!.subjectLabelSnapshot)
+  svc.updateSubject(sub.id,teacher.id,"Next label",true)
+  val revised=svc.reviseApproved(s.id)
+  assertNull(db.dao().schedule(revised.id)!!.approvedAt)
+  svc.approve(revised.id)
+  assertEquals("Next label",db.dao().lectures(revised.id).single().subjectLabelSnapshot)
+  assertEquals("Approved label",db.dao().lecture(l.id)!!.subjectLabelSnapshot)
+  val historical=db.dao().schedule(s.id)!!
+  assertEquals("SUPERSEDED",historical.status)
+  assertEquals(original.approvedAt,historical.approvedAt)
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}
