@@ -260,7 +260,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   d.updateUser(u.copy(publicKey=key));d.updateChallenge(c.copy(consumed=true));audit(a,if(old==null)"BIND_DEVICE" else "CHANGE_DEVICE",u.id)
   grant+"|"+signed
  }
- fun ownerFingerprint():String {owner();return fingerprint(identity.publicKey)}
+ fun ownerFingerprint():String {owner();return VerifiedLegacyEnrollment.fingerprint(identity.publicKey)}
  fun challengeText(userId:String):String{
   val c=challenge(userId);val a=owner()
   return listOf(a.groupId,c.userId,c.id,c.nonce).joinToString("|")
@@ -271,12 +271,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return p[2]+"|"+identity.publicKey+"|"+identity.encryptionKey+"|"+identity.sign(msg)
  }
  fun acceptGrant(token:String,expectedChallenge:String,expectedFingerprint:String)=tx{
-  require(actor()==null&&token.length<2_000_000)
-  val parts=token.trim().split("|");require(parts.size==6&&parts[0]=="HADER-GRANT-v2")
-  val key=parts[1]
-  require(key.length<=512&&fingerprint(key).equals(expectedFingerprint.replace(" ","").trim(),true)&&DeviceIdentity.verify(key,parts.take(5).joinToString("|"),parts[5])){"توقيع المندوب أو بصمته غير صحيح"}
-  val j=org.json.JSONObject(identity.decryptGrant(key,parts[2],parts[3],parts[4]))
-  require(j.getString("kind")=="HADER-GRANT-v2"&&j.getString("ownerKey")==key&&j.getString("key")==identity.publicKey&&j.getString("challenge")==expectedChallenge&&expectedChallenge.isNotBlank()&&now()<j.getLong("expires")){"التفويض غير صالح لهذا الجهاز"}
+  require(actor()==null)
+  val grant=VerifiedLegacyEnrollment.verify(identity,token,expectedChallenge,expectedFingerprint,::now)
+  val key=grant.ownerKey
+  val j=grant.payload()
   val role=j.getString("role");require(role in listOf(Rules.STUDENT,Rules.TEACHER,Rules.DEPUTY))
   val g=StudyGroup(j.getString("group"),Rules.name(j.getString("groupName")),key,now())
   d.roles(Rules.roles.map(::Role));d.permissions(Rules.permissions.map(::Permission));d.group(g)
@@ -299,7 +297,6 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }
   audit(u,"ACCEPT_ENROLLMENT",u.id);u
  }
- private fun fingerprint(key:String)=java.security.MessageDigest.getInstance("SHA-256").digest(java.util.Base64.getDecoder().decode(key)).joinToString(""){"%02x".format(it.toInt() and 255)}
  private fun recordRevocation(a:User,binding:DeviceBinding,revision:Long,reason:String){
   val time=now()
   val notice=listOf("HADER-REVOKE-v1",a.groupId,binding.userId,binding.publicKey,revision,reason,time).joinToString("|")

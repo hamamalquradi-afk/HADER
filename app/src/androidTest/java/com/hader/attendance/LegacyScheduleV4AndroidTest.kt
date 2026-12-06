@@ -581,7 +581,17 @@ class LegacyScheduleV4AndroidTest {
                 val recipient = Administration(old, teacherKey)
                 val p = recipient.proof(owner.challengeText(teacher.userId)).split("|")
                 val signedGrant = owner.approveDevice(p[0], p[1], p[2], p[3], false)
-                recipient.acceptGrant(signedGrant, p[0], owner.ownerFingerprint())
+                val fingerprint = owner.ownerFingerprint()
+                fun rejects(challenge: String, pin: String, clock: () -> Long): Boolean =
+                    runCatching { VerifiedLegacyEnrollment.verify(teacherKey, signedGrant, challenge, pin, clock) }
+                        .exceptionOrNull() is IllegalArgumentException
+                assertTrue(rejects(p[0], "00", System::currentTimeMillis))
+                assertTrue(rejects("not-the-expected-challenge", fingerprint, System::currentTimeMillis))
+                assertTrue(rejects(p[0], fingerprint, { Long.MAX_VALUE }))
+                val verified = VerifiedLegacyEnrollment.verify(teacherKey, signedGrant, p[0], fingerprint)
+                verified.payload().put("group", "not-the-authenticated-group")
+                assertEquals(groupOwner.groupId, verified.payload().getString("group"))
+                recipient.acceptGrant(signedGrant, p[0], fingerprint)
                 assertEquals(listOf(visible.id), recipient.subjects(term.id).map { it.id })
                 assertEquals(listOf(historical.id), recipient.lectures(schedule.id).map { it.id })
             } finally {
