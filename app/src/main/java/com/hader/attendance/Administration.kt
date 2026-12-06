@@ -292,21 +292,39 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun auditLogs(offset:Int=0):List<AuditLog>{val a=owner();require(offset>=0);return d.audit(a.groupId,offset)}
  fun schedules(tid:String):List<WeeklySchedule>{val a=current();termFor(a,tid);return d.schedules(tid).filter{it.status=="APPROVED"||a.role==Rules.OWNER||a.role==Rules.DEPUTY&&canManage("SCHEDULES")}}
+ // Legacy inserts regenerate exactly one assignment from the lecture projection.
+ private fun requireLegacyAssignment(l:Lecture):LectureAssignment{
+  val assignment=requireNotNull(d.lectureAssignments(l.id).singleOrNull()){"تعيين المحاضرة غير مدعوم"}
+  require(assignment.id==l.id&&assignment.teacherId==l.teacherId&&assignment.subgroupId==null){"تعيين المحاضرة غير مدعوم"}
+  return assignment
+ }
+ private fun requireCopyableAssignment(l:Lecture,groupId:String){
+  val assignment=requireLegacyAssignment(l)
+  // SQLite trim() in the compatibility mirror removes ASCII spaces, not all whitespace.
+  val roomKey=l.room.trim(' ')
+  val room=assignment.roomId?.let{d.room(it)}
+  require(assignment.subgroupLabelSnapshot==null&&
+   (if(roomKey.isEmpty()) assignment.roomId==null else room!=null&&room.groupId==groupId&&room.labelKey==roomKey)){"تعيين المحاضرة غير مدعوم"}
+ }
  fun newSchedule(tid:String,week:LocalDate,copyPrevious:Boolean)=tx{
   val a=current();require(canManage("SCHEDULES"));termFor(a,tid,true);require(Rules.week(week)==week)
   val all=d.schedules(tid);val rev=(all.filter{it.weekStart==week.toString()}.maxOfOrNull{it.revision}?:0)+1
   require(d.approvedForGroup(a.groupId,week.toString()).isEmpty()){"يوجد جدول معتمد؛ انسخه للتعديل"}
+  val source=if(copyPrevious)all.firstOrNull{it.weekStart==week.minusDays(7).toString()&&it.status=="APPROVED"} else null
+  val copied=source?.let{old->d.lectures(old.id).filter{it.status!="CANCELLED"&&d.subject(it.subjectId)?.active==true&&scope(a,"SCHEDULES",it.subjectId)}}.orEmpty()
+  copied.forEach{requireCopyableAssignment(it,a.groupId)}
   val s=WeeklySchedule(id(),tid,week.toString(),rev,"DRAFT",a.id,now());d.schedule(s)
-  if(copyPrevious)all.firstOrNull{it.weekStart==week.minusDays(7).toString()&&it.status=="APPROVED"}?.let{old->
-   d.lectures(old.id).filter{it.status!="CANCELLED"&&d.subject(it.subjectId)?.active==true&&scope(a,"SCHEDULES",it.subjectId)}.forEach{l->d.lecture(l.copy(id=id(),logicalId=id(),scheduleId=s.id,date=LocalDate.parse(l.date).plusDays(7).toString(),teacherId=requireNotNull(d.subject(l.subjectId)).teacherId))}
-  };audit(a,"CREATE_SCHEDULE",s.id);s
+  copied.forEach{l->d.lecture(l.copy(id=id(),logicalId=id(),scheduleId=s.id,date=LocalDate.parse(l.date).plusDays(7).toString(),teacherId=requireNotNull(d.subject(l.subjectId)).teacherId))}
+  audit(a,"CREATE_SCHEDULE",s.id);s
  }
  fun reviseApproved(scheduleId:String)=tx{
   val a=requireAccess("SCHEDULES");val old=requireNotNull(d.schedule(scheduleId));termFor(a,old.termId,true)
   require(old.status=="APPROVED"&&d.approvedForGroup(a.groupId,old.weekStart).singleOrNull()?.id==old.id){"الجدول ليس النسخة الحالية"}
+  val copied=d.lectures(old.id)
+  copied.forEach{requireCopyableAssignment(it,a.groupId)}
   val rev=d.schedules(old.termId).filter{it.weekStart==old.weekStart}.maxOf{it.revision}+1
   val draft=WeeklySchedule(id(),old.termId,old.weekStart,rev,"DRAFT",a.id,now(),old.id);d.schedule(draft)
-  d.lectures(old.id).forEach{d.lecture(it.copy(id=id(),scheduleId=draft.id))}
+  copied.forEach{d.lecture(it.copy(id=id(),scheduleId=draft.id))}
   audit(a,"REVISE_SCHEDULE",draft.id,old.id);draft
  }
  fun lectures(scheduleId:String):List<Lecture>{
@@ -342,9 +360,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    val subject=requireNotNull(d.subject(l.subjectId))
    val teacher=requireNotNull(d.teacher(l.teacherId))
    require(subject.termId==s.termId&&teacher.groupId==a.groupId){"علاقة المحاضرة خارج النطاق"}
-   val assignment=requireNotNull(d.lectureAssignments(l.id).singleOrNull()){"تعيين المحاضرة غير مدعوم"}
    // The current editor is single-assignment only; never flatten advanced assignments.
-   require(assignment.id==l.id&&assignment.teacherId==l.teacherId&&assignment.subgroupId==null){"تعيين المحاضرة غير مدعوم"}
+   val assignment=requireLegacyAssignment(l)
    require(d.freezeLectureSubject(l.id,s.id,subject.name)==1)
    require(d.freezeAssignmentLabels(assignment.id,l.id,teacher.name,l.room)==1)
   }

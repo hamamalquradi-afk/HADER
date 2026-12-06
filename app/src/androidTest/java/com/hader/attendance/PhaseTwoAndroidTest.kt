@@ -274,6 +274,85 @@ class PhaseTwoAndroidTest {
    }finally{reopened.close()}
   }finally{ctx.deleteDatabase(name)}
  }
+ // Synthetic fixture only: advanced authoring is intentionally not exposed by the service.
+ private fun addExtraAssignment(lecture:Lecture,teacher:Teacher){
+  db.openHelper.writableDatabase.execSQL(
+   "INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId,subgroupId,teacherLabelSnapshot,roomLabelSnapshot,subgroupLabelSnapshot) VALUES(?,?,?,NULL,NULL,?,NULL,NULL)",
+   arrayOf("qa-extra-"+lecture.id,lecture.id,teacher.id,teacher.name))
+ }
+ @Test fun bothCopyPathsRejectAdvancedSourceWithoutPartialDraft(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val extra=svc.addTeacher("Extra")
+  val subject=svc.addSubject(term.id,teacher.id,"Subject");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  val first=svc.putLecture(original.id,null,subject.id,week,480,540,"Room A","SCHEDULED")
+  val second=svc.putLecture(original.id,null,subject.id,week,540,600,"Room B","SCHEDULED")
+  svc.approve(original.id)
+  addExtraAssignment(second,extra)
+  val oldSchedule=d.schedule(original.id)!!
+  val oldLectures=d.lectures(original.id)
+  assertEquals(listOf(first.id,second.id),oldLectures.map{it.id})
+  val oldAssignments=oldLectures.associate{it.id to d.lectureAssignments(it.id)}
+  assertEquals(1,oldAssignments.getValue(first.id).size)
+  assertEquals(2,oldAssignments.getValue(second.id).size)
+  val schedulesBefore=d.schedules(term.id)
+  val auditBefore=svc.auditLogs()
+  fun assertUnchanged(){
+   assertEquals(schedulesBefore,d.schedules(term.id))
+   assertEquals(oldSchedule,d.schedule(original.id))
+   assertEquals(oldLectures,d.lectures(original.id))
+   assertEquals(oldAssignments,oldLectures.associate{it.id to d.lectureAssignments(it.id)})
+   assertEquals(auditBefore,svc.auditLogs())
+   assertEquals(listOf(oldSchedule),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
+   assertTrue(d.approvedForGroup(svc.actor()!!.groupId,week.plusDays(7).toString()).isEmpty())
+  }
+  val revisionError=assertThrows(IllegalArgumentException::class.java){svc.reviseApproved(original.id)}
+  assertEquals("تعيين المحاضرة غير مدعوم",revisionError.message)
+  assertUnchanged()
+  val weekError=assertThrows(IllegalArgumentException::class.java){svc.newSchedule(term.id,week.plusDays(7),true)}
+  assertEquals("تعيين المحاضرة غير مدعوم",weekError.message)
+  assertUnchanged()
+ }
+ @Test fun approvalRollbackWhenSecondAssignmentIsInvalid(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher before");val extra=svc.addTeacher("Extra")
+  val subject=svc.addSubject(term.id,teacher.id,"Subject before");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  svc.putLecture(original.id,null,subject.id,week,480,540,"Room A","SCHEDULED")
+  svc.putLecture(original.id,null,subject.id,week,540,600,"Room B","SCHEDULED")
+  svc.approve(original.id)
+  val draft=svc.reviseApproved(original.id)
+  val ordered=d.lectures(draft.id)
+  assertEquals(listOf(480,540),ordered.map{it.startMinute})
+  assertFalse(Rules.overlap(ordered[0].startMinute,ordered[0].endMinute,ordered[1].startMinute,ordered[1].endMinute))
+  val first=ordered[0];val second=ordered[1]
+  addExtraAssignment(second,extra)
+  // Change both live labels after the draft was copied; the first freeze must write different values.
+  svc.updateSubject(subject.id,teacher.id,"Subject after",true)
+  svc.updateTeacher(teacher.id,"Teacher after")
+  val draftBefore=d.schedule(draft.id)!!
+  val oldSchedule=d.schedule(original.id)!!
+  val oldLectures=d.lectures(original.id)
+  val oldAssignments=oldLectures.associate{it.id to d.lectureAssignments(it.id)}
+  val draftLectures=d.lectures(draft.id)
+  val draftAssignments=draftLectures.associate{it.id to d.lectureAssignments(it.id)}
+  assertEquals("DRAFT",draftBefore.status);assertNull(draftBefore.approvedAt)
+  assertEquals("Subject before",first.subjectLabelSnapshot)
+  assertEquals("Teacher before",draftAssignments.getValue(first.id).single().teacherLabelSnapshot)
+  assertEquals("Subject after",d.subject(subject.id)!!.name)
+  assertEquals("Teacher after",d.teacher(teacher.id)!!.name)
+  assertEquals(2,draftAssignments.getValue(second.id).size)
+  val auditBefore=svc.auditLogs()
+  val failure=assertThrows(IllegalArgumentException::class.java){svc.approve(draft.id)}
+  assertEquals("تعيين المحاضرة غير مدعوم",failure.message)
+  assertEquals(draftBefore,d.schedule(draft.id))
+  assertEquals("DRAFT",d.schedule(draft.id)!!.status);assertNull(d.schedule(draft.id)!!.approvedAt)
+  assertEquals(draftLectures,d.lectures(draft.id))
+  assertEquals(draftAssignments,draftLectures.associate{it.id to d.lectureAssignments(it.id)})
+  assertEquals(oldSchedule,d.schedule(original.id));assertEquals("APPROVED",d.schedule(original.id)!!.status)
+  assertEquals(oldLectures,d.lectures(original.id))
+  assertEquals(oldAssignments,oldLectures.associate{it.id to d.lectureAssignments(it.id)})
+  assertEquals(listOf(oldSchedule),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
+  assertEquals(auditBefore,svc.auditLogs())
+ }
  @Test fun approvalFreezesSubjectLabelsAndTimeAcrossRevisions(){
   val t=svc.createTerm("Term");val teacher=svc.addTeacher("Original teacher")
   val sub=svc.addSubject(t.id,teacher.id,"Original label");val week=LocalDate.of(2026,12,5)
