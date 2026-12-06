@@ -132,6 +132,58 @@ class LegacyScheduleV4AndroidTest {
     }
 
 
+    @Test fun importHistoryRejectsDuplicateConfirmedPlanAndKeepsLeadingZeros() = usingV3 { db, adapter ->
+        seed(db)
+        db.beginTransaction()
+        try {
+            LegacyScheduleV4.applyInTransaction(adapter)
+            val batch = "INSERT INTO ImportBatches VALUES (?,?,?,?,?,?,'v1','target','term',NULL,?,1,1,1,0,'CONFIRMED',1,2)"
+            db.execSQL(batch, arrayOf("b","g","u1","STUDENTS","CSV","a".repeat(64),"b".repeat(64)))
+            assertTrue(runCatching {
+                db.execSQL(batch, arrayOf("b2","g","u1","STUDENTS","CSV","c".repeat(64),"b".repeat(64)))
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(runCatching {
+                db.execSQL(batch, arrayOf("b3","g","u1","STUDENTS","CSV","A".repeat(64),"d".repeat(64)))
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            db.execSQL("INSERT INTO ImportItems(id,batchId,resolution,candidateNumber,studentId) VALUES ('i','b','LINKED','00017','s')")
+            assertEquals(1L, adapter.number("SELECT count(*) FROM ImportItems WHERE candidateNumber='00017' AND studentId='s'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM ImportBatches"))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Test fun importHistoryRejectsOutOfScopeActorAndAmbiguousTargets() = usingV3 { db, adapter ->
+        seed(db)
+        db.execSQL("INSERT INTO StudyGroups VALUES ('g2','أخرى','synthetic-2',1)")
+        db.execSQL("INSERT INTO Users VALUES ('other','g2','طالب آخر','STUDENT',NULL,1,1)")
+        db.execSQL("INSERT INTO AcademicTerms VALUES ('another-term','g','فصل آخر','ARCHIVED',2)")
+        db.beginTransaction()
+        try {
+            LegacyScheduleV4.applyInTransaction(adapter)
+            val batch = "INSERT INTO ImportBatches VALUES (?,'g',?,'STUDENTS','CSV',?,'v1','target','term',NULL,?,1,1,1,0,'CONFIRMED',1,2)"
+            assertTrue(runCatching {
+                db.execSQL(batch, arrayOf("bad","other","a".repeat(64),"b".repeat(64)))
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            db.execSQL(batch, arrayOf("ok","u1","a".repeat(64),"b".repeat(64)))
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO ImportItems(id,batchId,resolution,userId) VALUES ('out','ok','LINKED','other')")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO ImportItems(id,batchId,resolution,studentId,teacherId) VALUES ('two','ok','LINKED','s','teacher1')")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO ImportItems(id,batchId,resolution,termId) VALUES ('term-mismatch','ok','LINKED','another-term')")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertEquals(0L, adapter.number("SELECT count(*) FROM ImportItems"))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+
     private fun seed(db: SupportSQLiteDatabase) {
         val statements = listOf(
             "INSERT INTO StudyGroups VALUES ('g','مجموعة اختبار','synthetic',1)",
