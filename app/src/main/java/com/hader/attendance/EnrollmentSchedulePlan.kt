@@ -4,7 +4,8 @@ import org.json.JSONObject
 import java.time.LocalDate
 
 /** Typed timetable slice of an already authenticated legacy enrollment catalog. */
-internal data class EnrollmentSchedulePlan(
+internal class EnrollmentSchedulePlan private constructor(
+    val groupId: String,
     val schedules: List<WeeklySchedule>,
     val lectures: List<Lecture>,
 ) {
@@ -59,7 +60,7 @@ internal data class EnrollmentSchedulePlan(
             }
             require(lectures.distinctBy { it.id }.size == lectures.size)
             require(lectures.distinctBy { it.scheduleId to it.logicalId }.size == lectures.size)
-            return EnrollmentSchedulePlan(schedules, lectures)
+            return EnrollmentSchedulePlan(group, schedules, lectures)
         }
     }
 }

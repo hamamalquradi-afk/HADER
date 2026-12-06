@@ -654,6 +654,46 @@ class LegacyScheduleV4AndroidTest {
         assertTrue(runCatching { decode(catalog) }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test fun legacyEnrollmentStagesV4WithoutApprovingOrReplacingExistingWeeks() =
+        withLegacyRoomFile { context, name ->
+            val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+            try {
+                val sql = candidate.openHelper.writableDatabase
+                val db = LegacyScheduleAndroidDatabase(sql)
+                val plan = EnrollmentSchedulePlan.decode(org.json.JSONObject("""{
+                  "schedules":[{"id":"new-week","termId":"term","weekStart":"2026-12-12","revision":1,"actorId":"u1","updatedAt":8}],
+                  "lectures":[{"id":"new-event","scheduleId":"new-week","subjectId":"subject","teacherId":"teacher1",
+                    "date":"2026-12-12","start":540,"end":600,"room":" قاعة ١ ","status":"MAKEUP"}]
+                }"""), "g", Rules.TEACHER, "teacher1",
+                    term = { AcademicTerm(it, "g", "فصل", "ACTIVE", 1) },
+                    actor = { User(it, "g", "أول", Rules.TEACHER, null, true, 1) },
+                    subject = { Subject(it, "term", "teacher1", "مادة", true) },
+                    teacher = { Teacher(it, "u1", "g", "أول", true) },
+                )
+                assertTrue(runCatching { Schema4EnrollmentStager.stageInTransaction(db, plan) }.exceptionOrNull() is IllegalStateException)
+                sql.execSQL("""CREATE TRIGGER fail_synthetic_stage BEFORE INSERT ON LectureAssignments
+                    WHEN NEW.lectureId='new-event' BEGIN SELECT RAISE(ABORT,'synthetic staging failure'); END""")
+                val failed = runCatching {
+                    candidate.runInTransaction(Runnable { Schema4EnrollmentStager.stageInTransaction(db, plan) })
+                }
+                assertTrue(failed.exceptionOrNull()?.message?.contains("synthetic staging failure") == true)
+                assertEquals(0L, db.number("SELECT count(*) FROM WeeklySchedules WHERE id='new-week'"))
+                assertEquals(0L, db.number("SELECT count(*) FROM Lectures WHERE id='new-event'"))
+                sql.execSQL("DROP TRIGGER fail_synthetic_stage")
+                candidate.runInTransaction(Runnable { Schema4EnrollmentStager.stageInTransaction(db, plan) })
+                assertEquals(1L, db.number("SELECT count(*) FROM WeeklySchedules WHERE id='new-week' AND status='DRAFT' AND approvedAt IS NULL"))
+                assertEquals(1L, db.number("SELECT count(*) FROM Lectures WHERE id='new-event' AND logicalId='new-event' AND status='MAKEUP'"))
+                assertEquals(1L, db.number("SELECT count(*) FROM LectureAssignments WHERE lectureId='new-event' AND teacherId='teacher1' AND roomLabelSnapshot=' قاعة ١ '"))
+                assertEquals(1L, db.number("SELECT count(*) FROM Rooms WHERE groupId='g' AND labelKey='قاعة ١'"))
+                assertTrue(runCatching {
+                    candidate.runInTransaction(Runnable { Schema4EnrollmentStager.stageInTransaction(db, plan) })
+                }.exceptionOrNull() is IllegalStateException)
+                assertEquals(1L, db.number("SELECT count(*) FROM WeeklySchedules WHERE id='w' AND status='APPROVED'"))
+            } finally {
+                candidate.close()
+            }
+        }
+
     private val schema4GuardNames = buildSet {
         add("ImportBatches_immutable_scope")
         for (operation in listOf("INSERT", "UPDATE")) {
