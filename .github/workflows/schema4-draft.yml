@@ -44,7 +44,7 @@ jobs:
           target: ${{ matrix.image }}
           arch: x86_64
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.LegacyScheduleV4AndroidTest
+          script: bash engineering/schema4/run-draft-tests.sh
       - name: Require all eight real Android test executions
         run: |
           python3 - <<'PY'

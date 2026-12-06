@@ -187,7 +187,8 @@ class LegacyScheduleV4AndroidTest {
     @Test fun migratedTablesMatchFreshRoomSchemaOnAndroid() = usingV3 { db, adapter ->
         seed(db)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        androidx.room.Room.inMemoryDatabaseBuilder(context, Schema4ProbeDatabase::class.java).build().use { probe ->
+        val probe = androidx.room.Room.inMemoryDatabaseBuilder(context, Schema4ProbeDatabase::class.java).build()
+        try {
             val fresh = probe.openHelper.writableDatabase
             db.beginTransaction()
             try {
@@ -215,6 +216,8 @@ class LegacyScheduleV4AndroidTest {
             } finally {
                 db.endTransaction()
             }
+        } finally {
+            probe.close()
         }
     }
 
