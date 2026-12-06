@@ -552,6 +552,71 @@ class LegacyScheduleV4AndroidTest {
         db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('x-a','x','teacher1','r1'),('y-a','y','teacher2','r2')")
     }
 
+    @Test fun signedV2TeacherEnrollmentSurvivesSchema4WithoutBroadeningScope() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val run = java.util.UUID.randomUUID().toString()
+        val name = "schema4-probe-enrolled-$run.db"
+        val ownerAlias = "hader.schema4.qa.owner.$run"
+        val teacherAlias = "hader.schema4.qa.teacher.$run"
+        val ownerDb = androidx.room.Room.inMemoryDatabaseBuilder(context, HaderDatabase::class.java).build()
+        try {
+            val owner = Administration(ownerDb, DeviceIdentity(ownerAlias))
+            val teacherKey = DeviceIdentity(teacherAlias)
+            val groupOwner = owner.createGroup("Synthetic class", "Owner")
+            val term = owner.createTerm("Term")
+            val teacher = owner.addTeacher("Teacher A")
+            val other = owner.addTeacher("Teacher B")
+            val visible = owner.addSubject(term.id, teacher.id, "المادة الأولى")
+            val hidden = owner.addSubject(term.id, other.id, "غير مكلف بها")
+            owner.addStudent("Synthetic student", "00017")
+            val week = Rules.week(java.time.LocalDate.now())
+            val schedule = owner.newSchedule(term.id, week, false)
+            owner.putLecture(schedule.id, null, visible.id, week, 480, 540, " قاعة ١ ", "SCHEDULED")
+            owner.putLecture(schedule.id, null, hidden.id, week, 540, 600, "", "SCHEDULED")
+            owner.approve(schedule.id)
+            val historical = owner.lectures(schedule.id).single { it.subjectId == visible.id }
+
+            androidx.room.Room.databaseBuilder(context, HaderDatabase::class.java, name).build().use { old ->
+                val recipient = Administration(old, teacherKey)
+                val p = recipient.proof(owner.challengeText(teacher.userId)).split("|")
+                val signedGrant = owner.approveDevice(p[0], p[1], p[2], p[3], false)
+                recipient.acceptGrant(signedGrant, p[0], owner.ownerFingerprint())
+                assertEquals(listOf(visible.id), recipient.subjects(term.id).map { it.id })
+                assertEquals(listOf(historical.id), recipient.lectures(schedule.id).map { it.id })
+            }
+
+            Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory()).use { v4 ->
+                val sql = v4.openHelper.writableDatabase
+                val d = LegacyScheduleAndroidDatabase(sql)
+                val preview = v4.legacySchedule().preview(groupOwner.groupId, term.id, schedule.id, 42)
+                    as LegacySchedulePreview.Representable
+                assertEquals(listOf(visible.id), preview.subjects.map { it.id })
+                assertEquals(listOf(historical.id), preview.lectures.map { it.id })
+                assertEquals(historical.logicalId, preview.lectures.single().logicalId)
+                assertEquals(teacher.id, preview.lectures.single().teacherId)
+                assertEquals(historical.room, preview.lectures.single().room)
+                assertEquals(1L, d.number("SELECT count(*) FROM Rooms WHERE groupId=? AND labelKey=?", groupOwner.groupId, "قاعة ١"))
+                assertEquals(1L, d.number("SELECT count(*) FROM Subjects WHERE id=? AND membershipMode='UNVERIFIED'", visible.id))
+                assertEquals(1L, d.number("SELECT count(*) FROM WeeklySchedules WHERE id=? AND status='APPROVED' AND approvedAt IS NULL", schedule.id))
+                assertEquals(0L, d.number("SELECT count(*) FROM Students"))
+                assertEquals(0L, d.number("SELECT count(*) FROM Teachers WHERE id=?", other.id))
+                assertEquals(1L, d.number("SELECT count(*) FROM DeviceBindings WHERE active=1 AND userId=? AND publicKey=?", teacher.userId, teacherKey.publicKey))
+                val message = "HADER-SCHEMA4-SYNTHETIC-KEY-CHECK"
+                assertTrue(DeviceIdentity.verify(teacherKey.publicKey, message, DeviceIdentity(teacherAlias).sign(message)))
+            }
+        } finally {
+            ownerDb.close()
+            context.deleteDatabase(name)
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                for (alias in listOf(ownerAlias, teacherAlias)) {
+                    deleteEntry(alias)
+                    deleteEntry(alias + ".encryption")
+                }
+            }
+        }
+    }
+
     private val schema4GuardNames = buildSet {
         add("ImportBatches_immutable_scope")
         for (operation in listOf("INSERT", "UPDATE")) {
