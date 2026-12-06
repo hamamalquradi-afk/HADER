@@ -386,6 +386,56 @@ class LegacyScheduleV4AndroidTest {
         }
     }
 
+    @Test fun approvalChecksRejectStaleBaseAndOverlappingResources() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val db = candidate.openHelper.writableDatabase
+            val checks = candidate.approvalChecks()
+            seedDraftForApproval(db)
+            db.execSQL("UPDATE WeeklySchedules SET baseScheduleId=NULL WHERE id='draft'")
+            db.execSQL("DELETE FROM LectureAssignments WHERE lectureId='x'")
+            val incomplete = checks.inspect("g","draft",10)
+            assertTrue(ScheduleApprovalIssue.STALE_BASE in incomplete)
+            assertTrue(ScheduleApprovalIssue.ASSIGNMENT_REQUIRED in incomplete)
+            db.execSQL("UPDATE WeeklySchedules SET baseScheduleId='w' WHERE id='draft'")
+            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('x-a','x','teacher1','r1')")
+            assertTrue(checks.inspect("g","draft",10).isEmpty())
+            db.execSQL("UPDATE Lectures SET startMinute=590 WHERE id='y'")
+            assertTrue(ScheduleApprovalIssue.RESOURCE_CONFLICT in checks.inspect("g","draft",10))
+            assertEquals(setOf(ScheduleApprovalIssue.NOT_AN_ACTIVE_DRAFT), checks.inspect("other","draft",10))
+            assertEquals(1L, LegacyScheduleAndroidDatabase(db).number("SELECT count(*) FROM WeeklySchedules WHERE id='w' AND status='APPROVED'"))
+        } finally {
+            candidate.close()
+        }
+    }
+
+    @Test fun approvalChecksRespectStudentMembershipPeriodsAndHalfOpenTimes() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val db = candidate.openHelper.writableDatabase
+            val checks = candidate.approvalChecks()
+            seedDraftForApproval(db)
+            db.execSQL("INSERT INTO Subgroups VALUES ('sg1','term','A','A',1,0),('sg2','term','B','B',1,0)")
+            db.execSQL("UPDATE LectureAssignments SET subgroupId='sg1' WHERE lectureId='x'")
+            db.execSQL("UPDATE LectureAssignments SET subgroupId='sg2' WHERE lectureId='y'")
+            db.execSQL("INSERT INTO StudentSubgroups VALUES ('s','sg1',0,NULL),('s','sg2',0,20)")
+            assertTrue(checks.inspect("g","draft",19).isEmpty())
+            db.execSQL("UPDATE Lectures SET startMinute=599 WHERE id='y'")
+            assertEquals(setOf(ScheduleApprovalIssue.STUDENT_CONFLICT), checks.inspect("g","draft",19))
+            assertTrue(checks.inspect("g","draft",20).isEmpty())
+        } finally {
+            candidate.close()
+        }
+    }
+
+    private fun seedDraftForApproval(db: SupportSQLiteDatabase) {
+        db.execSQL("INSERT INTO WeeklySchedules VALUES ('draft','term','2026-12-05',2,'DRAFT','u1',5,'w',NULL)")
+        db.execSQL("INSERT INTO Lectures VALUES ('x','draft','subject','2026-12-05',540,600,'SCHEDULED','slot-x','LECTURE',NULL,NULL)")
+        db.execSQL("INSERT INTO Lectures VALUES ('y','draft','subject','2026-12-05',600,660,'SCHEDULED','slot-y','LECTURE',NULL,NULL)")
+        db.execSQL("INSERT INTO Rooms VALUES ('r1','g','room 1','room 1',1,0),('r2','g','room 2','room 2',1,0)")
+        db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('x-a','x','teacher1','r1'),('y-a','y','teacher2','r2')")
+    }
+
     private fun applicationTables(db: SupportSQLiteDatabase): Set<String> =
         readPragma(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','room_master_table')", listOf(0))
             .map { safeIdentifier(checkNotNull(it.single())) }.toSet()

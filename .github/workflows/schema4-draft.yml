@@ -45,7 +45,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash engineering/schema4/run-draft-tests.sh
-      - name: Require all fifteen real Android test executions
+      - name: Require all seventeen real Android test executions
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -68,12 +68,14 @@ jobs:
                       'v4PreviewPreservesLegacyFieldsAndRejectsOtherGroups',
                       'v4PreviewDoesNotDiscardAdditionalTeachersOrMembershipRules',
                       'assignmentTuplesCannotRepeatEvenWithNullResources',
-                      'assignmentResourcesCannotCrossGroupOrTerm'}
+                      'assignmentResourcesCannotCrossGroupOrTerm',
+                      'approvalChecksRejectStaleBaseAndOverlappingResources',
+                      'approvalChecksRespectStudentMembershipPeriodsAndHalfOpenTimes'}
           observed = {c.attrib.get('name') for c in cases
                       if c.attrib.get('classname') == 'com.hader.attendance.LegacyScheduleV4AndroidTest'}
           assert observed == expected and len(cases) == len(expected), (observed, len(cases))
           assert not any(c.find(tag) is not None for c in cases for tag in ('skipped', 'failure', 'error'))
-          print('15/15 synthetic migration tests passed')
+          print('17/17 synthetic migration tests passed')
           PY
       - name: Upload draft test reports only
         if: always()

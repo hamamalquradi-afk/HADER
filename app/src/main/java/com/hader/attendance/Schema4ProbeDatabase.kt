@@ -121,6 +121,7 @@ internal data class V4ImportItem(@PrimaryKey val id:String,val batchId:String,va
 internal abstract class Schema4ProbeDatabase : RoomDatabase() {
     abstract fun probe(): Schema4ProbeReadDao
     abstract fun legacySchedule(): Schema4LegacyScheduleReadDao
+    abstract fun approvalChecks(): Schema4ApprovalCheckDao
 
     companion object {
         private val probeMigration = object : Migration(3, 4) {
