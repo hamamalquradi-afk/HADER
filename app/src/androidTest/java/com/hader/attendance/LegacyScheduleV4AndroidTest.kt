@@ -464,6 +464,30 @@ class LegacyScheduleV4AndroidTest {
             assertEquals(0L, adapter.number("SELECT count(*) FROM AuditLogs"))
         }
 
+    @Test fun revisionCopiesAssignmentsAndDoesNotCopyAttendance() =
+        withApprovalProbe { candidate, db, identity ->
+            val adapter = LegacyScheduleAndroidDatabase(db)
+            val checks = candidate.approvalChecks()
+            db.execSQL("INSERT INTO Delegations VALUES ('all','manager','SCHEDULES',NULL,1,0)")
+            db.execSQL("INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId) VALUES ('co','lecture','teacher1','r1')")
+            val first = checks.reviseApproved(identity, "w", 51)
+            val second = checks.reviseApproved(identity, "w", 52)
+            assertEquals(3, first.revision) // The pre-existing fixture already uses revision 2.
+            assertEquals(4, second.revision)
+            assertEquals("w", second.baseScheduleId)
+            assertEquals("DRAFT", second.status)
+            assertTrue(second.approvedAt == null)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM Lectures WHERE scheduleId=? AND id<>'lecture' AND logicalId='slot'", second.id))
+            assertEquals(2L, adapter.number("SELECT count(*) FROM LectureAssignments a JOIN Lectures l ON l.id=a.lectureId WHERE l.scheduleId=? AND a.id<>'co' AND a.lectureId<>'lecture'", second.id))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceSessions WHERE lectureId='lecture'"))
+            assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceSessions"))
+            assertEquals(2L, adapter.number("SELECT count(*) FROM AuditLogs WHERE operation='REVISE_SCHEDULE' AND reason='w'"))
+            checks.approve(identity, first.id, 53)
+            assertTrue(ScheduleApprovalIssue.STALE_BASE in checks.inspect("g", second.id, 54))
+            assertTrue(runCatching { checks.reviseApproved(identity, "w", 54) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(1L, adapter.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
+        }
+
     private fun withApprovalProbe(block: (Schema4ProbeDatabase, SupportSQLiteDatabase, DeviceIdentity) -> Unit) =
         withLegacyRoomFile { context, name ->
             val alias = "hader.schema4.qa." + java.util.UUID.randomUUID()

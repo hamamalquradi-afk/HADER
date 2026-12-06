@@ -135,7 +135,53 @@ internal abstract class Schema4ApprovalCheckDao {
     protected abstract fun promote(schedule: String, actor: String, at: Long): Int
 
     @Insert
-    protected abstract fun addApprovalAudit(row: V4AuditLog)
+    protected abstract fun addScheduleAudit(row: V4AuditLog)
+
+    @Query("""SELECT w.* FROM WeeklySchedules w JOIN AcademicTerms t ON t.id=w.termId
+          WHERE w.id=:base AND w.status='APPROVED' AND t.groupId=:group AND t.status='ACTIVE'
+          AND NOT EXISTS (
+            SELECT 1 FROM WeeklySchedules other JOIN AcademicTerms ot ON ot.id=other.termId
+            WHERE other.id<>w.id AND other.status='APPROVED' AND other.weekStart=w.weekStart AND ot.groupId=t.groupId
+          )""")
+    protected abstract fun revisableBase(group: String, base: String): V4WeeklySchedule?
+
+    @Query("SELECT MAX(revision) FROM WeeklySchedules WHERE termId=:term AND weekStart=:week")
+    protected abstract fun lastRevision(term: String, week: String): Long
+
+    @Query("SELECT * FROM LectureAssignments WHERE lectureId=:lecture")
+    protected abstract fun assignments(lecture: String): List<V4LectureAssignment>
+
+    @Insert
+    protected abstract fun insertDraft(row: V4WeeklySchedule)
+
+    @Insert
+    protected abstract fun insertDraftEvent(row: V4Lecture)
+
+    @Insert
+    protected abstract fun insertDraftAssignments(rows: List<V4LectureAssignment>)
+
+    @Transaction
+    open fun reviseApproved(identity: DeviceIdentity, base: String, at: Long): V4WeeklySchedule {
+        val actor = requireNotNull(scheduleManagerForDevice(identity.publicKey)) { "غير مصرح" }
+        require(at >= 0)
+        val source = requireNotNull(revisableBase(actor.groupId, base)) { "الجدول ليس النسخة الحالية" }
+        val latest = lastRevision(source.termId, source.weekStart)
+        check(latest >= source.revision && latest < Int.MAX_VALUE)
+        val draft = source.copy(id = UUID.randomUUID().toString(), revision = latest.toInt() + 1,
+            status = "DRAFT", actorId = actor.id, updatedAt = at, baseScheduleId = source.id, approvedAt = null)
+        insertDraft(draft)
+        for (event in events(source.id)) {
+            // A same-week revision keeps logical identity, not row/attendance identity.
+            val copy = event.copy(id = UUID.randomUUID().toString(), scheduleId = draft.id)
+            insertDraftEvent(copy)
+            val newAssignments = assignments(event.id).map {
+                it.copy(id = UUID.randomUUID().toString(), lectureId = copy.id)
+            }
+            if (newAssignments.isNotEmpty()) insertDraftAssignments(newAssignments)
+        }
+        addScheduleAudit(V4AuditLog(UUID.randomUUID().toString(), actor.id, "REVISE_SCHEDULE", draft.id, source.id, at))
+        return draft
+    }
 
     @Transaction
     open fun approve(identity: DeviceIdentity, schedule: String, at: Long) {
@@ -155,7 +201,7 @@ internal abstract class Schema4ApprovalCheckDao {
         snapshotAssignments(schedule)
         draft.baseScheduleId?.let { check(supersede(it) == 1) }
         check(promote(schedule, actor.id, at) == 1)
-        addApprovalAudit(V4AuditLog(UUID.randomUUID().toString(), actor.id, "APPROVE_SCHEDULE",
+        addScheduleAudit(V4AuditLog(UUID.randomUUID().toString(), actor.id, "APPROVE_SCHEDULE",
             schedule, draft.baseScheduleId.orEmpty(), at))
     }
 
