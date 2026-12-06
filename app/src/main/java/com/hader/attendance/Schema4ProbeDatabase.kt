@@ -2,6 +2,8 @@ package com.hader.attendance
 
 import androidx.room.*
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.room.migration.Migration
 import android.content.Context
 
 // Branch-only Room model used to compare generated fresh-install DDL with
@@ -120,6 +122,20 @@ internal abstract class Schema4ProbeDatabase : RoomDatabase() {
     abstract fun probe(): Schema4ProbeReadDao
 
     companion object {
+        private val probeMigration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                LegacyScheduleV4.applyInTransaction(LegacyScheduleAndroidDatabase(db))
+            }
+        }
+
+        fun openMigratingProbe(context: Context, name: String, factory: SupportSQLiteOpenHelper.Factory): Schema4ProbeDatabase {
+            require(name.startsWith("schema4-probe-")) { "Only isolated test databases are supported" }
+            return Room.databaseBuilder(context, Schema4ProbeDatabase::class.java, name)
+                .openHelperFactory(factory)
+                .addMigrations(probeMigration)
+                .build()
+        }
+
         fun freshInMemory(context: Context): Schema4ProbeDatabase =
             Room.inMemoryDatabaseBuilder(context, Schema4ProbeDatabase::class.java)
                 .addCallback(object : RoomDatabase.Callback() {

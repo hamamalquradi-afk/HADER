@@ -251,6 +251,73 @@ class LegacyScheduleV4AndroidTest {
         }
     }
 
+    @Test fun roomOpensAndReopensExistingV3FileAfterMigration() = withLegacyRoomFile { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val db = LegacyScheduleAndroidDatabase(candidate.openHelper.writableDatabase)
+            assertEquals(4L, db.number("PRAGMA user_version"))
+            assertEquals(1L, db.number("PRAGMA foreign_keys"))
+            assertEquals(1, candidate.probe().subjectCount())
+            assertEquals(1L, db.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND sessionId='session'"))
+            assertEquals(1L, db.number("SELECT count(*) FROM Students WHERE universityId='00017'"))
+            assertEquals(1L, db.number("SELECT count(*) FROM LectureAssignments WHERE lectureId='lecture' AND teacherId='teacher2'"))
+            assertEquals(9L, db.number("SELECT count(*) FROM sqlite_master WHERE type='trigger'"))
+        } finally {
+            candidate.close()
+        }
+        val reopened = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            assertEquals(1, reopened.probe().subjectCount())
+            val db = LegacyScheduleAndroidDatabase(reopened.openHelper.writableDatabase)
+            assertEquals(1L, db.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND status='PRESENT'"))
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test fun rejectedRoomMigrationLeavesTheOriginalFileReadable() = withLegacyRoomFile(invalidRoom = true) { context, name ->
+        val candidate = Schema4ProbeDatabase.openMigratingProbe(context, name, Schema4TestOpenHelperFactory())
+        try {
+            val failure = runCatching { candidate.openHelper.writableDatabase }.exceptionOrNull()
+            assertTrue(failure != null && generateSequence(failure) { it.cause }.any {
+                it is IllegalArgumentException && it.message?.contains("room label") == true
+            })
+        } finally {
+            candidate.close()
+        }
+        val original = androidx.room.Room.databaseBuilder(context, HaderDatabase::class.java, name).build()
+        try {
+            val db = LegacyScheduleAndroidDatabase(original.openHelper.writableDatabase)
+            assertEquals(3L, db.number("PRAGMA user_version"))
+            assertEquals(1L, db.number("SELECT count(*) FROM Lectures WHERE id='lecture' AND length(room)=101"))
+            assertEquals(1L, db.number("SELECT count(*) FROM AttendanceRecords WHERE id='r' AND status='PRESENT'"))
+            assertEquals(0L, db.number("SELECT count(*) FROM sqlite_master WHERE name='LectureAssignments'"))
+        } finally {
+            original.close()
+        }
+    }
+
+    private fun withLegacyRoomFile(
+        invalidRoom: Boolean = false,
+        block: (android.content.Context, String) -> Unit,
+    ) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "schema4-probe-" + java.util.UUID.randomUUID() + ".db"
+        try {
+            val original = androidx.room.Room.databaseBuilder(context, HaderDatabase::class.java, name).build()
+            try {
+                val db = original.openHelper.writableDatabase
+                seed(db)
+                if (invalidRoom) db.execSQL("UPDATE Lectures SET room=? WHERE id='lecture'", arrayOf("أ".repeat(101)))
+            } finally {
+                original.close()
+            }
+            block(context, name)
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
     private fun applicationTables(db: SupportSQLiteDatabase): Set<String> =
         readPragma(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','room_master_table')", listOf(0))
             .map { safeIdentifier(checkNotNull(it.single())) }.toSet()
