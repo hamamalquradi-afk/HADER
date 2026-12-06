@@ -45,7 +45,7 @@ internal object EnrollmentCatalog {
  }
  fun install(d:HaderDao,g:String,u:User,j:JSONObject){
   val users=rows(j,"users",10000);val teachers=rows(j,"teachers");val students=rows(j,"students")
-  val terms=rows(j,"terms",100);val subjects=rows(j,"subjects");val schedules=rows(j,"schedules",300);val lectures=rows(j,"lectures")
+  val terms=rows(j,"terms",100);val subjects=rows(j,"subjects")
   require(u.role==Rules.DEPUTY||students.isEmpty()){"بيانات طلاب غير مصرح بها"}
   users.forEach{v->
    val role=v.getString("role");require(role in Rules.roles)
@@ -63,16 +63,11 @@ internal object EnrollmentCatalog {
    val tid=v.getString("teacherId");require(d.teacher(tid)!=null)
    d.subject(Subject(v.getString("id"),v.getString("termId"),tid,Rules.name(v.getString("name")),v.getBoolean("active")))
   }
-  schedules.forEach{v->val week=LocalDate.parse(v.getString("weekStart"));require(Rules.week(week)==week)
-   val rev=v.getInt("revision");require(rev>0)
-   d.schedule(WeeklySchedule(v.getString("id"),v.getString("termId"),week.toString(),rev,"APPROVED",v.getString("actorId"),v.getLong("updatedAt")))
-  }
-  lectures.forEach{v->
-   val s=requireNotNull(d.schedule(v.getString("scheduleId")));val sub=requireNotNull(d.subject(v.getString("subjectId")))
-   val date=LocalDate.parse(v.getString("date"));val start=v.getInt("start");val end=v.getInt("end");val status=v.getString("status");val teacher=v.getString("teacherId")
-   require(sub.termId==s.termId&&Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&start<end&&status in listOf("SCHEDULED","MAKEUP","CANCELLED"))
-   require(u.role!=Rules.TEACHER||teacher==d.teacherForUser(u.id)?.id)
-   d.lecture(Lecture(v.getString("id"),s.id,sub.id,teacher,date.toString(),start,end,v.getString("room").take(100),status,v.optString("logicalId",v.getString("id"))))
-  }
+  val plan = EnrollmentSchedulePlan.decode(
+   j, g, u.role, d.teacherForUser(u.id)?.id,
+   term = d::term, actor = d::user, subject = d::subject, teacher = d::teacher,
+  )
+  plan.schedules.forEach(d::schedule)
+  plan.lectures.forEach(d::lecture)
  }
 }

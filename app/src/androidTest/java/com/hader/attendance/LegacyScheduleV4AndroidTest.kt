@@ -623,6 +623,37 @@ class LegacyScheduleV4AndroidTest {
         }
     }
 
+    @Test fun legacyEnrollmentDecodesScopedTimetableBeforeWriting() {
+        val term = AcademicTerm("term", "g", "Term", "ACTIVE", 0)
+        val course = Subject("subject", term.id, "allowed", "مادة", true)
+        val manager = User("u", "g", "Owner", Rules.OWNER, null, true, 0)
+        val allowed = Teacher("allowed", "recipient", "g", "Teacher", true)
+        val other = Teacher("other", "another", "outside", "Other", true)
+        fun decode(input: org.json.JSONObject): EnrollmentSchedulePlan = EnrollmentSchedulePlan.decode(
+            input, "g", Rules.TEACHER, allowed.id,
+            term = { term.takeIf { row -> row.id == it } },
+            actor = { manager.takeIf { row -> row.id == it } },
+            subject = { course.takeIf { row -> row.id == it } },
+            teacher = { id -> listOf(allowed, other).singleOrNull { row -> row.id == id } },
+        )
+        val catalog = org.json.JSONObject("""{
+          "schedules":[{"id":"week","termId":"term","weekStart":"2026-12-05","revision":2,"actorId":"u","updatedAt":9}],
+          "lectures":[{"id":"event","scheduleId":"week","subjectId":"subject","teacherId":"allowed",
+            "date":"2026-12-05","start":480,"end":540,"room":" قاعة ١ ","status":"CANCELLED"}]
+        }""")
+        val good = decode(catalog).lectures.single()
+        assertEquals("event", good.logicalId)
+        assertEquals(" قاعة ١ ", good.room)
+        assertEquals("CANCELLED", good.status)
+        val lectures = catalog.getJSONArray("lectures")
+        val row = lectures.getJSONObject(0)
+        row.put("teacherId", "other")
+        assertTrue(runCatching { decode(catalog) }.exceptionOrNull() is IllegalArgumentException)
+        row.put("teacherId", "allowed")
+        lectures.put(org.json.JSONObject(row.toString()).put("id", "event2").put("logicalId", "event"))
+        assertTrue(runCatching { decode(catalog) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
     private val schema4GuardNames = buildSet {
         add("ImportBatches_immutable_scope")
         for (operation in listOf("INSERT", "UPDATE")) {
