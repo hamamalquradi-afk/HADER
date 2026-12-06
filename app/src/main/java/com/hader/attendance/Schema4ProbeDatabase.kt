@@ -1,6 +1,8 @@
 package com.hader.attendance
 
 import androidx.room.*
+import androidx.sqlite.db.SupportSQLiteDatabase
+import android.content.Context
 
 // Branch-only Room model used to compare generated fresh-install DDL with
 // the migrated staging database. HaderDatabase still opens Schema 3.
@@ -116,6 +118,18 @@ internal data class V4ImportItem(@PrimaryKey val id:String,val batchId:String,va
 )
 internal abstract class Schema4ProbeDatabase : RoomDatabase() {
     abstract fun probe(): Schema4ProbeReadDao
+
+    companion object {
+        fun freshInMemory(context: Context): Schema4ProbeDatabase =
+            Room.inMemoryDatabaseBuilder(context, Schema4ProbeDatabase::class.java)
+                .addCallback(object : RoomDatabase.Callback() {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        val adapter = LegacyScheduleAndroidDatabase(db)
+                        Schema4MembershipDraft.installGuards(adapter)
+                        Schema4ImportHistoryDraft.installGuards(adapter)
+                    }
+                }).build()
+    }
 }
 
 @Dao

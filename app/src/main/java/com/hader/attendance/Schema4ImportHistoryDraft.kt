@@ -14,11 +14,6 @@ internal object Schema4ImportHistoryDraft {
                 planSha256 TEXT, totalCount INTEGER NOT NULL, selectedCount INTEGER NOT NULL,
                 savedCount INTEGER NOT NULL, rejectedCount INTEGER NOT NULL, status TEXT NOT NULL,
                 createdAt INTEGER NOT NULL, confirmedAt INTEGER,
-                CHECK(totalCount >= 0 AND selectedCount BETWEEN 0 AND totalCount AND
-                      savedCount BETWEEN 0 AND selectedCount AND rejectedCount BETWEEN 0 AND totalCount),
-                CHECK(length(sourceSha256)=64 AND sourceSha256 NOT GLOB '*[^0-9a-f]*'),
-                CHECK(planSha256 IS NULL OR (length(planSha256)=64 AND planSha256 NOT GLOB '*[^0-9a-f]*')),
-                CHECK(status <> 'CONFIRMED' OR (planSha256 IS NOT NULL AND confirmedAt IS NOT NULL)),
                 FOREIGN KEY(groupId) REFERENCES StudyGroups(id), FOREIGN KEY(actorId) REFERENCES Users(id),
                 FOREIGN KEY(termId) REFERENCES AcademicTerms(id), FOREIGN KEY(scheduleId) REFERENCES WeeklySchedules(id)
             )""".trimIndent(),
@@ -36,10 +31,6 @@ internal object Schema4ImportHistoryDraft {
                 id TEXT NOT NULL PRIMARY KEY, batchId TEXT NOT NULL, sourcePage INTEGER, sourceRow INTEGER,
                 sourceCell TEXT, resolution TEXT NOT NULL, reasonCode TEXT, candidateName TEXT, candidateNumber TEXT,
                 studentId TEXT, teacherId TEXT, subjectId TEXT, lectureId TEXT, subgroupId TEXT, termId TEXT, userId TEXT,
-                CHECK((studentId IS NOT NULL)+(teacherId IS NOT NULL)+(subjectId IS NOT NULL)+
-                      (lectureId IS NOT NULL)+(subgroupId IS NOT NULL)+(termId IS NOT NULL)+(userId IS NOT NULL) <= 1),
-                CHECK(coalesce(length(sourceCell),0)<=128 AND coalesce(length(reasonCode),0)<=64 AND
-                      coalesce(length(candidateName),0)<=200 AND coalesce(length(candidateNumber),0)<=80),
                 FOREIGN KEY(batchId) REFERENCES ImportBatches(id),
                 FOREIGN KEY(studentId) REFERENCES Students(id), FOREIGN KEY(teacherId) REFERENCES Teachers(id),
                 FOREIGN KEY(subjectId) REFERENCES Subjects(id), FOREIGN KEY(lectureId) REFERENCES Lectures(id),
@@ -50,9 +41,20 @@ internal object Schema4ImportHistoryDraft {
         for (column in listOf("batchId", "studentId", "teacherId", "subjectId", "lectureId", "subgroupId", "termId", "userId")) {
             db.execute("CREATE INDEX index_ImportItems_$column ON ImportItems($column)")
         }
+        installGuards(db)
+    }
+
+    fun installGuards(db: LegacyScheduleV4.Database) {
+        check(db.inTransaction()) { "Import guards require an outer transaction" }
         for (operation in listOf("INSERT", "UPDATE")) {
             db.execute(
                 """CREATE TRIGGER ImportBatches_scope_$operation BEFORE $operation ON ImportBatches BEGIN
+                    SELECT CASE WHEN NEW.totalCount < 0 OR NEW.selectedCount NOT BETWEEN 0 AND NEW.totalCount OR
+                        NEW.savedCount NOT BETWEEN 0 AND NEW.selectedCount OR NEW.rejectedCount NOT BETWEEN 0 AND NEW.totalCount OR
+                        length(NEW.sourceSha256) <> 64 OR NEW.sourceSha256 GLOB '*[^0-9a-f]*' OR
+                        (NEW.planSha256 IS NOT NULL AND (length(NEW.planSha256) <> 64 OR NEW.planSha256 GLOB '*[^0-9a-f]*')) OR
+                        (NEW.status='CONFIRMED' AND (NEW.planSha256 IS NULL OR NEW.confirmedAt IS NULL))
+                        THEN RAISE(ABORT,'invalid import batch metadata') END;
                     SELECT CASE WHEN NOT EXISTS (
                         SELECT 1 FROM Users u WHERE u.id=NEW.actorId AND u.groupId=NEW.groupId
                     ) OR (NEW.termId IS NOT NULL AND NOT EXISTS (
@@ -65,6 +67,11 @@ internal object Schema4ImportHistoryDraft {
             )
             db.execute(
                 """CREATE TRIGGER ImportItems_scope_$operation BEFORE $operation ON ImportItems BEGIN
+                    SELECT CASE WHEN (NEW.studentId IS NOT NULL)+(NEW.teacherId IS NOT NULL)+(NEW.subjectId IS NOT NULL)+
+                        (NEW.lectureId IS NOT NULL)+(NEW.subgroupId IS NOT NULL)+(NEW.termId IS NOT NULL)+(NEW.userId IS NOT NULL)>1 OR
+                        coalesce(length(NEW.sourceCell),0)>128 OR coalesce(length(NEW.reasonCode),0)>64 OR
+                        coalesce(length(NEW.candidateName),0)>200 OR coalesce(length(NEW.candidateNumber),0)>80
+                        THEN RAISE(ABORT,'invalid import item metadata') END;
                     SELECT CASE WHEN NOT EXISTS (
                         SELECT 1 FROM ImportBatches b WHERE b.id=NEW.batchId
                         AND b.groupId=COALESCE(

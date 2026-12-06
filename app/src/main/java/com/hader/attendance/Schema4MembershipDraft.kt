@@ -8,6 +8,13 @@ internal object Schema4MembershipDraft {
         }
         createMembership(db, "StudentSubgroups", "subgroupId", "Subgroups", false)
         createMembership(db, "SubjectMemberships", "subjectId", "Subjects", true)
+        installGuards(db)
+    }
+
+    fun installGuards(db: LegacyScheduleV4.Database) {
+        check(db.inTransaction()) { "Membership guards require an outer transaction" }
+        createGuards(db, "StudentSubgroups", "subgroupId", "Subgroups", false)
+        createGuards(db, "SubjectMemberships", "subjectId", "Subjects", true)
     }
 
     // All table and column names are fixed schema constants supplied above.
@@ -27,6 +34,15 @@ internal object Schema4MembershipDraft {
         )
         db.execute("CREATE INDEX index_${table}_${target}_validUntil ON $table($target,validUntil)")
         db.execute("CREATE INDEX index_${table}_studentId_validUntil ON $table(studentId,validUntil)")
+    }
+
+    private fun createGuards(
+        db: LegacyScheduleV4.Database,
+        table: String,
+        target: String,
+        targetTable: String,
+        hasEnrollmentType: Boolean,
+    ) {
         for ((event, exclusion) in listOf("INSERT" to "", "UPDATE" to " AND m.rowid <> OLD.rowid")) {
             val enrollmentCheck = if (hasEnrollmentType) " OR NEW.enrollmentType NOT IN ('REGULAR','CARRYOVER')" else ""
             db.execute(

@@ -187,7 +187,7 @@ class LegacyScheduleV4AndroidTest {
     @Test fun migratedTablesMatchFreshRoomSchemaOnAndroid() = usingV3 { db, adapter ->
         seed(db)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val probe = androidx.room.Room.inMemoryDatabaseBuilder(context, Schema4ProbeDatabase::class.java).build()
+        val probe = Schema4ProbeDatabase.freshInMemory(context)
         try {
             val fresh = probe.openHelper.writableDatabase
             db.beginTransaction()
@@ -196,6 +196,10 @@ class LegacyScheduleV4AndroidTest {
                 val tables = applicationTables(fresh)
                 assertEquals(26, tables.size)
                 assertEquals(tables, applicationTables(db))
+                val triggerSql = "SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name"
+                val freshGuards = readPragma(fresh, triggerSql, listOf(0,1))
+                assertEquals(9, freshGuards.size)
+                assertEquals(freshGuards, readPragma(db, triggerSql, listOf(0,1)))
                 for (table in tables) {
                     assertEquals("Column mismatch for $table",
                         readPragma(fresh, "PRAGMA table_info($table)", listOf(1,2,3,4,5)).toSet(),
@@ -216,6 +220,32 @@ class LegacyScheduleV4AndroidTest {
             } finally {
                 db.endTransaction()
             }
+        } finally {
+            probe.close()
+        }
+    }
+
+    @Test fun freshRoomAppliesImportAndMembershipGuards() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val probe = Schema4ProbeDatabase.freshInMemory(context)
+        try {
+            val db = probe.openHelper.writableDatabase
+            db.execSQL("INSERT INTO StudyGroups(id,name,ownerKey,createdAt) VALUES ('g','test','synthetic',1)")
+            db.execSQL("INSERT INTO Roles VALUES ('STUDENT')")
+            db.execSQL("INSERT INTO Users VALUES ('u','g','student','STUDENT',NULL,1,1)")
+            db.execSQL("INSERT INTO Students VALUES ('s','u','g','student','00017',1)")
+            db.execSQL("INSERT INTO AcademicTerms VALUES ('t','g','term','ACTIVE',1)")
+            db.execSQL("INSERT INTO Subgroups VALUES ('sg','t','A','A',1,0)")
+            db.execSQL("INSERT INTO StudentSubgroups VALUES ('s','sg',10,NULL)")
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO StudentSubgroups VALUES ('s','sg',11,20)")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            assertTrue(runCatching {
+                db.execSQL("INSERT INTO ImportBatches VALUES ('b','g','u','STUDENTS','CSV','bad-sha','v1','target','t',NULL,NULL,0,0,0,0,'DRAFT',1,NULL)")
+            }.exceptionOrNull() is android.database.sqlite.SQLiteConstraintException)
+            val guard = LegacyScheduleAndroidDatabase(db)
+            assertEquals(1L, guard.number("SELECT count(*) FROM StudentSubgroups"))
+            assertEquals(0L, guard.number("SELECT count(*) FROM ImportBatches"))
         } finally {
             probe.close()
         }
