@@ -93,6 +93,53 @@ object StudentImport {
   val n=e.getElementsByTagNameNS("*",tag);return (0 until n.length).map{n.item(it) as Element}
  }
  private fun text(e:Element,tag:String)=elements(e,tag).joinToString(""){it.textContent}
+ private class StudentIdNumberFormats(private val styles:Element?){
+  private fun children(e:Element?,tag:String):List<Element>{
+   if(e==null)return emptyList()
+   return (0 until e.childNodes.length).mapNotNull{e.childNodes.item(it) as? Element}
+    .filter{(it.localName?:it.tagName)==tag}
+  }
+  private fun plain(value:String)=value.isEmpty()||value=="0"||value=="1"
+  private fun checked(ok:Boolean){require(ok){"استخدم تنسيق نص للرقم الجامعي"}}
+  private fun section(tag:String):Element?{
+   val sections=children(styles,tag)
+   checked(sections.size<=1)
+   return sections.singleOrNull()
+  }
+  private val cellFormats by lazy{children(section("cellXfs"),"xf")}
+  private val baseFormats by lazy{children(section("cellStyleXfs"),"xf")}
+  private val custom by lazy{
+   val entries=children(section("numFmts"),"numFmt")
+   checked(entries.size<=4096)
+   val pairs=entries.map{it.getAttribute("numFmtId") to it.getAttribute("formatCode")}
+   checked(pairs.map{it.first}.toSet().size==pairs.size)
+   pairs.toMap()
+  }
+  fun display(value:String,style:String):String{
+   if(styles==null){checked(style.isEmpty());return value}
+   checked((styles.localName?:styles.tagName)=="styleSheet"&&cellFormats.size in 1..4096)
+   val idx=if(style.isEmpty())0 else style.toIntOrNull()?:-1
+   val cell=requireNotNull(cellFormats.getOrNull(idx)){"استخدم تنسيق نص للرقم الجامعي"}
+   val fmt=cell.getAttribute("numFmtId")
+   val parent=cell.getAttribute("xfId")
+   if(parent.isNotEmpty()){
+    val index=parent.toIntOrNull()?:-1
+    val base=requireNotNull(baseFormats.getOrNull(index)){"استخدم تنسيق نص للرقم الجامعي"}
+    val parentFmt=base.getAttribute("numFmtId")
+    checked(parentFmt.isEmpty()||parentFmt=="0"||parentFmt==fmt)
+   }
+   val applyNumberFormat=cell.getAttribute("applyNumberFormat")
+   checked(applyNumberFormat in listOf("","0","false","1","true"))
+   if(applyNumberFormat in listOf("0","false"))checked(plain(fmt))
+   if(plain(fmt)){
+    checked(fmt !in custom)
+    return value
+   }
+   val code=custom[fmt]
+   checked((fmt.toIntOrNull()?:-1)>=164&&code!=null&&code.length in 1..80&&code.all{it=='0'})
+   return value.padStart(requireNotNull(code).length,'0')
+  }
+ }
  private fun xlsx(raw:ByteArray,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
   require(raw.size>=22&&raw[0]==80.toByte()&&raw[1]==75.toByte()){"ملف XLSX تالف"}
   val end=(raw.size-22 downTo maxOf(0,raw.size-65557)).firstOrNull{i->raw[i]==80.toByte()&&raw[i+1]==75.toByte()&&raw[i+2]==5.toByte()&&raw[i+3]==6.toByte()&&i+22+(raw[i+20].toInt() and 255)+256*(raw[i+21].toInt() and 255)==raw.size}
@@ -109,7 +156,16 @@ object StudentImport {
   val workbook=xml(requireNotNull(files["xl/workbook.xml"]){"ملف XLSX تالف"})
   val first=elements(workbook,"sheet").firstOrNull()?:error("لا توجد ورقة")
   val rid=first.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships","id")
-  val rel=elements(xml(requireNotNull(files["xl/_rels/workbook.xml.rels"])),"Relationship").firstOrNull{it.getAttribute("Id")==rid}?:error("ورقة غير صالحة")
+  val links=elements(xml(requireNotNull(files["xl/_rels/workbook.xml.rels"])),"Relationship")
+  val rel=links.firstOrNull{it.getAttribute("Id")==rid}?:error("ورقة غير صالحة")
+  val studentIdFormats by lazy{
+   val styleLinks=links.filter{it.getAttribute("Type").endsWith("/styles")}
+   require(styleLinks.size<=1&&styleLinks.all{
+    it.getAttribute("TargetMode")!="External"&&it.getAttribute("Target") in setOf("styles.xml","/xl/styles.xml")
+   }){"استخدم تنسيق نص للرقم الجامعي"}
+   require(styleLinks.isEmpty()||"xl/styles.xml" in files){"استخدم تنسيق نص للرقم الجامعي"}
+   StudentIdNumberFormats(files["xl/styles.xml"]?.let(::xml))
+  }
   require(rel.getAttribute("TargetMode")!="External");val target=rel.getAttribute("Target")
   val path=if(target.startsWith("/"))target.removePrefix("/") else "xl/"+target
   require(path.startsWith("xl/worksheets/")&&!path.split('/').contains(".."))
@@ -137,7 +193,10 @@ object StudentImport {
      "s"->strings.getOrNull(v.toIntOrNull()?:-1)?:error("نص مشترك غير صالح")
      "inlineStr"->text(c,"t")
      "str"->v
-     "", "n"->{require(v.isEmpty()||v.matches(Regex("[0-9]+"))){"استخدم تنسيق نص للرقم الجامعي"};v}
+     "", "n"->{
+      require(v.isEmpty()||v.matches(Regex("[0-9]+"))){"استخدم تنسيق نص للرقم الجامعي"}
+      if(v.isNotEmpty()&&chosen!=null&&col==chosen.second)studentIdFormats.display(v,c.getAttribute("s")) else v
+     }
      else->error("نوع خلية غير مدعوم")
     };require(cells[col].length<=4096)
    };table.add(cells)
