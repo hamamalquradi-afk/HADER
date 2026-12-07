@@ -28,8 +28,9 @@ class MainActivity:Activity(){
  private var temporalRefresh:(()->Unit)?=null
  private var lastTemporal=""
  private var pendingGrant:String?=null
- private data class CatalogTarget(val kind:DraftKind,val route:Route,val termId:String?,val scheduleId:String?)
+ private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
+ private var pendingStudents:ImportPickerScope?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
  private var busy=false
@@ -284,7 +285,7 @@ class MainActivity:Activity(){
   screen("إدارة الطلاب",Route(Page.STUDENTS,query=query));note("عدد النتائج: "+items.size)
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
   button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
-  button("استيراد CSV / XLSX"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
+  button("استيراد CSV / XLSX"){pendingStudents=ImportPickerScope(navigation.current.route,actorId);startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
   button("لصق كشف CSV"){form("كشف الطلاب (CSV)",listOf("الاسم,الرقم الجامعي" to "")){v->
    work({service.prepareStudentReview(v[0].byteInputStream(),"csv")}){renderStudentReview(it)}
   }}
@@ -300,24 +301,39 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
-  if(resultCode!=RESULT_OK){if(requestCode==57)pendingGrant=null;if(requestCode==58)pendingCatalog=null;return}
-  val uri=data?.data?:return
-  if(requestCode==58){
-   val target=pendingCatalog;pendingCatalog=null
-   if(target==null||navigation.current.route!=target.route)return
-   work({
-    val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-    requireNotNull(contentResolver.openInputStream(uri)).use{service.prepareCatalogReview(it,file.substringAfterLast('.',""),target.kind,target.termId,target.scheduleId)}
-   }){renderCatalogReview(it)}
+  if(requestCode==55||requestCode==58){
+   val target=if(requestCode==58)pendingCatalog else null
+   val scope=if(requestCode==55)pendingStudents else target?.scope
+   if(requestCode==55)pendingStudents=null else pendingCatalog=null
+   val uri=data?.data
+   val current=ImportPickerScope(navigation.current.route,actorId)
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,scope,current)){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{
+     Toast.makeText(this,"لم يُقرأ ملف الاستيراد؛ افتح شاشة الاستيراد واختر الملف مجددًا",Toast.LENGTH_LONG).show()
+     return
+    }
+    ImportPickerDecision.OPEN->Unit
+   }
+   val selectedUri=requireNotNull(uri)
+   if(requestCode==58){
+    val catalog=requireNotNull(target)
+    work({
+     val file=contentResolver.query(selectedUri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
+     requireNotNull(contentResolver.openInputStream(selectedUri)).use{service.prepareCatalogReview(it,file.substringAfterLast('.',""),catalog.kind,catalog.termId,catalog.scheduleId)}
+    }){renderCatalogReview(it)}
+   }else{
+    work({
+     val file=contentResolver.query(selectedUri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
+     requireNotNull(contentResolver.openInputStream(selectedUri)).use{service.prepareStudentReview(it,file.substringAfterLast('.', ""))}
+    }){renderStudentReview(it)}
+   }
    return
   }
+  if(resultCode!=RESULT_OK){if(requestCode==57)pendingGrant=null;return}
+  val uri=data?.data?:return
   if(requestCode==56){work({requireNotNull(contentResolver.openInputStream(uri)).use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<2_000_000);out.write(buffer,0,n)};String(out.toByteArray(),Charsets.UTF_8)}}){token->form("تحقق من بصمة المندوب",listOf("SHA-256 من قناة موثوقة" to "")){v->acceptToken(token,v[0])}};return}
   if(requestCode==57){val token=pendingGrant?:return;pendingGrant=null;work({requireNotNull(contentResolver.openOutputStream(uri)).use{it.write(token.toByteArray(Charsets.UTF_8))}}){Toast.makeText(this,"تم حفظ ملف التسجيل المشفر",Toast.LENGTH_LONG).show()};return}
-  if(requestCode!=55||navigation.current.route.page!=Page.STUDENTS)return
-  work({
-   val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-   requireNotNull(contentResolver.openInputStream(uri)).use{service.prepareStudentReview(it,file.substringAfterLast('.', ""))}
-  }){renderStudentReview(it)}
  }
  private fun renderStudentReview(review:StudentReview){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
@@ -351,7 +367,7 @@ class MainActivity:Activity(){
 
  }
  private fun catalogImport(kind:DraftKind,termId:String?=null,scheduleId:String?=null){
-  val target=CatalogTarget(kind,navigation.current.route,termId,scheduleId)
+  val target=CatalogTarget(kind,ImportPickerScope(navigation.current.route,actorId),termId,scheduleId)
   choose("مصدر الاستيراد",listOf("ملف CSV / XLSX","لصق CSV")){index->
    if(index==0){
     pendingCatalog=target
