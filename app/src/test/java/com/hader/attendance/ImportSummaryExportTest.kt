@@ -1,9 +1,12 @@
 package com.hader.attendance
 
+import java.io.ByteArrayOutputStream
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ImportSummaryExportTest {
@@ -36,6 +39,32 @@ class ImportSummaryExportTest {
    assertFalse("Redacted export leaked $it",csv.contains(it))
   }
   assertFalse(csv.contains(":"))
+ }
+
+ @Test fun invalidSummaryIsRejectedBeforeOpeningDestination(){
+  var opens=0
+  assertThrows(IllegalArgumentException::class.java){
+   writeRedactedImportSummary(
+    prepare={RedactedImportSummaryCsv.encode(listOf(batch().copy(savedCount=6)))},
+    openDestination={opens++;ByteArrayOutputStream()}
+   )
+  }
+  assertEquals(0,opens)
+ }
+
+ @Test fun validatedBytesAreWrittenThenFlushedAndClosed(){
+  val events=mutableListOf<String>()
+  val bytes=RedactedImportSummaryCsv.encode(listOf(batch()),ZoneId.of("UTC"))
+  val destination=object:ByteArrayOutputStream(){
+   override fun flush(){events.add("flush");super.flush()}
+   override fun close(){events.add("close");super.close()}
+  }
+  writeRedactedImportSummary(
+   prepare={events.add("prepare");bytes},
+   openDestination={events.add("open");destination}
+  )
+  assertEquals(listOf("prepare","open","flush","close"),events)
+  assertArrayEquals(bytes,destination.toByteArray())
  }
 
  @Test fun selectedCurrentDestinationAllowsTheWriteDecision(){

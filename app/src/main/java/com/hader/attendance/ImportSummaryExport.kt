@@ -1,5 +1,6 @@
 package com.hader.attendance
 
+import java.io.OutputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -16,6 +17,15 @@ internal fun decideImportSummaryExportResult(
  if(!uriAvailable||busy||pending==null||pending.route!=currentRoute||pending.scope.actorId!=currentActorId)
   return ImportSummaryExportDecision.RETRY
  return ImportSummaryExportDecision.WRITE
+}
+
+// Resolve scope and encode the full redacted summary before touching the selected destination.
+internal fun writeRedactedImportSummary(prepare:()->ByteArray,openDestination:()->OutputStream?) {
+ val csv=prepare()
+ requireNotNull(openDestination()){"تعذر فتح وجهة التصدير"}.use{
+  it.write(csv)
+  it.flush()
+ }
 }
 
 internal object RedactedImportSummaryCsv {

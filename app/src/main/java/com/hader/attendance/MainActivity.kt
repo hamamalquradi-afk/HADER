@@ -319,12 +319,10 @@ class MainActivity:Activity(){
    work({
     val returnedScope=service.importHistoryExportScope(request.scope.actorId)
     require(returnedScope==request.scope){"تغيرت صلاحية المالك أو المجموعة؛ أعد التصدير"}
-    val output=requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة التصدير"}
-    output.use{
-     val csv=service.redactedImportHistoryCsv(request.scope)
-     it.write(csv)
-     it.flush()
-    }
+    writeRedactedImportSummary(
+     prepare={service.redactedImportHistoryCsv(request.scope)},
+     openDestination={contentResolver.openOutputStream(destination,"wt")}
+    )
    }){
     Toast.makeText(this,"تم حفظ ملخص الاستيراد المنقح",Toast.LENGTH_LONG).show()
    }
