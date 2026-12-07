@@ -33,6 +33,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun studentCount():Int{val a=requireAccess("STUDENTS");return d.studentCount(a.groupId)}
  fun boundUsers():Set<String>{val a=requireAccess("STUDENTS");return d.activeBindingUsers(a.groupId).toSet()}
  fun importHistory():List<ImportBatch>{val a=owner();return d.importBatches(a.groupId)}
+ fun importHistoryExportScope(expectedActorId:String):ImportScope=tx{
+  val a=owner()
+  require(a.id==expectedActorId){"تغير الحساب؛ أعد فتح سجل الاستيراد"}
+  ImportScope(a.id,a.groupId)
+ }
+ fun redactedImportHistoryCsv(scope:ImportScope):ByteArray=tx{
+  val a=owner()
+  require(a.id==scope.actorId&&a.groupId==scope.groupId){"تغيرت صلاحية المالك أو المجموعة؛ أعد المحاولة"}
+  RedactedImportSummaryCsv.encode(d.importBatches(a.groupId))
+ }
  fun canApproveSchedule():Boolean=scope(current(),"SCHEDULES")
  fun groupName():String=d.group(current().groupId)?.name.orEmpty()
  fun students(q:String=""):List<Student>{val a=requireAccess("STUDENTS");return Rules.sortedNames(d.students(a.groupId).filter{Rules.matches(it.name,it.universityId,q)},{it.name},{it.universityId})}

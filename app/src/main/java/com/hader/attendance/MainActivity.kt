@@ -31,6 +31,7 @@ class MainActivity:Activity(){
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
  private var pendingStudents:ImportPickerScope?=null
+ private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
  private var busy=false
@@ -301,6 +302,34 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==59){
+   val pending=pendingImportSummaryExport
+   pendingImportSummaryExport=null
+   val uri=data?.data
+   when(decideImportSummaryExportResult(resultCode==RESULT_OK,uri!=null,busy,pending,navigation.current.route,actorId)){
+    ImportSummaryExportDecision.IGNORE->return
+    ImportSummaryExportDecision.RETRY->{
+     Toast.makeText(this,"تعذر إتمام التصدير؛ افتح سجل الاستيراد وابدأ من جديد",Toast.LENGTH_LONG).show()
+     return
+    }
+    ImportSummaryExportDecision.WRITE->Unit
+   }
+   val request=requireNotNull(pending)
+   val destination=requireNotNull(uri)
+   work({
+    val returnedScope=service.importHistoryExportScope(request.scope.actorId)
+    require(returnedScope==request.scope){"تغيرت صلاحية المالك أو المجموعة؛ أعد التصدير"}
+    val output=requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة التصدير"}
+    output.use{
+     val csv=service.redactedImportHistoryCsv(request.scope)
+     it.write(csv)
+     it.flush()
+    }
+   }){
+    Toast.makeText(this,"تم حفظ ملخص الاستيراد المنقح",Toast.LENGTH_LONG).show()
+   }
+   return
+  }
   if(requestCode==55||requestCode==58){
    val target=if(requestCode==58)pendingCatalog else null
    val scope=if(requestCode==55)pendingStudents else target?.scope
@@ -543,9 +572,34 @@ class MainActivity:Activity(){
   ls.forEach{l->note((ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
  }
+ private fun exportImportHistory(){
+  val route=navigation.current.route
+  val expectedActor=actorId
+  if(expectedActor==null){
+   Toast.makeText(this,"تعذر التحقق من حساب المالك؛ أعد فتح سجل الاستيراد",Toast.LENGTH_LONG).show()
+   return
+  }
+  work({service.importHistoryExportScope(expectedActor)}){scope->
+   if(navigation.current.route!=route||actorId!=expectedActor||scope.actorId!=expectedActor){
+    Toast.makeText(this,"تغير الحساب أو الشاشة؛ أعد بدء التصدير",Toast.LENGTH_LONG).show()
+   }else{
+    pendingImportSummaryExport=ImportSummaryExportRequest(route,scope)
+    val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+     addCategory(Intent.CATEGORY_OPENABLE)
+     type="text/csv"
+     putExtra(Intent.EXTRA_TITLE,"hader-import-summary.csv")
+    }
+    try{startActivityForResult(intent,59)}catch(e:Exception){pendingImportSummaryExport=null;error(e)}
+   }
+  }
+ }
  private fun importHistory():Unit=work({service.importHistory()}){items->
   screen("سجل الاستيراد",Route(Page.IMPORT_HISTORY));note("آخر 100 عملية حفظ مؤكدة")
   if(items.isEmpty())note("لا توجد عمليات استيراد محفوظة")
+  else{
+   button("تصدير ملخص CSV منقح"){exportImportHistory()}
+   note("يحتوي الملف على النوع والتنسيق واليوم والأعداد الإجمالية فقط")
+  }
   items.forEach{b->note(when(b.kind){"STUDENTS"->"الطلاب";"TEACHERS"->"الدكاترة";"SUBJECTS"->"المواد";"TIMETABLE"->"المحاضرات";else->"استيراد"}+" • "+b.format.uppercase(java.util.Locale.ROOT)+"\n"+java.util.Date(b.createdAt)+" • محفوظ: "+b.savedCount+" • مستبعد: "+b.rejectedCount)}
  }
  private fun audit(offset:Int=0):Unit=work({service.auditLogs(offset)}){items->screen("سجل العمليات",Route(Page.AUDIT,offset=offset));if(offset>0)button("الصفحة السابقة"){audit(maxOf(0,offset-100))};if(items.size==100)button("الصفحة التالية"){audit(offset+100)};items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId+"\n"+it.reason)}}
