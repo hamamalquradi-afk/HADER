@@ -45,5 +45,5 @@ internal object RedactedImportSummaryCsv {
   }
   return (lines.joinToString("\r\n")+"\r\n").toByteArray(Charsets.UTF_8)
  }
- private fun field(value:String)="\""+value.replace("\"","\\"")+"\""
+ private fun field(value:String)="\"" + value.replace("\"","\"\"") + "\""
 }
