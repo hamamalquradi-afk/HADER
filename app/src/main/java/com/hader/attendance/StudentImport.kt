@@ -24,14 +24,23 @@ object StudentImport {
   require(table.isNotEmpty()){"الملف فارغ"}
   return table
  }
- internal fun candidates(input:InputStream,format:String):List<ReviewRow>{
-  val table=readTable(input,format)
-  val header=table.first().map{it.trim().lowercase(java.util.Locale.ROOT)}
+ private fun studentColumns(line:List<String>):Pair<Int,Int>{
+  val header=line.map{it.trim().lowercase(java.util.Locale.ROOT)}
   val names=header.indices.filter{header[it] in listOf("name","full_name","الاسم","الاسم الكامل")}
   val ids=header.indices.filter{header[it] in listOf("university_id","student_id","الرقم الجامعي")}
   require(names.size==1&&ids.size==1){"حدد عمودًا واحدًا للاسم وعمودًا واحدًا للرقم الجامعي"}
+  return names.single() to ids.single()
+ }
+ internal fun candidates(input:InputStream,format:String):List<ReviewRow>{
+  var columns:Pair<Int,Int>?=null
+  val table=if(format.lowercase()=="xlsx"){
+   xlsx(bytes(input)){header->studentColumns(header).also{columns=it}}
+  }else readTable(input,format)
+  require(table.isNotEmpty()){"الملف فارغ"}
+  val (name,id)=columns?:studentColumns(table.first())
   return table.drop(1).mapIndexedNotNull{i,line->
-   if(line.all{it.isBlank()})null else ReviewRow(i+2,line.getOrElse(names.single()){""},line.getOrElse(ids.single()){""})
+   val n=line.getOrElse(name){""};val no=line.getOrElse(id){""}
+   if(n.isBlank()&&no.isBlank())null else ReviewRow(i+2,n,no)
   }
  }
  fun read(input:InputStream,format:String,existing:Set<String>):ImportPreview{
@@ -84,7 +93,7 @@ object StudentImport {
   val n=e.getElementsByTagNameNS("*",tag);return (0 until n.length).map{n.item(it) as Element}
  }
  private fun text(e:Element,tag:String)=elements(e,tag).joinToString(""){it.textContent}
- private fun xlsx(raw:ByteArray):List<List<String>>{
+ private fun xlsx(raw:ByteArray,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
   require(raw.size>=22&&raw[0]==80.toByte()&&raw[1]==75.toByte()){"ملف XLSX تالف"}
   val end=(raw.size-22 downTo maxOf(0,raw.size-65557)).firstOrNull{i->raw[i]==80.toByte()&&raw[i+1]==75.toByte()&&raw[i+2]==5.toByte()&&raw[i+3]==6.toByte()&&i+22+(raw[i+20].toInt() and 255)+256*(raw[i+21].toInt() and 255)==raw.size}
   require(end!=null){"أرشيف XLSX ناقص"}
@@ -108,16 +117,22 @@ object StudentImport {
   val sheet=xml(requireNotNull(files[path]){"ورقة غير موجودة"})
   val rows=elements(sheet,"row");require(rows.size<=5001)
   val table=mutableListOf<List<String>>();var expected=1
+  var selected:Pair<Int,Int>?=null
   rows.forEach{row->
    val num=row.getAttribute("r").toIntOrNull()?:expected
    require(num>=expected&&num<=5001)
    while(expected<num){table.add(emptyList());expected++}
    val cells=mutableListOf<String>();val seen=mutableSetOf<Int>()
-   elements(row,"c").forEach{c->
+   elements(row,"c").forEach cell@{c->
     val ref=c.getAttribute("r");val col=ref.takeWhile{it in 'A'..'Z'}.fold(0){a,b->a*26+(b-'A'+1)}-1
     require(col in 0..127&&seen.add(col)){"عمود غير صالح"}
     while(cells.size<=col)cells.add("")
     require(elements(c,"f").isEmpty()){"الصيغ الحسابية غير مدعومة؛ استخدم قيمًا نصية"}
+    val chosen=selected
+    if(chosen!=null&&col!=chosen.first&&col!=chosen.second){
+     require(c.textContent.length<=4096)
+     return@cell
+    }
     val v=text(c,"v");cells[col]=when(c.getAttribute("t")){
      "s"->strings.getOrNull(v.toIntOrNull()?:-1)?:error("نص مشترك غير صالح")
      "inlineStr"->text(c,"t")
@@ -125,7 +140,9 @@ object StudentImport {
      "", "n"->{require(v.isEmpty()||v.matches(Regex("[0-9]+"))){"استخدم تنسيق نص للرقم الجامعي"};v}
      else->error("نوع خلية غير مدعوم")
     };require(cells[col].length<=4096)
-   };table.add(cells);expected++
+   };table.add(cells)
+   if(num==1)selected=project?.invoke(cells)
+   expected++
   }
   return table
  }
