@@ -45,10 +45,17 @@ class StudentImportHistoryPersistenceAndroidTest {
                 val audit = svc.auditLogs().single { it.operation == "IMPORT_BATCH" }
                 val exportScope = svc.importHistoryExportScope(owner.id)
                 val summary = svc.redactedImportHistoryCsv(exportScope).toString(Charsets.UTF_8)
+                assertEquals("\"type\",\"format\",\"day\",\"total_count\",\"selected_count\",\"saved_count\",\"rejected_count\"", summary.split("\r\n").first())
+                assertEquals(2, summary.split("\r\n").count { it.isNotEmpty() })
                 assertTrue(summary.contains("\"students\""))
                 assertTrue(summary.contains("\"csv\""))
                 assertTrue(summary.contains("\"2\",\"1\",\"1\",\"1\""))
                 assertFalse(summary.contains(batch.id))
+                assertFalse(summary.contains(batch.groupId))
+                assertFalse(summary.contains(batch.actorId))
+                assertFalse(summary.contains(batch.profileVersion))
+                assertFalse(summary.contains(batch.targetKey))
+                batch.planSha256?.let { assertFalse(summary.contains(it)) }
                 assertFalse(summary.contains(owner.id))
                 assertFalse(summary.contains(student.id))
                 assertFalse(summary.contains(item.id))

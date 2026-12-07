@@ -56,6 +56,8 @@ class ImportSummaryExportTest {
   assertEquals(ImportSummaryExportDecision.RETRY,
    decideImportSummaryExportResult(true,true,false,request,route,"different-owner"))
   assertEquals(ImportSummaryExportDecision.RETRY,
+   decideImportSummaryExportResult(true,false,false,request,route,ownerScope.actorId))
+  assertEquals(ImportSummaryExportDecision.RETRY,
    decideImportSummaryExportResult(true,true,true,request,route,ownerScope.actorId))
  }
 }
