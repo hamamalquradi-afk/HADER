@@ -307,6 +307,32 @@ class PhaseTwoAndroidTest {
   assertEquals(listOf(sa.id),teacher.subjects(t.id).map{it.id});assertEquals(listOf(sa.id),teacher.lectures(sched.id).map{it.subjectId})
   assertThrows(IllegalArgumentException::class.java){teacher.students()}
  }
+ @Test fun studentCsvTemplateRechecksDelegationAndNeverChangesRecords(){
+  val owner=svc.actor()!!
+  val ownerScope=svc.studentCsvTemplateScope(owner.id)
+  assertEquals(ImportScope(owner.id,owner.groupId),ownerScope)
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateScope("not-owner")}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(groupId="stale"))}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(actorId="stale"))}
+  fun bindDeputy(permission:String):Pair<Administration,User>{
+   val deputy=svc.createDeputy("Synthetic "+permission,setOf(permission))
+   val (remote,_)=other()
+   val proof=remote.proof(svc.challengeText(deputy.id)).split("|")
+   val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+   return remote to remote.acceptGrant(grant,proof[0],svc.ownerFingerprint())
+  }
+  val (allowed,allowedDeputy)=bindDeputy("STUDENTS")
+  val (limited,limitedDeputy)=bindDeputy("SCHEDULES")
+  val allowedScope=allowed.studentCsvTemplateScope(allowedDeputy.id)
+  val before=Triple(svc.students(),svc.importHistory(),svc.auditLogs())
+  assertEquals("name,university_id\r\n",svc.studentCsvTemplateBytes(ownerScope).toString(Charsets.UTF_8))
+  assertEquals("name,university_id\r\n",allowed.studentCsvTemplateBytes(allowedScope).toString(Charsets.UTF_8))
+  assertThrows(IllegalArgumentException::class.java){limited.studentCsvTemplateScope(limitedDeputy.id)}
+  assertThrows(IllegalArgumentException::class.java){
+   limited.studentCsvTemplateBytes(ImportScope(limitedDeputy.id,limitedDeputy.groupId))
+  }
+  assertEquals(before,Triple(svc.students(),svc.importHistory(),svc.auditLogs()))
+ }
  @Test fun scopedDeputyAndPendingTransfer(){
   val t=svc.createTerm("Term");val a=svc.addTeacher("A");val sa=svc.addSubject(t.id,a.id,"A class");val sb=svc.addSubject(t.id,a.id,"B class")
   val deputy=svc.createDeputy("Deputy",setOf("SCHEDULES"),sa.id);val (remote,_)=other()

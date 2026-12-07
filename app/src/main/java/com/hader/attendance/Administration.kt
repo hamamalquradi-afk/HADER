@@ -65,6 +65,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   if(!active&&u.active&&d.binding(u.id)?.active==true){owner();invalidateBinding(a,u.id,"ACCOUNT_DISABLED")}
   audit(a,"UPDATE_STUDENT",sid)
  }
+ internal fun studentCsvTemplateScope(expectedActorId:String):ImportScope=tx{
+  val a=requireAccess("STUDENTS")
+  require(a.id==expectedActorId){"تغير الحساب؛ أعد فتح شاشة الطلاب"}
+  ImportScope(a.id,a.groupId)
+ }
+ internal fun studentCsvTemplateBytes(expected:ImportScope):ByteArray=tx{
+  val a=requireAccess("STUDENTS")
+  require(a.id==expected.actorId&&a.groupId==expected.groupId){"تغير الحساب أو المجموعة؛ أعد حفظ القالب"}
+  blankStudentCsvTemplate()
+ }
  internal fun prepareStudentReview(input:java.io.InputStream,format:String):StudentReview{
   val a=requireAccess("STUDENTS")
   val bytes=StudentImport.bytes(input)

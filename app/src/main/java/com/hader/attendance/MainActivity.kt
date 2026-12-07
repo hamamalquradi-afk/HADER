@@ -32,6 +32,7 @@ class MainActivity:Activity(){
  private var pendingCatalog:CatalogTarget?=null
  private var pendingStudents:ImportPickerScope?=null
  private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
+ private var pendingStudentCsvTemplate:StudentCsvTemplateRequest?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
  private var busy=false
@@ -290,6 +291,7 @@ class MainActivity:Activity(){
   button("لصق كشف CSV"){form("كشف الطلاب (CSV)",listOf("الاسم,الرقم الجامعي" to "")){v->
    work({service.prepareStudentReview(v[0].byteInputStream(),"csv")}){renderStudentReview(it)}
   }}
+  button("حفظ قالب CSV للطلاب"){chooseStudentCsvTemplateDestination()}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -299,9 +301,53 @@ class MainActivity:Activity(){
    }}
   }
  }
+ private fun chooseStudentCsvTemplateDestination(){
+  val route=navigation.current.route
+  val expectedActor=actorId
+  if(route.page!=Page.STUDENTS||expectedActor==null||pendingStudentCsvTemplate!=null)return
+  work({service.studentCsvTemplateScope(expectedActor)}){scope->
+   if(navigation.current.route!=route||actorId!=expectedActor||scope.actorId!=expectedActor){
+    Toast.makeText(this,"تغير الحساب أو الشاشة؛ أعد حفظ القالب",Toast.LENGTH_LONG).show()
+   }else{
+    pendingStudentCsvTemplate=StudentCsvTemplateRequest(route,scope)
+    val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+     type="text/csv";addCategory(Intent.CATEGORY_OPENABLE)
+     putExtra(Intent.EXTRA_TITLE,STUDENT_CSV_TEMPLATE_FILENAME)
+    }
+    try{startActivityForResult(intent,STUDENT_CSV_TEMPLATE_REQUEST)}catch(e:Exception){
+     pendingStudentCsvTemplate=null;error(e)
+    }
+   }
+  }
+ }
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==STUDENT_CSV_TEMPLATE_REQUEST){
+   val request=pendingStudentCsvTemplate
+   pendingStudentCsvTemplate=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   val current=ImportPickerScope(navigation.current.route,actorId)
+   when(decideStudentCsvTemplateResult(resultCode==RESULT_OK,uri!=null,busy,request,current)){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{
+     Toast.makeText(this,"لم يُحفظ القالب؛ افتح شاشة الطلاب وأعد المحاولة",Toast.LENGTH_LONG).show()
+     return
+    }
+    ImportPickerDecision.OPEN->Unit
+   }
+   val scope=requireNotNull(request).scope
+   val destination=requireNotNull(uri)
+   work({
+    val bytes=service.studentCsvTemplateBytes(scope)
+    requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
+     it.write(bytes);it.flush()
+    }
+   }){
+    Toast.makeText(this,"تم حفظ القالب. اضبط عمود الرقم الجامعي كنص لحفظ الأصفار",Toast.LENGTH_LONG).show()
+   }
+   return
+  }
   if(requestCode==59){
    val pending=pendingImportSummaryExport
    pendingImportSummaryExport=null
