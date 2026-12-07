@@ -39,6 +39,19 @@ No Room entity, DAO, schema, migration, signing key, workflow, manifest permissi
 
 ## Verification
 
-Focused synthetic JVM tests and the existing Schema 4 persistence instrumentation test cover redaction, committed-only filtering, current destination selection, cancellation, lost/stale scope, owner/group revalidation, and exclusion of identifying values.
+### Exact API 35 source verification
 
-Build/JVM/Lint/API 26/API 35 execution for this new commit is pending until the existing PR #10 workflow reports against its exact new HEAD. No prior run is treated as evidence for this change.
+- Verified source commit: `32a8409b1ad2a11246f037d7dea7c185b7750462`.
+- Existing scoped workflow: [run 47867116811](https://github.com/hamamalquradi-afk/HADER/actions/runs/47867116811), completed **SUCCESS** against that exact commit.
+- Toolchain: Java 17, Gradle 8.9, Android 15 emulator (API 35).
+- Command: `gradle --no-daemon --console=plain :app:connectedDebugAndroidTest`.
+- Result: **48/48 instrumentation tests passed**, 0 failures, 0 errors, 0 skipped. This includes the synthetic redaction and owner/group revalidation assertions in `StudentImportHistoryPersistenceAndroidTest`, plus selected-destination, cancellation and lost/stale-scope tests in `ImportSummaryExportAndroidTest`.
+- Debug APK: `2,224,122` bytes; SHA-256 `d174d35a21cbb02a2c124b33b1b6309972a6a957dd3e31f61bc99015bd4c8264`.
+- APK contract checks passed: application ID `com.hader.attendance`, version `0.2.1` / code 3, min SDK 26, target SDK 35, no INTERNET permission, and below the 8,000,000-byte ceiling.
+- Synthetic QA artifact: `HADER-T004E-API35-debug-QA-reports`, artifact ID `16081608099`.
+
+### Remaining verification limits
+
+The scoped workflow runs connected Android instrumentation; it does not run `testDebugUnitTest` or Android Lint. The focused JVM test source is committed but the JVM suite and Lint remain unexecuted. No API 26 run, physical-device run, production signing, stable release, PR merge, or phase acceptance is claimed.
+
+The first attempt, run `47866047288`, failed at Kotlin compilation because public Administration methods exposed internal `ImportScope`. The two methods were changed to `internal`; the exact corrected source commit above then passed the complete API 35 workflow. The canceled intermediate run `47865737402` is not acceptance evidence.
