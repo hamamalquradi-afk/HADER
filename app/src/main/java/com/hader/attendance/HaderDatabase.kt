@@ -46,12 +46,14 @@ interface HaderDao {
  @Insert(onConflict=OnConflictStrategy.IGNORE) fun roles(v:List<Role>)
  @Insert(onConflict=OnConflictStrategy.IGNORE) fun permissions(v:List<Permission>)
  @Insert fun user(v:User)
+ @Insert fun bulkStudentUsers(v:List<User>)
  @Update fun updateUser(v:User)
  @Query("SELECT * FROM Users WHERE publicKey=:key AND active=1") fun localUser(key:String):User?
  @Query("SELECT * FROM Users WHERE id=:id") fun user(id:String):User?
  @Query("SELECT * FROM StudyGroups WHERE id=:id") fun group(id:String):StudyGroup?
  @Query("SELECT * FROM Users WHERE groupId=:g ORDER BY name") fun users(g:String):List<User>
  @Insert fun student(v:Student)
+ @Insert fun bulkStudents(v:List<Student>)
  @Update fun updateStudent(v:Student)
  @Query("SELECT * FROM Students WHERE groupId=:g ORDER BY name COLLATE NOCASE, universityId") fun students(g:String):List<Student>
  @Query("SELECT COUNT(*) FROM Students WHERE groupId=:g") fun studentCount(g:String):Int
@@ -87,6 +89,7 @@ interface HaderDao {
  @Query("SELECT * FROM Lectures WHERE scheduleId=:s ORDER BY date,startMinute") fun lectures(s:String):List<Lecture>
  @Query("SELECT * FROM Lectures WHERE id=:id") fun lecture(id:String):Lecture?
  @Insert fun audit(v:AuditLog)
+ @Insert fun bulkStudentAudits(v:List<AuditLog>)
  @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC, AuditLogs.id DESC LIMIT 100 OFFSET :offset") fun audit(g:String,offset:Int):List<AuditLog>
  @Insert fun challenge(v:EnrollmentChallenge)
  @Update fun updateChallenge(v:EnrollmentChallenge)
@@ -112,6 +115,7 @@ interface HaderDao {
  @Query("SELECT COUNT(*) FROM LectureAssignments WHERE subgroupId=:id") fun subgroupInUse(id:String):Int
  @Insert fun importBatch(v:ImportBatch)
  @Insert fun importItem(v:ImportItem)
+ @Insert fun bulkStudentImportItems(v:List<ImportItem>)
  @Query("SELECT * FROM ImportBatches WHERE groupId=:g ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>
  @Query("SELECT * FROM ImportItems WHERE batchId=:b ORDER BY sourceRow,id") fun importItems(b:String):List<ImportItem>
  @Insert fun subjectTeacher(v:SubjectTeacher)

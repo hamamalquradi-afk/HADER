@@ -67,7 +67,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val batch=id();val time=now()
   d.importBatch(ImportBatch(batch,a.groupId,a.id,kind,source.format,source.digest,"structured-v1",target,termId,scheduleId,
    ImportHistory.planHash(plan),total,n,n,total-n,"COMMITTED",time,time))
-  items.forEach{d.importItem(it.copy(batchId=batch))}
+  if(kind=="STUDENTS") d.bulkStudentImportItems(items.map{it.copy(batchId=batch)})
+  else items.forEach{d.importItem(it.copy(batchId=batch))}
   audit(a,"IMPORT_BATCH",batch,kind)
   return n
  }
@@ -76,21 +77,34 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  internal fun commitStudentReview(review:StudentReview)=tx{
   val a=requireAccess("STUDENTS");val source=requireNotNull(review.source)
   val chosen=review.rows.filter{it.selected};val plan=review.plan()
-  val n=commitStudentReview(review.scope,plan)
-  val byNumber=d.students(a.groupId).associateBy{it.universityId}
-  val items=chosen.zip(plan).map{(row,value)->importedItem(row.sourceRow,student=requireNotNull(byNumber[value.number]).id)}
-  require(n==items.size)
+  val students=insertReviewedStudents(a,review.scope,plan)
+  require(chosen.size==students.size)
+  val items=chosen.zip(students).map{(row,student)->importedItem(row.sourceRow,student=student.id)}
   recordBatch(a,"STUDENTS",source,"group",null,null,review.rows.size,plan.map{listOf(it.name,it.number)},items)
  }
  internal fun commitStudentReview(scope:ImportScope,rows:List<ImportRow>)=tx{
-  val a=requireAccess("STUDENTS")
+  insertReviewedStudents(requireAccess("STUDENTS"),scope,rows).size
+ }
+ // Caller owns the enclosing transaction, including batch history and its audit if applicable.
+ private fun insertReviewedStudents(a:User,scope:ImportScope,rows:List<ImportRow>):List<Student>{
   require(a.id==scope.actorId&&a.groupId==scope.groupId){"تغير الحساب أو المجموعة؛ أعد المعاينة"}
   require(rows.size in 1..5000)
   val existing=d.students(a.groupId).map{it.universityId}.toSet()
   val candidates=rows.mapIndexed{i,r->ReviewRow(i+1,r.name,r.number,true)}
   require(StudentReviewRules.issues(candidates,existing).values.all{it.isEmpty()}){"تغيرت البيانات أو يوجد صف غير صالح؛ راجع الكشف مجددًا"}
-  rows.forEach{addStudent(a,it.name,it.number,false)}
-  rows.size
+  val users=ArrayList<User>(rows.size)
+  val students=ArrayList<Student>(rows.size)
+  val audits=ArrayList<AuditLog>(rows.size)
+  rows.forEach{ row->
+   val name=Rules.name(row.name);val number=Rules.universityId(row.number)
+   val user=User(id(),a.groupId,name,Rules.STUDENT,null,true,now())
+   val student=Student(id(),user.id,a.groupId,name,number,true)
+   users.add(user);students.add(student);audits.add(AuditLog(id(),a.id,"CREATE_STUDENT",student.id,"",now()))
+  }
+  d.bulkStudentUsers(users)
+  d.bulkStudents(students)
+  d.bulkStudentAudits(audits)
+  return students
  }
  fun importStudents(rows:List<ImportRow>)=tx{
   val a=requireAccess("STUDENTS");require(rows.size in 1..5000)
