@@ -70,10 +70,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(a.id==expectedActorId){"تغير الحساب؛ أعد فتح شاشة الطلاب"}
   ImportScope(a.id,a.groupId)
  }
- internal fun studentCsvTemplateBytes(expected:ImportScope):ByteArray=tx{
+ internal fun studentCsvTemplateBytes(expected:ImportScope,format:StudentTemplateFormat=StudentTemplateFormat.CSV):ByteArray=tx{
   val a=requireAccess("STUDENTS")
   require(a.id==expected.actorId&&a.groupId==expected.groupId){"تغير الحساب أو المجموعة؛ أعد حفظ القالب"}
-  blankStudentCsvTemplate()
+  format.bytes()
  }
  internal fun prepareStudentReview(input:java.io.InputStream,format:String):StudentReview{
   val a=requireAccess("STUDENTS")

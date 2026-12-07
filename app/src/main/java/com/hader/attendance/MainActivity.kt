@@ -291,7 +291,8 @@ class MainActivity:Activity(){
   button("لصق كشف CSV"){form("كشف الطلاب (CSV)",listOf("الاسم,الرقم الجامعي" to "")){v->
    work({service.prepareStudentReview(v[0].byteInputStream(),"csv")}){renderStudentReview(it)}
   }}
-  button("حفظ قالب CSV للطلاب"){chooseStudentCsvTemplateDestination()}
+  button("حفظ قالب CSV للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.CSV)}
+  button("حفظ قالب Excel للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.XLSX)}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -301,7 +302,7 @@ class MainActivity:Activity(){
    }}
   }
  }
- private fun chooseStudentCsvTemplateDestination(){
+ private fun chooseStudentTemplateDestination(format:StudentTemplateFormat){
   val route=navigation.current.route
   val expectedActor=actorId
   if(route.page!=Page.STUDENTS||expectedActor==null||pendingStudentCsvTemplate!=null)return
@@ -309,10 +310,10 @@ class MainActivity:Activity(){
    if(navigation.current.route!=route||actorId!=expectedActor||scope.actorId!=expectedActor){
     Toast.makeText(this,"تغير الحساب أو الشاشة؛ أعد حفظ القالب",Toast.LENGTH_LONG).show()
    }else{
-    pendingStudentCsvTemplate=StudentCsvTemplateRequest(route,scope)
+    pendingStudentCsvTemplate=StudentCsvTemplateRequest(route,scope,format)
     val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
-     type="text/csv";addCategory(Intent.CATEGORY_OPENABLE)
-     putExtra(Intent.EXTRA_TITLE,STUDENT_CSV_TEMPLATE_FILENAME)
+     type=format.mime;addCategory(Intent.CATEGORY_OPENABLE)
+     putExtra(Intent.EXTRA_TITLE,format.filename)
     }
     try{startActivityForResult(intent,STUDENT_CSV_TEMPLATE_REQUEST)}catch(e:Exception){
      pendingStudentCsvTemplate=null;error(e)
@@ -336,15 +337,15 @@ class MainActivity:Activity(){
     }
     ImportPickerDecision.OPEN->Unit
    }
-   val scope=requireNotNull(request).scope
+   val selected=requireNotNull(request)
    val destination=requireNotNull(uri)
    work({
-    val bytes=service.studentCsvTemplateBytes(scope)
+    val bytes=service.studentCsvTemplateBytes(selected.scope,selected.format)
     requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
      it.write(bytes);it.flush()
     }
    }){
-    Toast.makeText(this,"تم حفظ القالب. اضبط عمود الرقم الجامعي كنص لحفظ الأصفار",Toast.LENGTH_LONG).show()
+    Toast.makeText(this,selected.format.savedMessage,Toast.LENGTH_LONG).show()
    }
    return
   }

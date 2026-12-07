@@ -3,7 +3,15 @@ package com.hader.attendance
 internal const val STUDENT_CSV_TEMPLATE_REQUEST=60
 internal const val STUDENT_CSV_TEMPLATE_FILENAME="hader-students-template.csv"
 
-internal data class StudentCsvTemplateRequest(val route:Route,val scope:ImportScope)
+internal enum class StudentTemplateFormat(val mime:String,val filename:String,val savedMessage:String){
+ CSV("text/csv",STUDENT_CSV_TEMPLATE_FILENAME,"تم حفظ القالب. اضبط عمود الرقم الجامعي كنص لحفظ الأصفار"),
+ XLSX("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","hader-students-template.xlsx","تم حفظ قالب Excel. عمود الرقم الجامعي مهيأ كنص لحفظ الأصفار");
+ fun bytes():ByteArray=when(this){CSV->blankStudentCsvTemplate();XLSX->blankStudentXlsxTemplate()}
+}
+
+internal data class StudentCsvTemplateRequest(
+ val route:Route,val scope:ImportScope,val format:StudentTemplateFormat=StudentTemplateFormat.CSV
+)
 
 internal fun blankStudentCsvTemplate():ByteArray="name,university_id\r\n".toByteArray(Charsets.UTF_8)
 
