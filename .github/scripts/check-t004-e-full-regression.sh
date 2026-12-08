@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 mkdir -p draft-qa
-gradle --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
+bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
 python3 - <<'PY' | tee draft-qa/jvm-lint-summary.json
 import json
 from pathlib import Path
