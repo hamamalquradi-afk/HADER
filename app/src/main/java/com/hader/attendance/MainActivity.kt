@@ -30,6 +30,7 @@ class MainActivity:Activity(){
  private var pendingGrant:String?=null
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
+ private var pendingMappedCatalog:CatalogTarget?=null
  private var pendingStudents:ImportPickerScope?=null
  private var pendingMappedStudents:ImportPickerScope?=null
  private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
@@ -439,6 +440,23 @@ class MainActivity:Activity(){
    }){Toast.makeText(this,"تم حفظ تقرير أخطاء الاستيراد المنقح",Toast.LENGTH_LONG).show()}
    return
   }
+  if(requestCode==CATALOG_MAPPING_REQUEST){
+   val pending=pendingMappedCatalog
+   pendingMappedCatalog=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,pending?.scope,ImportPickerScope(navigation.current.route,actorId))){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغير الحساب أو الشاشة؛ اختر الكشف مجددًا",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val target=requireNotNull(pending);val selected=requireNotNull(uri)
+   work({
+    val file=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
+    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareCatalogMapping(it,file.substringAfterLast('.',""),
+     target.kind,target.termId,target.scheduleId)}
+   }){chooseCatalogMapping(it,target)}
+   return
+  }
   if(requestCode==STUDENT_MAPPING_REQUEST){
    val pending=pendingMappedStudents
    pendingMappedStudents=null
@@ -577,14 +595,49 @@ class MainActivity:Activity(){
  }
  private fun catalogImport(kind:DraftKind,termId:String?=null,scheduleId:String?=null){
   val target=CatalogTarget(kind,ImportPickerScope(navigation.current.route,actorId),termId,scheduleId)
-  choose("مصدر الاستيراد",listOf("ملف CSV / XLSX","لصق CSV")){index->
-   if(index==0){
-    pendingCatalog=target
-    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},58)
-   }else form("لصق كشف CSV",listOf(CatalogDraftReader.fields(kind).joinToString(",") to "")){v->
-    work({service.prepareCatalogReview(v[0].byteInputStream(),"csv",kind,termId,scheduleId)}){renderCatalogReview(it)}
+  choose("مصدر الاستيراد",listOf("ملف CSV / XLSX","لصق CSV","تعيين أعمدة ملف CSV / XLSX","تعيين أعمدة CSV الملصق")){index->
+   when(index){
+    0->{
+     pendingCatalog=target
+     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},58)
+    }
+    1->form("لصق كشف CSV",listOf(CatalogDraftReader.fields(kind).joinToString(",") to "")){v->
+     work({service.prepareCatalogReview(v[0].byteInputStream(),"csv",kind,termId,scheduleId)}){renderCatalogReview(it)}
+    }
+    2->{
+     if(pendingMappedCatalog!=null)return@choose
+     pendingMappedCatalog=target
+     try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},CATALOG_MAPPING_REQUEST)}
+     catch(e:Exception){pendingMappedCatalog=null;error(e)}
+    }
+    3->form("كشف لتعيين الأعمدة",listOf("الصق CSV مع صف العناوين" to "")){v->
+     work({service.prepareCatalogMapping(v[0].byteInputStream(),"csv",kind,termId,scheduleId)}){chooseCatalogMapping(it,target)}
+    }
    }
   }
+ }
+ private fun chooseCatalogMapping(draft:CatalogMappingDraft,target:CatalogTarget){
+  fun current()=target.scope==ImportPickerScope(navigation.current.route,actorId)&&actorId==draft.context.scope.actorId
+  if(!current())return
+  val fields=CatalogDraftReader.fields(draft.kind)
+  val eligible=draft.headers.indices.filter{StudentColumnMapping.allowed(draft.headers[it])}
+  if(eligible.size<fields.size){error(IllegalArgumentException("عدد الأعمدة الصالحة أقل من الحقول الإجبارية"));return}
+  fun label(i:Int)="عمود "+(i+1)+" • "+draft.headers[i].take(100)
+  fun step(chosen:Map<String,Int>){
+   if(!current())return
+   if(chosen.size==fields.size){
+    val mapping=CatalogColumnMapping(chosen.toMap())
+    confirm(chosen.entries.joinToString("\n"){CatalogColumnMapping.label(it.key)+": "+label(it.value)}+
+     "\nالأعمدة الأخرى مستبعدة. راجع الصفوف قبل الحفظ.") {
+     if(current())work({service.projectCatalogMapping(draft,mapping)}){if(current())renderCatalogReview(it)}
+    }
+    return
+   }
+   val field=fields[chosen.size]
+   val remaining=eligible.filter{it !in chosen.values}
+   choose("حدد "+CatalogColumnMapping.label(field)+" (إجباري)",remaining.map(::label)){i->step(chosen+(field to remaining[i]))}
+  }
+  step(emptyMap())
  }
  private fun renderCatalogReview(review:CatalogReview,state:ReviewViewState=ReviewViewState()){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))

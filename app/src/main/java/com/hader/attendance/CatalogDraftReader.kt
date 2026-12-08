@@ -21,18 +21,20 @@ internal object CatalogDraftReader {
   "subject" to setOf("subject","subject_name","اسم المادة","المادة"),
   "date" to setOf("date","التاريخ"),"start" to setOf("start","البداية"),
   "end" to setOf("end","النهاية"),"room" to setOf("room","القاعة"))
- fun read(input:InputStream,format:String,kind:DraftKind,context:CatalogContext,allowCreate:Boolean=false):CatalogDraft{
-  val table=StudentImport.readTable(input,format)
+ fun read(input:InputStream,format:String,kind:DraftKind,context:CatalogContext,allowCreate:Boolean=false,mapping:CatalogColumnMapping?=null):CatalogDraft{
+  val table=if(mapping==null)StudentImport.readTable(input,format) else StudentImport.readMappedCatalogTable(input,format){mapping.checked(kind,it).values.toSet()}
   val fields=fields(kind)
   if(kind!=DraftKind.TEACHERS)require(!context.termId.isNullOrBlank()){"حدد الفصل الدراسي"}
   if(kind==DraftKind.TIMETABLE){val w=requireNotNull(context.weekStart);require(Rules.week(w)==w){"حدد تاريخ السبت"}}
   val header=table.first().map{it.trim().lowercase(Locale.ROOT)}
-  val columns=fields.associateWith{field->
+  val columns=mapping?.checked(kind,table.first())?:fields.associateWith{field->
    val matches=header.indices.filter{header[it] in aliases.getValue(field)}
    require(matches.size==1){"عمود ناقص أو ملتبس: "+field};matches.single()
   }
   val raw=table.drop(1).mapIndexedNotNull{i,line->
-   if(line.all{it.isBlank()})null else CatalogCandidate(i+2,columns.mapValues{(_,col)->line.getOrElse(col){""}.trim()})
+   val values=columns.mapValues{(_,col)->line.getOrElse(col){""}.trim()}
+   if(if(mapping==null)line.all{it.isBlank()} else values.values.all{it.isBlank()})null
+   else CatalogCandidate(i+2,if(mapping==null)values else CatalogColumnMapping.canonicalFields(values))
   }
   return CatalogDraft(kind,context,validate(kind,context,raw,allowCreate))
  }

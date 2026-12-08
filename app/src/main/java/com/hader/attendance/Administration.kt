@@ -181,6 +181,15 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return CatalogContext(ImportScope(a.id,a.groupId),termId,s?.let{LocalDate.parse(it.weekStart)},
    if(kind==DraftKind.TEACHERS)teachers else activeTeachers,subjects,s,s?.let{d.lectures(it.id).sortedBy{l->l.id}}?:emptyList())
  }
+ internal fun prepareCatalogMapping(input:java.io.InputStream,format:String,kind:DraftKind,termId:String?=null,scheduleId:String?=null):CatalogMappingDraft=tx{
+  val c=catalogContext(kind,termId,scheduleId)
+  CatalogMappingDraft.read(kind,c,input,format)
+ }
+ internal fun projectCatalogMapping(draft:CatalogMappingDraft,mapping:CatalogColumnMapping):CatalogReview=tx{
+  val c=catalogContext(draft.kind,draft.context.termId,draft.context.schedule?.id)
+  require(c==draft.context){"تغير الحساب أو بيانات الكتالوج؛ أعد اختيار الكشف"}
+  draft.project(mapping)
+ }
  internal fun prepareCatalogReview(input:java.io.InputStream,format:String,kind:DraftKind,termId:String?=null,scheduleId:String?=null):CatalogReview{
   val c=catalogContext(kind,termId,scheduleId)
   val bytes=StudentImport.bytes(input)

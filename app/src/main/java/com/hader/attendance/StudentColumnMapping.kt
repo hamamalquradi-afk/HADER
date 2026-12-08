@@ -23,19 +23,25 @@ internal data class StudentColumnMapping(val nameColumn:Int,val idColumn:Int?){
  }
 }
 
-/** Scoped RAM-only draft; raw bytes never persisted or exported. */
-internal class StudentMappingDraft private constructor(
- val scope:ImportScope,val headers:List<String>,private val bytes:ByteArray,private val format:String
-){
+/** Shared bounded RAM-only source. Raw bytes are private and never persisted. */
+internal class StructuredMappingInput private constructor(val headers:List<String>,private val bytes:ByteArray,val format:String){
+ fun open()=bytes.inputStream()
+ fun metadata()=ImportSourceMeta.from(bytes,format).copy(profileVersion="structured-mapped-v1")
+ companion object{
+  fun read(input:InputStream,format:String):StructuredMappingInput{
+   val bytes=StudentImport.bytes(input)
+   return StructuredMappingInput(StudentImport.mappingHeaders(bytes,format).toList(),bytes,format)
+  }
+ }
+}
+internal class StudentMappingDraft private constructor(val scope:ImportScope,private val input:StructuredMappingInput){
+ val headers get()=input.headers
  fun project(mapping:StudentColumnMapping,existing:Set<String>):StudentReview{
   mapping.checked(headers)
-  val rows=StudentImport.candidates(bytes.inputStream(),format,mapping)
-  return StudentReview(scope,rows,existing,ImportSourceMeta.from(bytes,format).copy(profileVersion="structured-mapped-v1"))
+  val rows=StudentImport.candidates(input.open(),input.format,mapping)
+  return StudentReview(scope,rows,existing,input.metadata())
  }
  companion object{
-  fun read(scope:ImportScope,input:InputStream,format:String):StudentMappingDraft{
-   val bytes=StudentImport.bytes(input)
-   return StudentMappingDraft(scope,StudentImport.mappingHeaders(bytes,format).toList(),bytes,format)
-  }
+  fun read(scope:ImportScope,input:InputStream,format:String)=StudentMappingDraft(scope,StructuredMappingInput.read(input,format))
  }
 }

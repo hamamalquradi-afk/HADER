@@ -24,6 +24,14 @@ object StudentImport {
   require(table.isNotEmpty()){"الملف فارغ"}
   return table
  }
+ internal fun readMappedCatalogTable(input:InputStream,format:String,columns:(List<String>)->Set<Int>):List<List<String>>{
+  val raw=bytes(input)
+  return when(format.lowercase(java.util.Locale.ROOT)){
+   "xlsx"->xlsx(raw,catalogProject=columns).also{require(it.isNotEmpty()){"الملف فارغ"}}
+   "csv"->readTable(raw.inputStream(),"csv").also{columns(it.first())}
+   else->throw IllegalArgumentException("الصيغ المدعومة CSV وXLSX فقط")
+  }
+ }
  private fun studentColumns(line:List<String>):Pair<Int,Int>{
   val header=line.map{it.trim().lowercase(java.util.Locale.ROOT)}
   val names=header.indices.filter{header[it] in listOf("name","full_name","الاسم","الاسم الكامل")}
@@ -149,7 +157,7 @@ object StudentImport {
    return value.padStart(requireNotNull(code).length,'0')
   }
  }
- private fun xlsx(raw:ByteArray,headerOnly:Boolean=false,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
+ private fun xlsx(raw:ByteArray,headerOnly:Boolean=false,catalogProject:((List<String>)->Set<Int>)?=null,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
   require(raw.size>=22&&raw[0]==80.toByte()&&raw[1]==75.toByte()){"ملف XLSX تالف"}
   val end=(raw.size-22 downTo maxOf(0,raw.size-65557)).firstOrNull{i->raw[i]==80.toByte()&&raw[i+1]==75.toByte()&&raw[i+2]==5.toByte()&&raw[i+3]==6.toByte()&&i+22+(raw[i+20].toInt() and 255)+256*(raw[i+21].toInt() and 255)==raw.size}
   require(end!=null){"أرشيف XLSX ناقص"}
@@ -183,6 +191,7 @@ object StudentImport {
   val rows=elements(sheet,"row");require(rows.size<=5001)
   val table=mutableListOf<List<String>>();var expected=1
   var selected:Pair<Int,Int>?=null
+  var catalogSelected:Set<Int>?=null
   rows.forEach{row->
    val num=row.getAttribute("r").toIntOrNull()?:expected
    require(num>=expected&&num<=5001)
@@ -195,7 +204,7 @@ object StudentImport {
     while(cells.size<=col)cells.add("")
     require(elements(c,"f").isEmpty()){"الصيغ الحسابية غير مدعومة؛ استخدم قيمًا نصية"}
     val chosen=selected
-    if(chosen!=null&&col!=chosen.first&&col!=chosen.second){
+    if((chosen!=null&&col!=chosen.first&&col!=chosen.second)||(catalogSelected?.let{col !in it}==true)){
      require(c.textContent.length<=4096)
      return@cell
     }
@@ -211,7 +220,7 @@ object StudentImport {
     };require(cells[col].length<=4096)
    };table.add(cells)
    if(headerOnly&&num==1)return table
-   if(num==1)selected=project?.invoke(cells)
+   if(num==1){selected=project?.invoke(cells);catalogSelected=catalogProject?.invoke(cells)}
    expected++
   }
   return table
