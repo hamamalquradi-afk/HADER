@@ -22,7 +22,7 @@ for path in reports:
         assert all(identity) and identity not in seen
         seen.add(identity)
         assert not any(case.find(n) is not None for n in ("failure","error","skipped"))
-assert counts["tests"]>=67 and not any(counts[k] for k in ("failures","errors","skipped"))
+assert counts["tests"]>=71 and not any(counts[k] for k in ("failures","errors","skipped"))
 assert ("com.hader.attendance.StudentXlsxTemplateTest","anExplicitTextRowKeepsTheLeadingZerosWithRealImporter") in seen
 lint=ET.parse("app/build/reports/lint-results-debug.xml").getroot()
 assert lint.tag=="issues"

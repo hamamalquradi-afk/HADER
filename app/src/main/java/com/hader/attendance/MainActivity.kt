@@ -293,6 +293,7 @@ class MainActivity:Activity(){
   }}
   button("حفظ قالب CSV للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.CSV)}
   button("حفظ قالب Excel للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.XLSX)}
+  button("حفظ قالب PDF للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.PDF)}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -341,8 +342,13 @@ class MainActivity:Activity(){
    val destination=requireNotNull(uri)
    work({
     val bytes=service.studentCsvTemplateBytes(selected.scope,selected.format)
-    requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
-     it.write(bytes);it.flush()
+    if(selected.format==StudentTemplateFormat.PDF){
+     writeVerifiedStudentPdf(bytes,{contentResolver.openOutputStream(destination,"wt")},
+      {contentResolver.openInputStream(destination)})
+    }else{
+     requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
+      it.write(bytes);it.flush()
+     }
     }
    }){
     Toast.makeText(this,selected.format.savedMessage,Toast.LENGTH_LONG).show()
