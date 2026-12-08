@@ -116,7 +116,12 @@ interface HaderDao {
  @Insert fun importBatch(v:ImportBatch)
  @Insert fun importItem(v:ImportItem)
  @Insert fun bulkStudentImportItems(v:List<ImportItem>)
- @Query("SELECT * FROM ImportBatches WHERE groupId=:g ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>
+ @Update fun updateCandidateItem(v:ImportItem):Int
+ @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.status='DRAFT' AND i.resolution='UNRESOLVED' ORDER BY b.createdAt DESC,i.sourceRow,i.id") fun unresolvedCandidates(g:String):List<ImportItem>
+ @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.status='DRAFT' AND i.resolution='UNRESOLVED' AND i.id=:id") fun unresolvedCandidate(g:String,id:String):ImportItem?
+ @Query("SELECT i.sourceRow FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.sourceSha256=:digest AND i.sourceRow IS NOT NULL") fun savedCandidateRows(g:String,digest:String):List<Int>
+ @Query("SELECT * FROM ImportBatches WHERE id=:id AND groupId=:g AND kind='STUDENT_CANDIDATES' AND status='DRAFT'") fun candidateBatch(g:String,id:String):ImportBatch?
+ @Query("SELECT * FROM ImportBatches WHERE groupId=:g AND status='COMMITTED' ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>
  @Query("SELECT * FROM ImportItems WHERE batchId=:b ORDER BY sourceRow,id") fun importItems(b:String):List<ImportItem>
  @Insert fun subjectTeacher(v:SubjectTeacher)
  @Update fun updateSubjectTeacher(v:SubjectTeacher)

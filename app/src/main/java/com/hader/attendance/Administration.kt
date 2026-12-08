@@ -95,6 +95,88 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }
   }
  }
+ internal fun saveUnresolvedCandidates(review:StudentReview,sourceRows:Set<Int>,commitSelected:Boolean=false):CandidateSaveResult=tx{
+  val a=requireAccess("STUDENTS")
+  require(review.scope==ImportScope(a.id,a.groupId)){"تغير الحساب أو المجموعة؛ أعد المعاينة"}
+  val source=requireNotNull(review.source)
+  val existing=d.students(a.groupId).map{it.universityId}.toSet()
+  require(existing==review.existing){"تغيرت سجلات الطلاب؛ أعد المعاينة"}
+  val candidates=CandidateRules.eligible(review).filter{it.sourceRow in sourceRows}
+  require(candidates.isNotEmpty()&&candidates.size==sourceRows.size&&sourceRows.all{it>0}){"اختر صفوفًا غير محددة ذات أسماء صالحة"}
+  require(d.savedCandidateRows(a.groupId,source.digest).none{it in sourceRows}){"سبق حفظ مرشح من صف المصدر نفسه؛ راجع المسودات"}
+  val selected=review.rows.count{it.selected}
+  require(commitSelected||selected==0){"ألغ تحديد الطلاب أو اختر الحفظ المشترك الصريح"}
+  if(commitSelected)require(selected>0){"حدد الطلاب الصالحين أولًا"}
+  val committed=if(commitSelected)commitStudentReview(review) else 0
+  val batch=id();val time=now()
+  d.importBatch(ImportBatch(batch,a.groupId,a.id,"STUDENT_CANDIDATES",source.format,source.digest,source.profileVersion,
+   "group",null,null,null,candidates.size,0,0,0,"DRAFT",time,null))
+  val counts=review.rows.groupingBy{StudentReviewRules.idKey(it.number)}.eachCount()
+  val occupied=d.students(a.groupId).map{it.universityId}.toSet()
+  val items=candidates.map{row->
+   val reason=CandidateRules.reason(row.number,occupied,(counts[StudentReviewRules.idKey(row.number)]?:0)>1)
+   ImportItem(id(),batch,null,row.sourceRow,null,"UNRESOLVED",reason,
+    requireNotNull(CandidateRules.nameOrNull(row.name)),CandidateRules.proposedId(row.number),
+    null,null,null,null,null,null,null)
+  }
+  d.bulkStudentImportItems(items)
+  audit(a,"CANDIDATE_DRAFT_SAVE",batch,"COUNT_"+items.size)
+  CandidateSaveResult(committed,items.size)
+ }
+ internal fun unresolvedCandidates(query:String="",reason:String?=null):List<UnresolvedCandidate> =tx{
+  val a=requireAccess("STUDENTS")
+  val scope=ImportScope(a.id,a.groupId)
+  val batches=mutableMapOf<String,ImportBatch>()
+  d.unresolvedCandidates(a.groupId).filter{CandidateRules.matches(it,query,reason)}.map{item->
+   val batch=batches.getOrPut(item.batchId){requireNotNull(d.candidateBatch(a.groupId,item.batchId))}
+   UnresolvedCandidate(scope,item,batch.createdAt)
+  }
+ }
+ private fun currentCandidate(a:User,expected:UnresolvedCandidate):ImportItem{
+  require(expected.scope==ImportScope(a.id,a.groupId)){"تغير الحساب أو المجموعة"}
+  val current=requireNotNull(d.unresolvedCandidate(a.groupId,expected.item.id)){"المسودة لم تعد متاحة"}
+  require(current==expected.item){"تغيرت المسودة؛ أعد فتحها"}
+  return current
+ }
+ internal fun editUnresolvedCandidate(expected:UnresolvedCandidate,name:String,number:String)=tx{
+  val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
+  val n=requireNotNull(CandidateRules.nameOrNull(name)){"الاسم غير صالح"}
+  val no=CandidateRules.proposedId(number)
+  require(number.isBlank()||no!=null){"صحح الرقم الجامعي أو اتركه فارغًا"}
+  val existing=d.students(a.groupId).map{it.universityId}.toSet()
+  val duplicate=no!=null&&d.unresolvedCandidates(a.groupId).any{it.id!=item.id&&it.candidateNumber?.let{v->StudentReviewRules.idKey(v)==StudentReviewRules.idKey(no)}==true}
+  require(d.updateCandidateItem(item.copy(candidateName=n,candidateNumber=no,reasonCode=CandidateRules.reason(number,existing,duplicate)))==1)
+  audit(a,"CANDIDATE_EDIT",item.id)
+ }
+ internal fun promoteUnresolvedCandidate(expected:UnresolvedCandidate,name:String,number:String,confirmed:Boolean):Student=tx{
+  val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
+  require(confirmed){"يلزم تأكيد الهوية صراحة"}
+  val row=CandidateRules.verified(name,number)
+  val student=insertReviewedStudents(a,expected.scope,listOf(row)).single()
+  require(d.updateCandidateItem(item.copy(resolution="PROMOTED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=student.id))==1)
+  audit(a,"CANDIDATE_PROMOTE",item.id)
+  student
+ }
+ internal fun candidateLinkOptions(expected:UnresolvedCandidate,number:String):List<Student> =tx{
+  val a=requireAccess("STUDENTS");currentCandidate(a,expected)
+  val no=requireNotNull(CandidateRules.proposedId(number)){"أدخل الرقم الجامعي المتحقق منه"}
+  d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
+ }
+ internal fun linkUnresolvedCandidate(expected:UnresolvedCandidate,studentId:String,number:String,confirmed:Boolean)=tx{
+  val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
+  require(confirmed){"يلزم تأكيد الربط صراحة"}
+  val no=requireNotNull(CandidateRules.proposedId(number))
+  val matches=d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
+  require(matches.singleOrNull()?.id==studentId){"لا يوجد سجل فريد مطابق للرقم الجامعي في المجموعة"}
+  require(d.updateCandidateItem(item.copy(resolution="LINKED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=studentId))==1)
+  audit(a,"CANDIDATE_LINK",item.id)
+ }
+ internal fun discardUnresolvedCandidate(expected:UnresolvedCandidate,confirmed:Boolean)=tx{
+  val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
+  require(confirmed){"يلزم تأكيد الرفض"}
+  require(d.updateCandidateItem(item.copy(resolution="REJECTED",reasonCode=null,candidateName=null,candidateNumber=null))==1)
+  audit(a,"CANDIDATE_REJECT",item.id)
+ }
  internal fun prepareStudentMapping(input:java.io.InputStream,format:String):StudentMappingDraft=tx{
   val a=requireAccess("STUDENTS")
   StudentMappingDraft.read(ImportScope(a.id,a.groupId),input,format)

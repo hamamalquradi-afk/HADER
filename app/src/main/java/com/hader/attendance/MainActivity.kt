@@ -111,6 +111,7 @@ class MainActivity:Activity(){
    Page.HOME->home()
    Page.JOIN->join()
    Page.STUDENTS->students(r.query)
+   Page.CANDIDATES->candidateDrafts(r.query)
    Page.TEACHERS->teachers(r.query)
    Page.TERMS->terms()
    Page.SUBJECTS->subjects(r.term,r.query)
@@ -136,7 +137,7 @@ class MainActivity:Activity(){
    Page.HOME,Page.TODAY,Page.WEEK->true
    Page.JOIN,Page.IMPORT_PREVIEW->false
    Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.SUBJECT_TEACHERS,Page.ROOMS->u.role==Rules.OWNER
-   Page.STUDENTS->service.canManage("STUDENTS")
+   Page.STUDENTS,Page.CANDIDATES->service.canManage("STUDENTS")
    Page.TEACHERS->service.canManage("TEACHERS")
    Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
    Page.SCHEDULES->service.canManage("SCHEDULES")
@@ -300,6 +301,7 @@ class MainActivity:Activity(){
   button("حفظ قالب Excel للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.XLSX)}
   button("حفظ قالب PDF للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.PDF)}
   button("تعيين أعمدة كشف الطلاب"){chooseStudentMappingSource()}
+  button("المرشحون غير المعتمدين"){candidateDrafts()}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -547,6 +549,44 @@ class MainActivity:Activity(){
   }
   Toast.makeText(this,"صف "+sourceRow+": "+message+(if(!visible)"؛ لم يعد يطابق العرض الحالي" else ""),Toast.LENGTH_LONG).show()
  }
+ private fun candidateDrafts(query:String="",reason:String?=null):Unit=work({service.unresolvedCandidates(query,reason)}){items->
+  screen("المرشحون غير المعتمدين",Route(Page.CANDIDATES,query=query))
+  note("مسودات محلية منفصلة عن الطلاب والحسابات والتحضير. النتائج: "+items.size)
+  button("بحث في المرشحين"){form("بحث",listOf("الاسم أو الرقم أو الصف" to query)){candidateDrafts(it[0],reason)}}
+  button("تصفية المرشحين"){
+   val codes=listOf(null,"MISSING_ID","INVALID_ID","EXISTING_ID","DUPLICATE_ID","UNVERIFIED_ID")
+   choose("سبب المراجعة",codes.map{if(it==null)"الجميع" else CandidateRules.label(it)}){i->candidateDrafts(query,codes[i])}
+  }
+  listRows(items.map{c->c.item.candidateName.orEmpty()+" • "+c.item.candidateNumber.orEmpty()+"\n"+CandidateRules.label(c.item.reasonCode)+" • صف "+c.item.sourceRow}){i->
+   val candidate=items[i];val item=candidate.item
+   choose("مراجعة المرشح",listOf("تصحيح البيانات","اعتماد طالب جديد","ربط بسجل طالب موجود","رفض ومسح بيانات المسودة")){action->
+    when(action){
+     0->form("تصحيح المرشح",listOf("الاسم" to item.candidateName.orEmpty(),"الرقم الجامعي المقترح" to item.candidateNumber.orEmpty())){v->
+      work({service.editUnresolvedCandidate(candidate,v[0],v[1])}){candidateDrafts(query,reason)}
+     }
+     1->form("الهوية المتحقق منها",listOf("الاسم الكامل" to item.candidateName.orEmpty(),"الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+      confirm("هل تحققت من هوية الطالب ورقمه الجامعي؟ سيتم إنشاء طالب جديد دون ربط جهاز أو مادة."){
+       work({service.promoteUnresolvedCandidate(candidate,v[0],v[1],true)}){candidateDrafts(query,reason)}
+      }
+     }
+     2->form("رقم الطالب الموجود بعد التحقق",listOf("الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+      work({service.candidateLinkOptions(candidate,v[0])}){matches->
+       if(matches.size!=1){error(IllegalArgumentException("لا يوجد سجل فريد مطابق للرقم؛ لا يمكن الربط"))}
+       else {
+        val student=matches.single()
+        confirm("ربط المرشح بالسجل الموجود: "+student.name+" • "+student.universityId+"؟ تحقق من الهوية؛ لن يتم إنشاء حساب جديد."){
+         work({service.linkUnresolvedCandidate(candidate,student.id,v[0],true)}){candidateDrafts(query,reason)}
+        }
+       }
+      }
+     }
+     3->confirm("رفض المرشح ومسح اسمه ورقمه المقترح؟ يبقى أثر تدقيق منقح دون بيانات الهوية."){
+      work({service.discardUnresolvedCandidate(candidate,true)}){candidateDrafts(query,reason)}
+     }
+    }
+   }
+  }
+ }
  private fun renderStudentReview(review:StudentReview,state:ReviewViewState=ReviewViewState()){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
   val errorPreview=ImportErrorPreview.Students(review)
@@ -564,6 +604,18 @@ class MainActivity:Activity(){
   note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
   button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid(),state)}
   button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection(),state)}
+  val draftRows=CandidateRules.eligible(review).map{it.sourceRow}.toSet()
+  if(draftRows.isNotEmpty()){
+   button("حفظ غير المحددة كمسودات مرشحين"){
+    val mixed=count>0
+    confirm("حفظ "+draftRows.size+" مرشحًا غير محدد دون اعتماد، وحفظ "+count+" طالبًا محددًا؟ الصفوف الأخرى لن تُحفظ. تحقق من الأسماء؛ لا يتم ربط مادة أو جهاز.") {
+     work({service.saveUnresolvedCandidates(review,draftRows,mixed)}){result->
+      Toast.makeText(this,"طلاب: "+result.committed+" • مسودات: "+result.drafts,Toast.LENGTH_LONG).show()
+      students(navigation.previous?.route?.query.orEmpty())
+     }
+    }
+   }
+  }
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
