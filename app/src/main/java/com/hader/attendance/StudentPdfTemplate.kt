@@ -16,7 +16,8 @@ internal const val STUDENT_PDF_HEIGHT=842
 /** Fixed printable reference only. No user, database, source file or account fields. */
 internal fun blankStudentPdfTemplate():ByteArray {
  val output=ByteArrayOutputStream()
- PdfDocument().use{document->
+ val document=PdfDocument()
+ try{
   val page=document.startPage(PdfDocument.PageInfo.Builder(STUDENT_PDF_WIDTH,STUDENT_PDF_HEIGHT,1).create())
   try{
    val c=page.canvas
@@ -54,6 +55,6 @@ internal fun blankStudentPdfTemplate():ByteArray {
    text("قالب فارغ للطباعة والتعبئة اليدوية فقط.",left,785,right-left,12f)
   }finally{document.finishPage(page)}
   document.writeTo(output)
- }
+ }finally{document.close()}
  return output.toByteArray().also{require(it.isNotEmpty())}
 }

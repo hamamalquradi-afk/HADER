@@ -95,6 +95,7 @@ jobs:
             adb shell getprop ro.build.fingerprint | tr -d '\r' | tee draft-qa/emulator.txt
             gradle --no-daemon --console=plain :app:connectedDebugAndroidTest
             bash -o pipefail -c 'python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json'
+            bash .github/scripts/check-t004-e-pdf-saf.sh
       - name: Archive only synthetic test reports and metadata
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -105,6 +106,7 @@ jobs:
           path: |
             draft-qa/*.txt
             draft-qa/*.json
+            draft-qa/*.pdf
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
             app/build/test-results/testDebugUnitTest/TEST-*.xml
             app/build/reports/lint-results-debug.xml

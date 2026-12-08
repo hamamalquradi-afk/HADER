@@ -55,6 +55,52 @@ class NativeUiAcceptanceTest {
   }
   throw AssertionError("EditText missing")
  }
+ private fun readQaDownload(name:String):ByteArray {
+  require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf"))
+  return android.os.ParcelFileDescriptor.AutoCloseInputStream(
+   automation.executeShellCommand("cat /sdcard/Download/"+name+" 2>/dev/null")
+  ).use{it.readBytes()}
+ }
+ private fun openPdfPicker(name:String){
+  click("حفظ قالب PDF للطلاب")
+  waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
+  // Select the Downloads root explicitly. Both AOSP and Google DocumentsUI expose it.
+  val current=nodes(automation.rootInActiveWindow)
+  if(current.none{it.text?.toString()?.equals("Downloads",true)==true&&it.isVisibleToUser}){
+   clickMatching("DocumentsUI roots"){n->
+    val d=n.contentDescription?.toString().orEmpty()
+    d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+   }
+  }
+  val visible=nodes(automation.rootInActiveWindow)
+  val root=visible.firstOrNull{it.text?.toString()?.equals("Downloads",true)==true&&it.isVisibleToUser}
+  if(root!=null&&root.isClickable){assertTrue(root.performAction(AccessibilityNodeInfo.ACTION_CLICK))}
+  else if(visible.any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}){
+   clickMatching("Downloads root"){it.text?.toString()?.equals("Downloads",true)==true}
+  }
+  enter(0,name)
+ }
+ private fun saveAndInspectPdf(name:String){
+  assertTrue(readQaDownload(name).isEmpty())
+  openPdfPicker(name)
+  clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+   it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  val deadline=android.os.SystemClock.elapsedRealtime()+90000
+  var bytes=byteArrayOf()
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   bytes=readQaDownload(name)
+   if(bytes.size>1024&&bytes.takeLast(32).toByteArray().toString(Charsets.US_ASCII).contains("%%EOF"))break
+   android.os.SystemClock.sleep(500)
+  }
+  assertTrue("Native PDF destination empty or incomplete: "+name,bytes.size>1024)
+  val file=java.io.File(inst.targetContext.cacheDir,"hader-native-qa-"+name)
+  try{
+   file.writeBytes(bytes)
+   val bitmap=renderStudentQaPdf(file)
+   try{assertStudentQaPdfLayout(bitmap)}finally{bitmap.recycle()}
+  }finally{file.delete()}
+  text("إدارة الطلاب");text("عدد النتائج: 1")
+ }
  private fun recreate(old:MainActivity):MainActivity{
   inst.runOnMainSync{old.recreate()}
   val end=android.os.SystemClock.elapsedRealtime()+15000
@@ -116,6 +162,19 @@ class NativeUiAcceptanceTest {
    waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="00099"}
    click("إلغاء");text("تجاهل التعديلات غير المحفوظة؟");click("تجاهل")
    text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // First observed PDF picker save in this fresh app session, then cancel and warm repeat.
+   // These are real DocumentsUI destinations, not injected callbacks or temporary mock streams.
+   saveAndInspectPdf("hader-qa-template-first.pdf")
+   assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
+   openPdfPicker("hader-qa-template-cancel.pdf")
+   automation.executeShellCommand("input keyevent 4").close()
+   // If the keyboard consumed back, dismiss the picker with a second back.
+   if(nodes(automation.rootInActiveWindow).any{it.packageName?.toString()?.contains("documentsui",true)==true}){
+    automation.executeShellCommand("input keyevent 4").close()
+   }
+   text("إدارة الطلاب");text("عدد النتائج: 1")
+   assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
+   saveAndInspectPdf("hader-qa-template-repeat.pdf")
    // SAF cancellation: no file selected, no import preview or DB write.
    click("استيراد CSV / XLSX")
    waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
