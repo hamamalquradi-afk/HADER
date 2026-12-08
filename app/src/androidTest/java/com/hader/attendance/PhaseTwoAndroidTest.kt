@@ -72,6 +72,79 @@ class PhaseTwoAndroidTest {
   db.dao().updateUser(a)
   assertEquals(0,svc.studentCount())
  }
+ @Test fun mappedCatalogCreatesOnlyAfterConfirmationAndKeepsScheduleDraft(){
+  val term=svc.createTerm("Synthetic term")
+  val td=svc.prepareCatalogMapping("مدرس,grade\nدكتور اصطناعي,98".byteInputStream(),"csv",DraftKind.TEACHERS)
+  val before=svc.auditLogs()
+  val t=svc.projectCatalogMapping(td,CatalogColumnMapping(mapOf("teacher" to 0)))
+  assertTrue(svc.teachers().isEmpty());assertEquals(before,svc.auditLogs());assertTrue(svc.importHistory().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(t)}
+  assertEquals(1,svc.commitCatalogReview(t.selectValid()))
+  val sd=svc.prepareCatalogMapping("مسؤول,مقرر\nدكتور اصطناعي,مادة اصطناعية".byteInputStream(),"csv",DraftKind.SUBJECTS,term.id)
+  val subjects=svc.projectCatalogMapping(sd,CatalogColumnMapping(mapOf("teacher" to 0,"subject" to 1)))
+  assertEquals(1,svc.commitCatalogReview(subjects.selectValid()))
+  val schedule=svc.newSchedule(term.id,LocalDate.of(2026,12,5),false)
+  val csv="مكان,محاضر,مقرر,إلى,يوم,من\n001,دكتور اصطناعي,مادة اصطناعية,٠٩:٠٠,٢٠٢٦-١٢-٠٥,٠٨:٠٠"
+  val d=svc.prepareCatalogMapping(csv.byteInputStream(),"csv",DraftKind.TIMETABLE,term.id,schedule.id)
+  val p=svc.projectCatalogMapping(d,CatalogColumnMapping(mapOf("room" to 0,"teacher" to 1,"subject" to 2,"end" to 3,"date" to 4,"start" to 5)))
+  assertTrue(svc.lectures(schedule.id).isEmpty())
+  assertEquals(1,svc.commitCatalogReview(p.selectValid()))
+  assertEquals("DRAFT",svc.schedules(term.id).single().status)
+  assertEquals("001",svc.lectures(schedule.id).single().room)
+  assertEquals(480,svc.lectures(schedule.id).single().startMinute)
+  assertEquals(3,svc.importHistory().size)
+  assertTrue(svc.importHistory().all{it.profileVersion=="structured-mapped-v1"&&it.savedCount==1})
+  assertTrue(svc.importHistory().flatMap{db.dao().importItems(it.id)}.all{it.candidateName==null&&it.candidateNumber==null})
+  assertEquals(3,svc.auditLogs().count{it.operation=="IMPORT_BATCH"})
+  assertThrows(IllegalArgumentException::class.java){svc.projectCatalogMapping(d,CatalogColumnMapping(mapOf("room" to 0,"teacher" to 1,"subject" to 2,"end" to 3,"date" to 4,"start" to 5)))}
+ }
+ @Test fun mappedCatalogRechecksPermissionsAndRollsBackOnHistoryFailure(){
+  val csv="مدرس\nدكتور أول\nدكتور ثان"
+  val cols=CatalogColumnMapping(mapOf("teacher" to 0))
+  val d=svc.prepareCatalogMapping(csv.byteInputStream(),"csv",DraftKind.TEACHERS)
+  val actor=svc.actor()!!
+  db.dao().updateUser(actor.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.prepareCatalogMapping(csv.byteInputStream(),"csv",DraftKind.TEACHERS)}
+  assertThrows(IllegalArgumentException::class.java){svc.projectCatalogMapping(d,cols)}
+  db.dao().updateUser(actor)
+  val r=svc.projectCatalogMapping(d,cols).selectValid()
+  val before=svc.auditLogs();val users=db.dao().users(actor.groupId)
+  val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_mapped_catalog_rollback BEFORE INSERT ON ImportItems WHEN NEW.sourceRow=3 BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.commitCatalogReview(r)}
+  assertEquals(before,svc.auditLogs());assertEquals(users,db.dao().users(actor.groupId));assertTrue(svc.teachers().isEmpty());assertTrue(svc.importHistory().isEmpty())
+  sql.execSQL("DROP TRIGGER qa_mapped_catalog_rollback")
+  svc.addTeacher("دكتور مستقل")
+  assertThrows(IllegalArgumentException::class.java){svc.projectCatalogMapping(d,cols)}
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(r)}
+  assertEquals(1,svc.teachers().size);assertTrue(svc.importHistory().isEmpty())
+ }
+ @Test fun measuredMappedRoster500PreviewFilterAndAtomicCommit(){
+  val csv=buildString{
+   append("اسم مسجل,رمز التسجيل\n")
+   for(i in 1..500)append("طالب اصطناعي "+i+","+i.toString().padStart(6,'0')+"\n")
+  }
+  val start=System.nanoTime()
+  val draft=svc.prepareStudentMapping(csv.byteInputStream(),"csv")
+  val review=svc.projectStudentMapping(draft,StudentColumnMapping(0,1))
+  val previewMs=(System.nanoTime()-start)/1_000_000
+  assertEquals(500,review.rows.size);assertEquals(0,svc.studentCount())
+  val searchStart=System.nanoTime()
+  val snapshot=ImportReviewDisplay.students(review)
+  repeat(20){
+   assertEquals(1,ImportReviewDisplay.filter(snapshot,ReviewViewState(query="٠٠٠٥٠٠")).visible.size)
+   assertEquals(500,ImportReviewDisplay.filter(snapshot,ReviewViewState(ReviewFilter.VALID,"طالب")).visible.size)
+  }
+  val filterMs=(System.nanoTime()-searchStart)/1_000_000
+  val selected=review.selectValid()
+  val commitStart=System.nanoTime()
+  assertEquals(500,svc.commitStudentReview(selected))
+  val commitMs=(System.nanoTime()-commitStart)/1_000_000
+  assertEquals(500,svc.studentCount());assertEquals("000500",svc.students("000500").single().universityId)
+  val batch=svc.importHistory().single()
+  assertEquals(500,batch.savedCount);assertEquals(500,db.dao().importItems(batch.id).size)
+  android.util.Log.i("HADER_QA","synthetic500 preview_ms=$previewMs filters40_ms=$filterMs atomic_commit_ms=$commitMs")
+ }
  @Test fun catalogReviewCreatesOnlyAfterSelectionAndKeepsDraft(){
   val t=svc.createTerm("Term")
   val teachers=svc.prepareCatalogReview("teacher\nدكتور نموذج".byteInputStream(),"csv",DraftKind.TEACHERS)
