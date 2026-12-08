@@ -451,7 +451,34 @@ class MainActivity:Activity(){
    catch(e:Exception){pendingImportErrorExport=null;error(e)}
   }
  }
- private fun renderStudentReview(review:StudentReview){
+ private fun reviewOptions(state:ReviewViewState,display:ReviewDisplay,
+  change:(ReviewViewState)->Unit,selectVisible:()->Unit,clearVisible:()->Unit){
+  note("المرشح: "+state.filter.label+" • النتائج: "+display.visible.size+" • مخفية: "+display.hidden)
+  note("محددة: "+display.selected+" • غير محددة: "+display.unselected+" • محددة معروضة: "+display.selectedVisible)
+  button("بحث وتصفية المعاينة"){
+   choose("خيارات المعاينة",listOf("بحث في المعاينة","اختيار المرشح","مسح البحث والمرشح",
+    "تحديد الصفوف الصالحة المعروضة","استبعاد الصفوف المعروضة / إلغاء تحديدها")){action->
+    when(action){
+     0->form("بحث في المعاينة",listOf("اسم أو رقم أو صف 2" to state.query)){v->change(state.copy(query=v[0]))}
+     1->choose("اختيار المرشح",ReviewFilter.entries.map{it.label}){i->change(state.copy(filter=ReviewFilter.entries[i]))}
+     2->change(ReviewViewState())
+     3->selectVisible()
+     4->clearVisible()
+    }
+   }
+  }
+  if(display.visible.isEmpty())note("لا توجد صفوف مطابقة")
+ }
+ private fun reviewEditNotice(sourceRow:Int,before:ReviewDisplayRow,after:ReviewDisplayRow,visible:Boolean){
+  val message=when{
+   before.issues.isNotEmpty()&&after.issues.isEmpty()->"أصبح الصف صالحًا"
+   before.issues.isEmpty()&&after.issues.isNotEmpty()->"أصبح الصف يحتاج مراجعة"
+   before.duplicate!=after.duplicate->"تغيرت حالة التكرار"
+   else->"تم تحديث التحقق"
+  }
+  Toast.makeText(this,"صف "+sourceRow+": "+message+(if(!visible)"؛ لم يعد يطابق العرض الحالي" else ""),Toast.LENGTH_LONG).show()
+ }
+ private fun renderStudentReview(review:StudentReview,state:ReviewViewState=ReviewViewState()){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
   val errorPreview=ImportErrorPreview.Students(review)
   activeImportErrorPreview=errorPreview
@@ -461,8 +488,13 @@ class MainActivity:Activity(){
   val invalid=review.rows.count{issues[it.sourceRow].orEmpty().isNotEmpty()}
   note("إجمالي الصفوف: "+review.rows.size+" • محددة: "+count+" • تحتاج مراجعة: "+invalid)
   note("راجع الاسم والرقم الجامعي بنفسك. لن تحفظ الدرجات أو التوقيعات. اضغط الصف لتعديله أو تحديده.")
-  button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid())}
-  button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection())}
+  val display=ImportReviewDisplay.filter(ImportReviewDisplay.students(review),state)
+  reviewOptions(state,display,{renderStudentReview(review,it)},
+   {renderStudentReview(ImportReviewDisplay.selectVisible(review,display.ids),state)},
+   {renderStudentReview(ImportReviewDisplay.clearVisible(review,display.ids),state)})
+  note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
+  button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid(),state)}
+  button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection(),state)}
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
@@ -472,15 +504,22 @@ class MainActivity:Activity(){
     }}
    }catch(e:IllegalArgumentException){error(e)}
   }
-  listRows(review.rows.map{r->
+  val byRow=review.rows.associateBy{it.sourceRow}
+  val visible=display.visible.map{byRow.getValue(it.sourceRow)}
+  listRows(visible.map{r->
    val errors=issues[r.sourceRow].orEmpty()
    (if(r.selected)"محدد" else "غير محدد")+" • صف "+r.sourceRow+"\n"+r.name+" • "+r.number+
     if(errors.isEmpty())"" else "\n"+errors.joinToString("، ")
   }){i->
-   val row=review.rows[i]
+   val row=visible[i]
    choose("صف "+row.sourceRow,listOf("تعديل الصف",if(row.selected)"استبعاد الصف" else "تحديد الصف")){action->
-    if(action==0)form("تعديل الصف",listOf("الاسم" to row.name,"الرقم الجامعي" to row.number)){v->renderStudentReview(review.edit(row.sourceRow,v[0],v[1]))}
-    else renderStudentReview(review.toggle(row.sourceRow))
+    if(action==0)form("تعديل الصف",listOf("الاسم" to row.name,"الرقم الجامعي" to row.number)){v->
+     val updated=review.edit(row.sourceRow,v[0],v[1])
+     val after=ImportReviewDisplay.students(updated)
+     reviewEditNotice(row.sourceRow,display.visible[i],after.single{it.sourceRow==row.sourceRow},row.sourceRow in ImportReviewDisplay.filter(after,state).ids)
+     renderStudentReview(updated,state)
+    }
+    else renderStudentReview(review.toggle(row.sourceRow),state)
    }
   }
 
@@ -496,7 +535,7 @@ class MainActivity:Activity(){
    }
   }
  }
- private fun renderCatalogReview(review:CatalogReview){
+ private fun renderCatalogReview(review:CatalogReview,state:ReviewViewState=ReviewViewState()){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
   val errorPreview=ImportErrorPreview.Catalog(review)
   activeImportErrorPreview=errorPreview
@@ -504,8 +543,13 @@ class MainActivity:Activity(){
   val kind=review.draft.kind
   note(when(kind){DraftKind.TEACHERS->"إضافة دكاترة جدد فقط";DraftKind.SUBJECTS->"إضافة مواد وربطها بدكاترة موجودين";DraftKind.TIMETABLE->"إضافة محاضرات إلى المسودة فقط؛ لن يعتمد الجدول تلقائيًا"})
   note("إجمالي الصفوف: "+review.rows.size+" • محددة: "+review.rows.count{it.selected})
-  button("تحديد الصفوف الصالحة"){renderCatalogReview(review.selectValid())}
-  button("إلغاء تحديد الجميع"){renderCatalogReview(review.clear())}
+  val display=ImportReviewDisplay.filter(ImportReviewDisplay.catalog(review),state)
+  reviewOptions(state,display,{renderCatalogReview(review,it)},
+   {renderCatalogReview(ImportReviewDisplay.selectVisible(review,display.ids),state)},
+   {renderCatalogReview(ImportReviewDisplay.clearVisible(review,display.ids),state)})
+  note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
+  button("تحديد الصفوف الصالحة"){renderCatalogReview(review.selectValid(),state)}
+  button("إلغاء تحديد الجميع"){renderCatalogReview(review.clear(),state)}
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
@@ -515,16 +559,23 @@ class MainActivity:Activity(){
     }}
    }catch(e:IllegalArgumentException){error(e)}
   }
-  listRows(review.rows.map{r->
+  val byRow=review.rows.associateBy{it.sourceRow}
+  val visible=display.visible.map{byRow.getValue(it.sourceRow)}
+  listRows(visible.map{r->
    (if(r.selected)"محدد" else "غير محدد")+" • صف "+r.sourceRow+"\n"+
     r.fields.values.joinToString(" • ")+(if(r.issues.isEmpty())"" else "\n"+r.issues.joinToString("، "))
   }){i->
-   val r=review.rows[i]
+   val r=visible[i]
    choose("صف "+r.sourceRow,listOf("تعديل الصف",if(r.selected)"استبعاد الصف" else "تحديد الصف")){action->
     if(action==0){
      val fields=CatalogDraftReader.fields(kind)
-     form("تعديل الصف",fields.map{it to r.fields.getValue(it)}){v->renderCatalogReview(review.edit(r.sourceRow,fields.zip(v).toMap()))}
-    }else renderCatalogReview(review.toggle(r.sourceRow))
+     form("تعديل الصف",fields.map{it to r.fields.getValue(it)}){v->
+      val updated=review.edit(r.sourceRow,fields.zip(v).toMap())
+      val after=ImportReviewDisplay.catalog(updated)
+      reviewEditNotice(r.sourceRow,display.visible[i],after.single{it.sourceRow==r.sourceRow},r.sourceRow in ImportReviewDisplay.filter(after,state).ids)
+      renderCatalogReview(updated,state)
+     }
+    }else renderCatalogReview(review.toggle(r.sourceRow),state)
    }
   }
  }

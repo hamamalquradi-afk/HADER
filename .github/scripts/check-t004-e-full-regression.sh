@@ -22,10 +22,12 @@ for path in reports:
         assert all(identity) and identity not in seen
         seen.add(identity)
         assert not any(case.find(n) is not None for n in ("failure","error","skipped"))
-assert counts["tests"]>=77 and not any(counts[k] for k in ("failures","errors","skipped"))
+assert counts["tests"]>=84 and not any(counts[k] for k in ("failures","errors","skipped"))
 assert ("com.hader.attendance.StudentXlsxTemplateTest","anExplicitTextRowKeepsTheLeadingZerosWithRealImporter") in seen
 assert ("com.hader.attendance.RedactedImportErrorsTest","formulaPrefixesAndArbitraryCsvPayloadCannotCrossAllowlist") in seen
 assert ("com.hader.attendance.RedactedImportErrorsTest","verifiedWriterRejectsShortOrChangedOutputAndNeverOpensOnDeniedPreparation") in seen
+assert ("com.hader.attendance.ImportReviewDisplayTest","fiveHundredSyntheticRowsRemainStableAcrossFilters") in seen
+assert ("com.hader.attendance.ImportReviewDisplayTest","visibleBulkNeverChangesHiddenSelectionsOrSelectsHiddenDuplicate") in seen
 lint=ET.parse("app/build/reports/lint-results-debug.xml").getroot()
 assert lint.tag=="issues"
 issues=lint.findall("issue")

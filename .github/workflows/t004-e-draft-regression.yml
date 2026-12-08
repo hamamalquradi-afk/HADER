@@ -107,6 +107,7 @@ jobs:
             draft-qa/*.txt
             draft-qa/*.json
             draft-qa/*.pdf
+            draft-qa/*.csv
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
             app/build/test-results/testDebugUnitTest/TEST-*.xml
             app/build/reports/lint-results-debug.xml

@@ -98,4 +98,5 @@ jobs:
             draft-qa/*.txt
             draft-qa/*.json
             draft-qa/*.pdf
+            draft-qa/*.csv
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
