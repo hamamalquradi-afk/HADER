@@ -56,13 +56,14 @@ class NativeUiAcceptanceTest {
   throw AssertionError("EditText missing")
  }
  private fun readQaDownload(name:String):ByteArray {
-  require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf"))
+  require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf",
+   "hader-qa-errors-first.csv","hader-qa-errors-repeat.csv","hader-qa-errors-cancel.csv"))
   return android.os.ParcelFileDescriptor.AutoCloseInputStream(
    automation.executeShellCommand("/system/bin/cat /sdcard/Download/"+name)
   ).use{it.readBytes()}
  }
- private fun openPdfPicker(name:String){
-  click("حفظ قالب PDF للطلاب")
+ private fun openPdfPicker(name:String,action:String="حفظ قالب PDF للطلاب"){
+  click(action)
   waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
   clickMatching("DocumentsUI roots"){n->
    val d=n.contentDescription?.toString().orEmpty()
@@ -87,7 +88,7 @@ class NativeUiAcceptanceTest {
    nodes(automation.rootInActiveWindow).none{it.viewIdResourceName?.endsWith(":id/roots_list")==true&&it.isVisibleToUser}}
   enter(0,name)
  }
- private fun dismissPdfPicker(){
+ private fun dismissPdfPicker(expectedScreen:String="إدارة الطلاب",expectedDetail:String="عدد النتائج: 1"){
   val now=android.os.SystemClock.elapsedRealtime()
   val deadline=now+15000
   var sent=0
@@ -95,7 +96,7 @@ class NativeUiAcceptanceTest {
   while(android.os.SystemClock.elapsedRealtime()<deadline){
    val root=automation.rootInActiveWindow
    val ui=nodes(root)
-   if(ui.any{it.text?.toString()=="إدارة الطلاب"}&&ui.any{it.text?.toString()=="عدد النتائج: 1"})return
+   if(ui.any{it.text?.toString()==expectedScreen}&&ui.any{it.text?.toString()==expectedDetail})return
    val elapsed=android.os.SystemClock.elapsedRealtime()
    if(elapsed>=nextBackAt&&sent<3&&root?.packageName?.toString()?.contains("documentsui",true)==true){
     assertTrue("DocumentsUI back action was not delivered",
@@ -127,6 +128,23 @@ class NativeUiAcceptanceTest {
    try{assertStudentQaPdfLayout(bitmap)}finally{bitmap.recycle()}
   }finally{file.delete()}
   text("إدارة الطلاب");text("عدد النتائج: 1")
+ }
+ private fun saveAndInspectErrors(name:String){
+  assertTrue(readQaDownload(name).isEmpty())
+  openPdfPicker(name,"حفظ تقرير أخطاء الاستيراد المنقح")
+  clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+   it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  val expected=("\"source_row\",\"source_page\",\"error_category\",\"validation_reason\",\"resolution_status\"\r\n"+
+   "\"2\",\"\",\"invalid_name\",\"اسم ناقص أو غير صالح\",\"unselected_needs_review\"\r\n").toByteArray(Charsets.UTF_8)
+  val deadline=android.os.SystemClock.elapsedRealtime()+90000
+  var bytes=byteArrayOf()
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   bytes=readQaDownload(name)
+   if(bytes.contentEquals(expected))break
+   android.os.SystemClock.sleep(500)
+  }
+  assertArrayEquals("Native error export must contain exactly the allowlisted CSV",expected,bytes)
+  text("معاينة الاستيراد")
  }
  private fun recreate(old:MainActivity):MainActivity{
   inst.runOnMainSync{old.recreate()}
@@ -211,6 +229,12 @@ class NativeUiAcceptanceTest {
    // Editable review: missing name, explicit edit and selection, cancel final confirm.
    click("لصق كشف CSV");enter(0,"name,university_id,grade\n,00008,98\nطالب آخر,00009,90");click("حفظ")
    text("معاينة الاستيراد")
+   saveAndInspectErrors("hader-qa-errors-first.csv")
+   assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
+   openPdfPicker("hader-qa-errors-cancel.csv","حفظ تقرير أخطاء الاستيراد المنقح")
+   dismissPdfPicker("معاينة الاستيراد","إجمالي الصفوف: 2 • محددة: 0 • تحتاج مراجعة: 1")
+   assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
+   saveAndInspectErrors("hader-qa-errors-repeat.csv")
    clickMatching("صف 2"){it.text?.toString()?.contains("صف 2")==true}
    click("تعديل الصف");enter(0,"طالب معدل");click("حفظ")
    click("تحديد الصفوف الصالحة")
