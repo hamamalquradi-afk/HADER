@@ -40,6 +40,8 @@ class StudentXlsxTemplateTest {
   assertTrue(sheet.contains("min=\"2\" max=\"2\" width=\"21\" customWidth=\"1\" style=\"1\""))
   assertTrue(parts.getValue("xl/styles.xml").contains("numFmtId=\"49\""))
   assertTrue(sheet.contains("rightToLeft=\"1\""))
+  assertTrue(sheet.contains("<t>الاسم الكامل</t>"))
+  assertTrue(sheet.contains("<t>الرقم الجامعي</t>"))
   assertTrue(StudentImport.candidates(bytes.inputStream(),"xlsx").isEmpty())
  }
 

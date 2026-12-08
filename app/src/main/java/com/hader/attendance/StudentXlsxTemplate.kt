@@ -32,7 +32,7 @@ internal fun blankStudentXlsxTemplate():ByteArray {
   "xl/worksheets/sheet1.xml" to """<worksheet xmlns="$ss">
    <sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews>
    <cols><col min="1" max="1" width="30" customWidth="1"/><col min="2" max="2" width="21" customWidth="1" style="1"/></cols>
-   <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" s="1" t="inlineStr"><is><t>university_id</t></is></c></row></sheetData>
+   <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>الاسم الكامل</t></is></c><c r="B1" s="1" t="inlineStr"><is><t>الرقم الجامعي</t></is></c></row></sheetData>
   </worksheet>""",
   "xl/styles.xml" to """<styleSheet xmlns="$ss">
    <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
