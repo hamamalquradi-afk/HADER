@@ -94,7 +94,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
             adb shell getprop ro.build.fingerprint | tr -d '\r' | tee draft-qa/emulator.txt
             gradle --no-daemon --console=plain :app:connectedDebugAndroidTest
-            python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json
+            bash -o pipefail -c 'python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json'
       - name: Archive only synthetic test reports and metadata
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

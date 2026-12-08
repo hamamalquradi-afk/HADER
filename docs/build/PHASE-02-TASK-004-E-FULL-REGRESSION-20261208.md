@@ -41,3 +41,6 @@ Add test built from actual generated Arabic workbook, verify blank, editable sel
 
 ## Native SAF / integration
 Prior cold XLSX zero-byte result unresolved; CSV provider ANR is separate evidence. No production picker change. Need actual cold/warm DocumentsUI save/cancel, byte comparison and lifecycle/scope diagnostics, API26/35. PR7 is older standalone migration rehearsal based on 5a7b4e369c2bab17a07d473b4aad70112ab52181, while main already contains additive Schema4 foundation (build18). Do not merge rehearsal blindly. PR9 base current main; overlaps Administration, database, MainActivity, PhaseTwoAndroidTest with PR10. Need isolated integration and full migration, historical schedule and regression validation; no merge here.
+
+## First new regression attempt and correction
+Run 48134192263 / job 147718121822 failed compileDebugAndroidTestKotlin at new test line 100: nullable ImportItem.sourceRow cannot be sorted as Comparable. Artifact 16199514859 retained as failed-run evidence. Correct assertion with requireNotNull for every source row before sorting; no ignored rows or weakened check. Explicit pipefail on API26 report gate prevents tee from masking verifier failure. No production change. API26 instrumentation was skipped by the failed build; do not record as passed. Retest warranted by compiler diagnostic.
