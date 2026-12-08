@@ -58,27 +58,54 @@ class NativeUiAcceptanceTest {
  private fun readQaDownload(name:String):ByteArray {
   require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf"))
   return android.os.ParcelFileDescriptor.AutoCloseInputStream(
-   automation.executeShellCommand("cat /sdcard/Download/"+name+" 2>/dev/null")
+   automation.executeShellCommand("/system/bin/cat /sdcard/Download/"+name)
   ).use{it.readBytes()}
  }
  private fun openPdfPicker(name:String){
   click("حفظ قالب PDF للطلاب")
   waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
-  // Select the Downloads root explicitly. Both AOSP and Google DocumentsUI expose it.
-  val current=nodes(automation.rootInActiveWindow)
-  if(current.none{it.text?.toString()?.equals("Downloads",true)==true&&it.isVisibleToUser}){
-   clickMatching("DocumentsUI roots"){n->
-    val d=n.contentDescription?.toString().orEmpty()
-    d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+  clickMatching("DocumentsUI roots"){n->
+   val d=n.contentDescription?.toString().orEmpty()
+   d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+  }
+  val deadline=android.os.SystemClock.elapsedRealtime()+15000
+  var selected=false
+  while(!selected&&android.os.SystemClock.elapsedRealtime()<deadline){
+   val label=nodes(automation.rootInActiveWindow).firstOrNull { n->
+    n.text?.toString()?.equals("Downloads",true)==true&&n.isVisibleToUser&&n.isEnabled&&
+     generateSequence(n){it.parent}.take(9).any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}
    }
+   // The accessible text can be a child of the actual clickable root row.
+   val row=label?.let{generateSequence(it){n->n.parent}.take(5)
+    .takeWhile{n->n.viewIdResourceName?.endsWith(":id/roots_list")!=true}
+    .firstOrNull{n->n.isVisibleToUser&&n.isEnabled&&n.isClickable}}
+   selected=row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
+   if(!selected)android.os.SystemClock.sleep(150)
   }
-  val visible=nodes(automation.rootInActiveWindow)
-  val root=visible.firstOrNull{it.text?.toString()?.equals("Downloads",true)==true&&it.isVisibleToUser}
-  if(root!=null&&root.isClickable){assertTrue(root.performAction(AccessibilityNodeInfo.ACTION_CLICK))}
-  else if(visible.any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}){
-   clickMatching("Downloads root"){it.text?.toString()?.equals("Downloads",true)==true}
-  }
+  assertTrue("Unable to activate the Downloads root row",selected)
+  waitNode{n->n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled&&
+   nodes(automation.rootInActiveWindow).none{it.viewIdResourceName?.endsWith(":id/roots_list")==true&&it.isVisibleToUser}}
   enter(0,name)
+ }
+ private fun dismissPdfPicker(){
+  val now=android.os.SystemClock.elapsedRealtime()
+  val deadline=now+15000
+  var sent=0
+  var nextBackAt=now
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   val root=automation.rootInActiveWindow
+   val ui=nodes(root)
+   if(ui.any{it.text?.toString()=="إدارة الطلاب"}&&ui.any{it.text?.toString()=="عدد النتائج: 1"})return
+   val elapsed=android.os.SystemClock.elapsedRealtime()
+   if(elapsed>=nextBackAt&&sent<3&&root?.packageName?.toString()?.contains("documentsui",true)==true){
+    assertTrue("DocumentsUI back action was not delivered",
+     automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+    sent++
+    nextBackAt=elapsed+1250
+   }
+   android.os.SystemClock.sleep(120)
+  }
+  throw AssertionError("PDF cancellation did not return to the student screen; back actions="+sent)
  }
  private fun saveAndInspectPdf(name:String){
   assertTrue(readQaDownload(name).isEmpty())
@@ -167,11 +194,7 @@ class NativeUiAcceptanceTest {
    saveAndInspectPdf("hader-qa-template-first.pdf")
    assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
    openPdfPicker("hader-qa-template-cancel.pdf")
-   automation.executeShellCommand("input keyevent 4").close()
-   // If the keyboard consumed back, dismiss the picker with a second back.
-   if(nodes(automation.rootInActiveWindow).any{it.packageName?.toString()?.contains("documentsui",true)==true}){
-    automation.executeShellCommand("input keyevent 4").close()
-   }
+   dismissPdfPicker()
    text("إدارة الطلاب");text("عدد النتائج: 1")
    assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
    saveAndInspectPdf("hader-qa-template-repeat.pdf")
