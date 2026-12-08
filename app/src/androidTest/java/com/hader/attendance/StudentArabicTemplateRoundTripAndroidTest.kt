@@ -97,7 +97,7 @@ class StudentArabicTemplateRoundTripAndroidTest {
    assertEquals(digest,batch.sourceSha256)
    assertEquals(listOf(4,2,2,2),listOf(batch.totalCount,batch.selectedCount,batch.savedCount,batch.rejectedCount))
    val items=db.dao().importItems(batch.id)
-   assertEquals(listOf(2,3),items.map{it.sourceRow}.sorted())
+   assertEquals(listOf(2,3),items.map{requireNotNull(it.sourceRow)}.sorted())
    assertTrue(items.all{it.studentId!=null&&it.candidateName==null&&it.candidateNumber==null})
    assertEquals(batch.id,svc.auditLogs().single{it.operation=="IMPORT_BATCH"}.targetId)
    val committedAudit=svc.auditLogs()
