@@ -224,6 +224,26 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(candidate,"مرشح","00042",true)}
   db.dao().updateUser(a)
   assertEquals(before,svc.auditLogs());assertEquals(0,svc.studentCount());assertEquals(listOf(candidate),svc.unresolvedCandidates())
+  val (_,foreignKey)=other()
+  val foreign=Administration(db,foreignKey)
+  foreign.createGroup("Synthetic other group","Other owner")
+  assertTrue(foreign.unresolvedCandidates().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){foreign.discardUnresolvedCandidate(candidate.copy(scope=ImportScope(foreign.actor()!!.id,foreign.actor()!!.groupId)),true)}
+  val deputy=svc.createDeputy("Synthetic deputy",setOf("STUDENTS"))
+  val (remote,remoteKey)=other()
+  enroll(remote,deputy.id)
+  val allowed=Administration(db,remoteKey)
+  val local=allowed.unresolvedCandidates().single()
+  assertEquals(deputy.id,local.scope.actorId)
+  allowed.editUnresolvedCandidate(local,"مرشح مصحح","00042")
+  val refreshed=allowed.unresolvedCandidates().single()
+  val limited=svc.createDeputy("Limited",setOf("TEACHERS"))
+  val (restricted,restrictedKey)=other()
+  enroll(restricted,limited.id)
+  assertThrows(IllegalArgumentException::class.java){Administration(db,restrictedKey).unresolvedCandidates()}
+  svc.revokeDeputy(deputy.id)
+  assertThrows(IllegalArgumentException::class.java){allowed.promoteUnresolvedCandidate(refreshed,"مرشح مصحح","00042",true)}
+  assertEquals(0,svc.studentCount())
  }
  @Test fun catalogReviewCreatesOnlyAfterSelectionAndKeepsDraft(){
   val t=svc.createTerm("Term")
