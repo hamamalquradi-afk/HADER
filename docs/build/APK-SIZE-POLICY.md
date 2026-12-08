@@ -49,3 +49,6 @@ Actual TEST-ONLY APK 2,169,262 bytes, run47650644960, artifact15988562019. +26,9
 
 ## V0.2.1 signed field candidate — Build21
 Actual signed APK 2,181,716 bytes, original artifact15990528741, SHA256 3cd773556b9d8543e0e2c04e986f1dd8f561e93925f80df8f652fe5a76c503dc. Within 8,000,000-byte cap. Original historical update API26/35 successful, physical QA pending. Later source builds22/23 failed, 24/25 pending; no measured new APK. No new engine dependency.
+
+## T004 Build #25 — verified prior baseline
+Run47658170188 (source cc9628b0a912db2bd0ceee68ab1af2bcad205102), TEST-ONLY APK actual 2,216,118 bytes per build log, artifact15991302717. Below 8,000,000 bytes by 5,783,882. Not the new schedule-history branch; its measured APK size is pending. No comparison of installed size or stable signing to TEST-ONLY; installed size still pending.
