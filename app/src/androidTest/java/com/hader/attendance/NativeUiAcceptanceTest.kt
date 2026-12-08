@@ -261,6 +261,22 @@ class NativeUiAcceptanceTest {
    click("تأكيد الاستيراد النهائي");click("تأكيد")
    text("عدد النتائج: 3")
    waitNode{it.text?.toString()?.contains("طالب معدل • 00008")==true}
+   // Explicit draft save and new Activity reopen; never appears in student list.
+   click("لصق كشف CSV");enter(0,"name,university_id\nمرشح اصطناعي,");click("حفظ")
+   text("معاينة الاستيراد");click("حفظ غير المحددة كمسودات مرشحين");click("تأكيد")
+   text("عدد النتائج: 3");click("المرشحون غير المعتمدين")
+   waitNode{it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()
+   activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+   text("إدارة الجداول");click("إدارة الطلاب");text("عدد النتائج: 3");click("المرشحون غير المعتمدين")
+   clickMatching("مرشح اصطناعي"){it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   click("اعتماد طالب جديد");enter(1,"00055");click("حفظ");click("إلغاء")
+   waitNode{it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   clickMatching("مرشح اصطناعي"){it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   click("اعتماد طالب جديد");enter(1,"00055");click("حفظ");click("تأكيد")
+   text("مسودات محلية منفصلة عن الطلاب والحسابات والتحضير. النتائج: 0")
+   click("رجوع");text("عدد النتائج: 4")
+   waitNode{it.text?.toString()?.contains("مرشح اصطناعي • 00055")==true}
    click("الرئيسية");text("إدارة الجداول")
    click("إدارة الدكاترة");click("استيراد الدكاترة");click("لصق CSV")
    enter(0,"teacher\nدكتور اصطناعي");click("حفظ")

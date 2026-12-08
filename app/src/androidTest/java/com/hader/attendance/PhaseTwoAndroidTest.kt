@@ -145,6 +145,86 @@ class PhaseTwoAndroidTest {
   assertEquals(500,batch.savedCount);assertEquals(500,db.dao().importItems(batch.id).size)
   android.util.Log.i("HADER_QA","synthetic500 preview_ms=$previewMs filters40_ms=$filterMs atomic_commit_ms=$commitMs")
  }
+ @Test fun mixedCandidatesAndStudentsCommitTogetherWithoutCreatingUnresolvedAccounts(){
+  val p=svc.prepareStudentReview("name,university_id,grade\nطالب صحيح,00042,98\nطالب بلا رقم,,PRIVATE_GRADE\nطالب مكرر,00042,PRIVATE_SIGNATURE\nطالب مقترح,00043,90".byteInputStream(),"csv").toggle(2)
+  val a=svc.actor()!!;val originalUsers=db.dao().users(a.groupId).size
+  val before=svc.auditLogs()
+  assertThrows(IllegalArgumentException::class.java){svc.saveUnresolvedCandidates(p,setOf(3,4,5),false)}
+  assertEquals(before,svc.auditLogs());assertEquals(0,svc.studentCount())
+  val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_candidate_mixed_failure BEFORE INSERT ON ImportItems WHEN NEW.resolution='UNRESOLVED' BEGIN SELECT RAISE(ABORT,'synthetic candidate failure'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.saveUnresolvedCandidates(p,setOf(3,4,5),true)}
+  assertEquals(before,svc.auditLogs());assertEquals(originalUsers,db.dao().users(a.groupId).size)
+  assertTrue(svc.importHistory().isEmpty());assertTrue(svc.unresolvedCandidates().isEmpty());assertEquals(0,svc.studentCount())
+  sql.execSQL("DROP TRIGGER qa_candidate_mixed_failure")
+  assertEquals(CandidateSaveResult(1,3),svc.saveUnresolvedCandidates(p,setOf(3,4,5),true))
+  assertEquals(1,svc.studentCount());assertEquals(originalUsers+1,db.dao().users(a.groupId).size)
+  val drafts=svc.unresolvedCandidates().associateBy{it.item.sourceRow}
+  assertEquals(setOf(3,4,5),drafts.keys)
+  assertEquals("MISSING_ID",drafts.getValue(3).item.reasonCode)
+  assertEquals("EXISTING_ID",drafts.getValue(4).item.reasonCode)
+  assertEquals("UNVERIFIED_ID",drafts.getValue(5).item.reasonCode)
+  assertTrue(drafts.values.all{it.item.studentId==null&&it.item.userId==null&&it.item.subjectId==null})
+  assertEquals(1,svc.importHistory().size)
+  assertEquals(1,svc.importHistory().single().savedCount)
+  val redacted=svc.redactedImportHistoryCsv(svc.importHistoryExportScope(a.id)).toString(Charsets.UTF_8)
+  assertFalse(redacted.contains("STUDENT_CANDIDATES"));assertFalse(redacted.contains("00042"));assertFalse(redacted.contains("PRIVATE"))
+  assertThrows(IllegalArgumentException::class.java){svc.saveUnresolvedCandidates(svc.prepareStudentReview("name,university_id,grade\nطالب صحيح,00042,98\nطالب بلا رقم,,PRIVATE_GRADE\nطالب مكرر,00042,PRIVATE_SIGNATURE\nطالب مقترح,00043,90".byteInputStream(),"csv"),setOf(3))}
+  assertEquals(3,svc.unresolvedCandidates().size)
+  sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+ }
+ @Test fun candidatePromotionLinkRejectionAndStaleSnapshotAreAtomic(){
+  val a=svc.actor()!!;val existing=svc.addStudent("سجل موجود","00042")
+  val p=svc.prepareStudentReview("name,university_id\nمرشح أول,\nمرشح مطابق,٠٠٠٤٢\nمرشح مرفوض,00043".byteInputStream(),"csv")
+  svc.saveUnresolvedCandidates(p,setOf(2,3,4))
+  val initial=svc.unresolvedCandidates().associateBy{it.item.sourceRow}
+  val first=initial.getValue(2);val same=initial.getValue(3);val reject=initial.getValue(4)
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(first,"مرشح أول","",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(first,"مرشح أول","00044",false)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(same,"مرشح مطابق","00042",true)}
+  svc.editUnresolvedCandidate(first,"اسم مصحح","00044")
+  assertThrows(IllegalArgumentException::class.java){svc.discardUnresolvedCandidate(first,true)}
+  val updated=svc.unresolvedCandidates("00044").single()
+  val before=svc.auditLogs();val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_candidate_promote_failure BEFORE UPDATE ON ImportItems WHEN NEW.resolution='PROMOTED' BEGIN SELECT RAISE(ABORT,'synthetic promotion rollback'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.promoteUnresolvedCandidate(updated,"اسم مصحح","00044",true)}
+  assertEquals(before,svc.auditLogs());assertEquals(1,svc.studentCount());assertEquals(3,svc.unresolvedCandidates().size)
+  sql.execSQL("DROP TRIGGER qa_candidate_promote_failure")
+  val student=svc.promoteUnresolvedCandidate(updated,"اسم مصحح","00044",true)
+  assertEquals("00044",student.universityId);assertFalse(svc.bindingStatus(student.userId))
+  assertEquals(listOf(existing.id),svc.candidateLinkOptions(same,"٠٠٠٤٢").map{it.id})
+  assertThrows(IllegalArgumentException::class.java){svc.linkUnresolvedCandidate(same,student.id,"00042",true)}
+  svc.linkUnresolvedCandidate(same,existing.id,"00042",true)
+  assertThrows(IllegalArgumentException::class.java){svc.discardUnresolvedCandidate(reject,false)}
+  svc.discardUnresolvedCandidate(reject,true)
+  assertTrue(svc.unresolvedCandidates().isEmpty());assertEquals(2,svc.studentCount())
+  val stored=db.dao().importItems(first.item.batchId)
+  assertEquals(setOf("PROMOTED","LINKED","REJECTED"),stored.map{it.resolution}.toSet())
+  assertTrue(stored.all{it.candidateName==null&&it.candidateNumber==null&&it.reasonCode==null&&it.userId==null})
+  assertEquals(student.id,stored.single{it.resolution=="PROMOTED"}.studentId)
+  assertEquals(existing.id,stored.single{it.resolution=="LINKED"}.studentId)
+  assertTrue(svc.importHistory().isEmpty())
+  assertTrue(svc.auditLogs().filter{it.operation.startsWith("CANDIDATE_")}.none{it.reason.contains("00044")||it.reason.contains("مرشح")})
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(updated,"اسم مصحح","00045",true)}
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.unresolvedCandidates()}
+  db.dao().updateUser(a)
+ }
+ @Test fun candidateActorGroupIsolationAndUnauthorizedWrites(){
+  val a=svc.actor()!!
+  val p=svc.prepareStudentReview("name,university_id\nمرشح بلا رقم,".byteInputStream(),"csv")
+  svc.saveUnresolvedCandidates(p,setOf(2))
+  val candidate=svc.unresolvedCandidates().single()
+  val before=svc.auditLogs()
+  assertThrows(IllegalArgumentException::class.java){svc.discardUnresolvedCandidate(candidate.copy(scope=candidate.scope.copy(groupId="other")),true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(candidate.copy(scope=candidate.scope.copy(actorId="other")),"مرشح","00042",true)}
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.saveUnresolvedCandidates(p,setOf(2))}
+  assertThrows(IllegalArgumentException::class.java){svc.editUnresolvedCandidate(candidate,"مرشح","00042")}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(candidate,"مرشح","00042",true)}
+  db.dao().updateUser(a)
+  assertEquals(before,svc.auditLogs());assertEquals(0,svc.studentCount());assertEquals(listOf(candidate),svc.unresolvedCandidates())
+ }
  @Test fun catalogReviewCreatesOnlyAfterSelectionAndKeepsDraft(){
   val t=svc.createTerm("Term")
   val teachers=svc.prepareCatalogReview("teacher\nدكتور نموذج".byteInputStream(),"csv",DraftKind.TEACHERS)
