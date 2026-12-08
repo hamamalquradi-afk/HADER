@@ -6,8 +6,8 @@ import java.io.OutputStream
 import java.security.DigestOutputStream
 import java.util.Locale
 
-internal data class ImportSourceMeta(val format:String,val digest:String){
- init{require(format in setOf("csv","xlsx")&&digest.matches(Regex("[0-9a-f]{64}")))}
+internal data class ImportSourceMeta(val format:String,val digest:String,val profileVersion:String="structured-v1"){
+ init{require(format in setOf("csv","xlsx")&&digest.matches(Regex("[0-9a-f]{64}"))&&profileVersion in setOf("structured-v1","structured-mapped-v1"))}
  companion object {
   fun from(bytes:ByteArray,format:String)=ImportSourceMeta(format.lowercase(Locale.ROOT),hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
  }

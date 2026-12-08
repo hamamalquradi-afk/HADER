@@ -95,6 +95,15 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }
   }
  }
+ internal fun prepareStudentMapping(input:java.io.InputStream,format:String):StudentMappingDraft=tx{
+  val a=requireAccess("STUDENTS")
+  StudentMappingDraft.read(ImportScope(a.id,a.groupId),input,format)
+ }
+ internal fun projectStudentMapping(draft:StudentMappingDraft,mapping:StudentColumnMapping):StudentReview=tx{
+  val a=requireAccess("STUDENTS")
+  require(draft.scope==ImportScope(a.id,a.groupId)){"تغير الحساب أو المجموعة؛ اختر الكشف مجددًا"}
+  draft.project(mapping,d.students(a.groupId).map{it.universityId}.toSet())
+ }
  internal fun prepareStudentReview(input:java.io.InputStream,format:String):StudentReview{
   val a=requireAccess("STUDENTS")
   val bytes=StudentImport.bytes(input)
@@ -105,7 +114,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   total:Int,plan:List<List<String>>,items:List<ImportItem>):Int{
   val n=items.size;require(n in 1..total&&n==plan.size)
   val batch=id();val time=now()
-  d.importBatch(ImportBatch(batch,a.groupId,a.id,kind,source.format,source.digest,"structured-v1",target,termId,scheduleId,
+  d.importBatch(ImportBatch(batch,a.groupId,a.id,kind,source.format,source.digest,source.profileVersion,target,termId,scheduleId,
    ImportHistory.planHash(plan),total,n,n,total-n,"COMMITTED",time,time))
   if(kind=="STUDENTS") d.bulkStudentImportItems(items.map{it.copy(batchId=batch)})
   else items.forEach{d.importItem(it.copy(batchId=batch))}

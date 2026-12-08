@@ -31,13 +31,22 @@ object StudentImport {
   require(names.size==1&&ids.size==1){"حدد عمودًا واحدًا للاسم وعمودًا واحدًا للرقم الجامعي"}
   return names.single() to ids.single()
  }
- internal fun candidates(input:InputStream,format:String):List<ReviewRow>{
+ internal fun mappingHeaders(raw:ByteArray,format:String):List<String>{
+  val table=when(format.lowercase(java.util.Locale.ROOT)){
+   "csv"->readTable(raw.inputStream(),"csv")
+   "xlsx"->xlsx(raw,headerOnly=true)
+   else->throw IllegalArgumentException("الصيغ المدعومة CSV وXLSX فقط")
+  }
+  return requireNotNull(table.firstOrNull()?.takeIf{it.isNotEmpty()}){"الصف الأول لا يحتوي عناوين أعمدة"}
+ }
+ internal fun candidates(input:InputStream,format:String,mapping:StudentColumnMapping?=null):List<ReviewRow>{
+  fun columnsFor(header:List<String>)=mapping?.checked(header)?:studentColumns(header)
   var columns:Pair<Int,Int>?=null
   val table=if(format.lowercase()=="xlsx"){
-   xlsx(bytes(input)){header->studentColumns(header).also{columns=it}}
+   xlsx(bytes(input)){header->columnsFor(header).also{columns=it}}
   }else readTable(input,format)
   require(table.isNotEmpty()){"الملف فارغ"}
-  val (name,id)=columns?:studentColumns(table.first())
+  val (name,id)=columns?:columnsFor(table.first())
   return table.drop(1).mapIndexedNotNull{i,line->
    val n=line.getOrElse(name){""};val no=line.getOrElse(id){""}
    if(n.isBlank()&&no.isBlank())null else ReviewRow(i+2,n,no)
@@ -140,7 +149,7 @@ object StudentImport {
    return value.padStart(requireNotNull(code).length,'0')
   }
  }
- private fun xlsx(raw:ByteArray,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
+ private fun xlsx(raw:ByteArray,headerOnly:Boolean=false,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
   require(raw.size>=22&&raw[0]==80.toByte()&&raw[1]==75.toByte()){"ملف XLSX تالف"}
   val end=(raw.size-22 downTo maxOf(0,raw.size-65557)).firstOrNull{i->raw[i]==80.toByte()&&raw[i+1]==75.toByte()&&raw[i+2]==5.toByte()&&raw[i+3]==6.toByte()&&i+22+(raw[i+20].toInt() and 255)+256*(raw[i+21].toInt() and 255)==raw.size}
   require(end!=null){"أرشيف XLSX ناقص"}
@@ -177,6 +186,7 @@ object StudentImport {
   rows.forEach{row->
    val num=row.getAttribute("r").toIntOrNull()?:expected
    require(num>=expected&&num<=5001)
+   if(headerOnly&&num!=1)throw IllegalArgumentException("الصف الأول لا يحتوي عناوين أعمدة")
    while(expected<num){table.add(emptyList());expected++}
    val cells=mutableListOf<String>();val seen=mutableSetOf<Int>()
    elements(row,"c").forEach cell@{c->
@@ -200,6 +210,7 @@ object StudentImport {
      else->error("نوع خلية غير مدعوم")
     };require(cells[col].length<=4096)
    };table.add(cells)
+   if(headerOnly&&num==1)return table
    if(num==1)selected=project?.invoke(cells)
    expected++
   }

@@ -31,6 +31,7 @@ class MainActivity:Activity(){
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
  private var pendingStudents:ImportPickerScope?=null
+ private var pendingMappedStudents:ImportPickerScope?=null
  private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
  private var pendingStudentCsvTemplate:StudentCsvTemplateRequest?=null
  private var activeImportErrorPreview:ImportErrorPreview?=null
@@ -297,6 +298,7 @@ class MainActivity:Activity(){
   button("حفظ قالب CSV للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.CSV)}
   button("حفظ قالب Excel للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.XLSX)}
   button("حفظ قالب PDF للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.PDF)}
+  button("تعيين أعمدة كشف الطلاب"){chooseStudentMappingSource()}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -304,6 +306,39 @@ class MainActivity:Activity(){
     2->enroll(s.userId)
     3->work({service.signedRevocations(s.userId)}){showText("سجلات الإلغاء الموقعة",it.joinToString("\n\n").ifEmpty{"لا يوجد إلغاء"})}
    }}
+  }
+ }
+ private fun chooseStudentMappingSource(){
+  val route=navigation.current.route
+  val actor=actorId
+  if(route.page!=Page.STUDENTS||actor==null||pendingMappedStudents!=null)return
+  choose("مصدر الكشف لتعيين الأعمدة",listOf("ملف CSV / XLSX","لصق CSV")){index->
+   if(index==0){
+    pendingMappedStudents=ImportPickerScope(route,actor)
+    try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},STUDENT_MAPPING_REQUEST)}
+    catch(e:Exception){pendingMappedStudents=null;error(e)}
+   }else form("كشف الطلاب لتعيين الأعمدة",listOf("الصق CSV مع صف العناوين" to "")){v->
+    work({service.prepareStudentMapping(v[0].byteInputStream(),"csv")}){chooseStudentMapping(it,route)}
+   }
+  }
+ }
+ private fun chooseStudentMapping(draft:StudentMappingDraft,route:Route){
+  fun current()=navigation.current.route==route&&route.page==Page.STUDENTS&&actorId==draft.scope.actorId
+  if(!current())return
+  val columns=draft.headers.indices.filter{StudentColumnMapping.allowed(draft.headers[it])}
+  if(columns.isEmpty()){error(IllegalArgumentException("لا توجد أعمدة قابلة للتعيين"));return}
+  fun label(i:Int)="عمود "+(i+1)+" • "+draft.headers[i].take(100)
+  choose("حدد عمود الاسم الكامل",columns.map(::label)){n->
+   val name=columns[n]
+   val ids=columns.filter{it!=name}
+   choose("حدد عمود الرقم الجامعي",ids.map(::label)+listOf("لا يوجد عمود رقم جامعي؛ مراجعة يدوية")){i->
+    val id=ids.getOrNull(i)
+    val mapping=StudentColumnMapping(name,id)
+    val idLabel=id?.let(::label)?:"غير موجود؛ لا يمكن حفظ الطالب قبل إدخال رقم صحيح"
+    confirm("الاسم: "+label(name)+"\nالرقم الجامعي: "+idLabel+"\nتأكد من الهوية؛ لا تستخدم الدرجات أو أرقام الصفوف. ستفتح معاينة دون حفظ.") {
+     if(current())work({service.projectStudentMapping(draft,mapping)}){if(current())renderStudentReview(it)}
+    }
+   }
   }
  }
  private fun chooseStudentTemplateDestination(format:StudentTemplateFormat){
@@ -402,6 +437,22 @@ class MainActivity:Activity(){
      openInput={contentResolver.openInputStream(destination)}
     )
    }){Toast.makeText(this,"تم حفظ تقرير أخطاء الاستيراد المنقح",Toast.LENGTH_LONG).show()}
+   return
+  }
+  if(requestCode==STUDENT_MAPPING_REQUEST){
+   val pending=pendingMappedStudents
+   pendingMappedStudents=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,pending,ImportPickerScope(navigation.current.route,actorId))){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغير الحساب أو الشاشة؛ اختر الكشف مجددًا",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val selected=requireNotNull(uri);val route=requireNotNull(pending).route
+   work({
+    val file=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
+    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareStudentMapping(it,file.substringAfterLast('.',""))}
+   }){chooseStudentMapping(it,route)}
    return
   }
   if(requestCode==55||requestCode==58){
