@@ -55,6 +55,97 @@ class NativeUiAcceptanceTest {
   }
   throw AssertionError("EditText missing")
  }
+ private fun readQaDownload(name:String):ByteArray {
+  require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf",
+   "hader-qa-errors-first.csv","hader-qa-errors-repeat.csv","hader-qa-errors-cancel.csv"))
+  return android.os.ParcelFileDescriptor.AutoCloseInputStream(
+   automation.executeShellCommand("/system/bin/cat /sdcard/Download/"+name)
+  ).use{it.readBytes()}
+ }
+ private fun openPdfPicker(name:String,action:String="حفظ قالب PDF للطلاب"){
+  click(action)
+  waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
+  clickMatching("DocumentsUI roots"){n->
+   val d=n.contentDescription?.toString().orEmpty()
+   d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+  }
+  val deadline=android.os.SystemClock.elapsedRealtime()+15000
+  var selected=false
+  while(!selected&&android.os.SystemClock.elapsedRealtime()<deadline){
+   val label=nodes(automation.rootInActiveWindow).firstOrNull { n->
+    n.text?.toString()?.equals("Downloads",true)==true&&n.isVisibleToUser&&n.isEnabled&&
+     generateSequence(n){it.parent}.take(9).any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}
+   }
+   // The accessible text can be a child of the actual clickable root row.
+   val row=label?.let{generateSequence(it){n->n.parent}.take(5)
+    .takeWhile{n->n.viewIdResourceName?.endsWith(":id/roots_list")!=true}
+    .firstOrNull{n->n.isVisibleToUser&&n.isEnabled&&n.isClickable}}
+   selected=row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
+   if(!selected)android.os.SystemClock.sleep(150)
+  }
+  assertTrue("Unable to activate the Downloads root row",selected)
+  waitNode{n->n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled&&
+   nodes(automation.rootInActiveWindow).none{it.viewIdResourceName?.endsWith(":id/roots_list")==true&&it.isVisibleToUser}}
+  enter(0,name)
+ }
+ private fun dismissPdfPicker(expectedScreen:String="إدارة الطلاب",expectedDetail:String="عدد النتائج: 1"){
+  val now=android.os.SystemClock.elapsedRealtime()
+  val deadline=now+15000
+  var sent=0
+  var nextBackAt=now
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   val root=automation.rootInActiveWindow
+   val ui=nodes(root)
+   if(ui.any{it.text?.toString()==expectedScreen}&&ui.any{it.text?.toString()==expectedDetail})return
+   val elapsed=android.os.SystemClock.elapsedRealtime()
+   if(elapsed>=nextBackAt&&sent<3&&root?.packageName?.toString()?.contains("documentsui",true)==true){
+    assertTrue("DocumentsUI back action was not delivered",
+     automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+    sent++
+    nextBackAt=elapsed+1250
+   }
+   android.os.SystemClock.sleep(120)
+  }
+  throw AssertionError("PDF cancellation did not return to the student screen; back actions="+sent)
+ }
+ private fun saveAndInspectPdf(name:String){
+  assertTrue(readQaDownload(name).isEmpty())
+  openPdfPicker(name)
+  clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+   it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  val deadline=android.os.SystemClock.elapsedRealtime()+90000
+  var bytes=byteArrayOf()
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   bytes=readQaDownload(name)
+   if(bytes.size>1024&&bytes.takeLast(32).toByteArray().toString(Charsets.US_ASCII).contains("%%EOF"))break
+   android.os.SystemClock.sleep(500)
+  }
+  assertTrue("Native PDF destination empty or incomplete: "+name,bytes.size>1024)
+  val file=java.io.File(inst.targetContext.cacheDir,"hader-native-qa-"+name)
+  try{
+   file.writeBytes(bytes)
+   val bitmap=renderStudentQaPdf(file)
+   try{assertStudentQaPdfLayout(bitmap)}finally{bitmap.recycle()}
+  }finally{file.delete()}
+  text("إدارة الطلاب");text("عدد النتائج: 1")
+ }
+ private fun saveAndInspectErrors(name:String){
+  assertTrue(readQaDownload(name).isEmpty())
+  openPdfPicker(name,"حفظ تقرير أخطاء الاستيراد المنقح")
+  clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+   it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  val expected=("\"source_row\",\"source_page\",\"error_category\",\"validation_reason\",\"resolution_status\"\r\n"+
+   "\"2\",\"\",\"invalid_name\",\"اسم ناقص أو غير صالح\",\"unselected_needs_review\"\r\n").toByteArray(Charsets.UTF_8)
+  val deadline=android.os.SystemClock.elapsedRealtime()+90000
+  var bytes=byteArrayOf()
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   bytes=readQaDownload(name)
+   if(bytes.contentEquals(expected))break
+   android.os.SystemClock.sleep(500)
+  }
+  assertArrayEquals("Native error export must contain exactly the allowlisted CSV",expected,bytes)
+  text("معاينة الاستيراد")
+ }
  private fun recreate(old:MainActivity):MainActivity{
   inst.runOnMainSync{old.recreate()}
   val end=android.os.SystemClock.elapsedRealtime()+15000
@@ -116,6 +207,15 @@ class NativeUiAcceptanceTest {
    waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="00099"}
    click("إلغاء");text("تجاهل التعديلات غير المحفوظة؟");click("تجاهل")
    text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // First observed PDF picker save in this fresh app session, then cancel and warm repeat.
+   // These are real DocumentsUI destinations, not injected callbacks or temporary mock streams.
+   saveAndInspectPdf("hader-qa-template-first.pdf")
+   assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
+   openPdfPicker("hader-qa-template-cancel.pdf")
+   dismissPdfPicker()
+   text("إدارة الطلاب");text("عدد النتائج: 1")
+   assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
+   saveAndInspectPdf("hader-qa-template-repeat.pdf")
    // SAF cancellation: no file selected, no import preview or DB write.
    click("استيراد CSV / XLSX")
    waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
@@ -129,6 +229,12 @@ class NativeUiAcceptanceTest {
    // Editable review: missing name, explicit edit and selection, cancel final confirm.
    click("لصق كشف CSV");enter(0,"name,university_id,grade\n,00008,98\nطالب آخر,00009,90");click("حفظ")
    text("معاينة الاستيراد")
+   saveAndInspectErrors("hader-qa-errors-first.csv")
+   assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
+   openPdfPicker("hader-qa-errors-cancel.csv","حفظ تقرير أخطاء الاستيراد المنقح")
+   dismissPdfPicker("معاينة الاستيراد","إجمالي الصفوف: 2 • محددة: 0 • تحتاج مراجعة: 1")
+   assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
+   saveAndInspectErrors("hader-qa-errors-repeat.csv")
    clickMatching("صف 2"){it.text?.toString()?.contains("صف 2")==true}
    click("تعديل الصف");enter(0,"طالب معدل");click("حفظ")
    click("تحديد الصفوف الصالحة")

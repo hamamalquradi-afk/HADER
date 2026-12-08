@@ -97,4 +97,5 @@ jobs:
           path: |
             draft-qa/*.txt
             draft-qa/*.json
+            draft-qa/*.pdf
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml

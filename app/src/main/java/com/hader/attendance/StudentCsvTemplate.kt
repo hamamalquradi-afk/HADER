@@ -5,8 +5,9 @@ internal const val STUDENT_CSV_TEMPLATE_FILENAME="hader-students-template.csv"
 
 internal enum class StudentTemplateFormat(val mime:String,val filename:String,val savedMessage:String){
  CSV("text/csv",STUDENT_CSV_TEMPLATE_FILENAME,"تم حفظ القالب. اضبط عمود الرقم الجامعي كنص لحفظ الأصفار"),
- XLSX("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","hader-students-template.xlsx","تم حفظ قالب Excel. عمود الرقم الجامعي مهيأ كنص لحفظ الأصفار");
- fun bytes():ByteArray=when(this){CSV->blankStudentCsvTemplate();XLSX->blankStudentXlsxTemplate()}
+ XLSX("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","hader-students-template.xlsx","تم حفظ قالب Excel. عمود الرقم الجامعي مهيأ كنص لحفظ الأصفار"),
+ PDF("application/pdf","hader-students-template.pdf","تم حفظ قالب PDF والتحقق من محتواه");
+ fun bytes():ByteArray=when(this){CSV->blankStudentCsvTemplate();XLSX->blankStudentXlsxTemplate();PDF->blankStudentPdfTemplate()}
 }
 
 internal data class StudentCsvTemplateRequest(

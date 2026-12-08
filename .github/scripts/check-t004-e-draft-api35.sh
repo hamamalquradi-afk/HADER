@@ -19,3 +19,4 @@ if grep -Fq 'android.permission.INTERNET' draft-qa/apk-badging.txt; then
 fi
 sha256sum "$apk" | tee draft-qa/apk-sha256.txt
 stat -c '%s' "$apk" | tee draft-qa/apk-size.txt
+bash .github/scripts/check-t004-e-pdf-saf.sh
