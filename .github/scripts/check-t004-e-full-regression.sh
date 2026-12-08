@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p draft-qa
+gradle --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
+python3 - <<'PY' | tee draft-qa/jvm-lint-summary.json
+import json
+from pathlib import Path
+from xml.etree import ElementTree as ET
+reports=sorted(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+assert reports, "No JVM XML"
+counts=dict.fromkeys(("tests","failures","errors","skipped"),0)
+seen=set()
+for path in reports:
+    suite=ET.parse(path).getroot()
+    assert suite.tag=="testsuite"
+    cases=suite.findall("testcase")
+    assert int(suite.attrib["tests"])==len(cases)
+    for key in counts:
+        counts[key]+=int(suite.get(key,"0"))
+    for case in cases:
+        identity=(case.get("classname"),case.get("name"))
+        assert all(identity) and identity not in seen
+        seen.add(identity)
+        assert not any(case.find(n) is not None for n in ("failure","error","skipped"))
+assert counts["tests"]>=67 and not any(counts[k] for k in ("failures","errors","skipped"))
+assert ("com.hader.attendance.StudentXlsxTemplateTest","anExplicitTextRowKeepsTheLeadingZerosWithRealImporter") in seen
+lint=ET.parse("app/build/reports/lint-results-debug.xml").getroot()
+assert lint.tag=="issues"
+issues=lint.findall("issue")
+errors=sum(i.get("severity") in ("Error","Fatal") for i in issues)
+warnings=sum(i.get("severity")=="Warning" for i in issues)
+assert not errors
+print(json.dumps({"jvm":counts,"lint":{"errors":errors,"warnings":warnings}},indent=2))
+PY
+apk=app/build/outputs/apk/debug/app-debug.apk
+testapk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+test -s "$apk"
+test -s "$testapk"
+test "$(stat -c '%s' "$apk")" -le 8000000
+tools="$ANDROID_HOME/build-tools/35.0.0"
+"$tools/aapt" dump badging "$apk" > draft-qa/apk-badging.txt
+grep -F "package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" draft-qa/apk-badging.txt
+grep -Fx "sdkVersion:'26'" draft-qa/apk-badging.txt
+grep -Fx "targetSdkVersion:'35'" draft-qa/apk-badging.txt
+if grep -Fq 'android.permission.INTERNET' draft-qa/apk-badging.txt; then exit 1; fi
+"$tools/apksigner" verify --verbose "$apk" > draft-qa/debug-signature.txt
+sha256sum "$apk" "$testapk" | tee draft-qa/apk-sha256.txt
+stat -c '%s %n' "$apk" "$testapk" | tee draft-qa/apk-size.txt
