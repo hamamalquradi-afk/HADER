@@ -226,6 +226,14 @@ class NativeUiAcceptanceTest {
    activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
    text("إدارة الجداول");click("إدارة الطلاب")
    text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // Explicit unknown header mapping is RAM-only, and leaving it writes no student.
+   click("تعيين أعمدة كشف الطلاب");click("لصق CSV")
+   enter(0,"اسم مسجل,رمز التسجيل\nطالب تعيين اصطناعي,00099");click("حفظ")
+   click("عمود 1 • اسم مسجل");click("عمود 2 • رمز التسجيل");click("تأكيد")
+   text("معاينة الاستيراد")
+   waitNode{it.text?.toString()?.contains("طالب تعيين اصطناعي • 00099")==true}
+   click("رجوع");text("تجاهل معاينة الاستيراد دون حفظ؟");click("تأكيد")
+   text("عدد النتائج: 1")
    // Editable review: missing name, explicit edit and selection, cancel final confirm.
    click("لصق كشف CSV");enter(0,"name,university_id,grade\n,00008,98\nطالب آخر,00009,90");click("حفظ")
    text("معاينة الاستيراد")
