@@ -21,6 +21,15 @@ class StudentCsvTemplateTest {
   assertEquals(listOf(ReviewRow(2,"طالب اختباري","00042")),StudentImport.candidates(populated.inputStream(),"csv"))
  }
 
+ @Test fun pdfFormatUsesSameExplicitDestinationAndStaleRequestGuard(){
+  val pdf=request.copy(format=StudentTemplateFormat.PDF)
+  assertEquals("application/pdf",pdf.format.mime)
+  assertEquals("hader-students-template.pdf",pdf.format.filename)
+  assertEquals(ImportPickerDecision.OPEN,decideStudentCsvTemplateResult(true,true,false,pdf,current))
+  assertEquals(ImportPickerDecision.IGNORE,decideStudentCsvTemplateResult(false,false,false,pdf,current))
+  assertEquals(ImportPickerDecision.RETRY,decideStudentCsvTemplateResult(true,true,false,null,current))
+  assertEquals(ImportPickerDecision.RETRY,decideStudentCsvTemplateResult(true,true,false,pdf,current.copy(actorId="other")))
+ }
  @Test fun onlyASelectedCurrentBoundDestinationAllowsWrite(){
   assertEquals(ImportPickerDecision.OPEN,decideStudentCsvTemplateResult(true,true,false,request,current))
   assertEquals(ImportPickerDecision.IGNORE,decideStudentCsvTemplateResult(false,false,false,request,current))

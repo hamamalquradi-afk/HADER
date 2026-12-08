@@ -75,6 +75,26 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(a.id==expected.actorId&&a.groupId==expected.groupId){"تغير الحساب أو المجموعة؛ أعد حفظ القالب"}
   format.bytes()
  }
+ internal fun redactedImportErrors(preview:ImportErrorPreview):ByteArray=tx{
+  when(preview){
+   is ImportErrorPreview.Students->{
+    val a=requireAccess("STUDENTS")
+    val review=preview.review
+    require(ImportScope(a.id,a.groupId)==review.scope){"تغير الحساب أو المجموعة؛ أعد المعاينة"}
+    require(d.students(a.groupId).map{it.universityId}.toSet()==review.existing){"تغيرت سجلات الطلاب؛ أعد المعاينة"}
+    RedactedImportErrorsCsv.students(review)
+   }
+   is ImportErrorPreview.Catalog->{
+    val review=preview.review
+    val draft=review.draft
+    val original=draft.context
+    val current=catalogContext(draft.kind,original.termId,original.schedule?.id)
+    require(current==original){"تغير الحساب أو بيانات المعاينة؛ أعد الاستيراد"}
+    val checked=CatalogDraftReader.validate(draft.kind,current,draft.rows,true)
+    RedactedImportErrorsCsv.catalog(checked)
+   }
+  }
+ }
  internal fun prepareStudentReview(input:java.io.InputStream,format:String):StudentReview{
   val a=requireAccess("STUDENTS")
   val bytes=StudentImport.bytes(input)

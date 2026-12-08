@@ -33,6 +33,8 @@ class MainActivity:Activity(){
  private var pendingStudents:ImportPickerScope?=null
  private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
  private var pendingStudentCsvTemplate:StudentCsvTemplateRequest?=null
+ private var activeImportErrorPreview:ImportErrorPreview?=null
+ private var pendingImportErrorExport:ImportErrorExportRequest?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
  private var busy=false
@@ -178,6 +180,7 @@ class MainActivity:Activity(){
  override fun onDestroy(){worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,route:Route){
+  activeImportErrorPreview=null
   capturePosition()
   val entry=navigation.visit(route);displayed=route;restoredPosition=entry.position;restoring=false
   currentList=null
@@ -293,6 +296,7 @@ class MainActivity:Activity(){
   }}
   button("حفظ قالب CSV للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.CSV)}
   button("حفظ قالب Excel للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.XLSX)}
+  button("حفظ قالب PDF للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.PDF)}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
    choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
@@ -341,8 +345,13 @@ class MainActivity:Activity(){
    val destination=requireNotNull(uri)
    work({
     val bytes=service.studentCsvTemplateBytes(selected.scope,selected.format)
-    requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
-     it.write(bytes);it.flush()
+    if(selected.format==StudentTemplateFormat.PDF){
+     writeVerifiedStudentPdf(bytes,{contentResolver.openOutputStream(destination,"wt")},
+      {contentResolver.openInputStream(destination)})
+    }else{
+     requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
+      it.write(bytes);it.flush()
+     }
     }
    }){
     Toast.makeText(this,selected.format.savedMessage,Toast.LENGTH_LONG).show()
@@ -373,6 +382,26 @@ class MainActivity:Activity(){
    }){
     Toast.makeText(this,"تم حفظ ملخص الاستيراد المنقح",Toast.LENGTH_LONG).show()
    }
+   return
+  }
+  if(requestCode==IMPORT_ERROR_EXPORT_REQUEST){
+   val pending=pendingImportErrorExport
+   pendingImportErrorExport=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportErrorExportResult(resultCode==RESULT_OK,uri!=null,busy,pending,activeImportErrorPreview,navigation.current.route,actorId)){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغيرت المعاينة؛ أعد اختيار وجهة التصدير",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val request=requireNotNull(pending)
+   val destination=requireNotNull(uri)
+   work({
+    writeVerifiedImportErrors(
+     prepare={service.redactedImportErrors(request.preview)},
+     openOutput={contentResolver.openOutputStream(destination,"wt")},
+     openInput={contentResolver.openInputStream(destination)}
+    )
+   }){Toast.makeText(this,"تم حفظ تقرير أخطاء الاستيراد المنقح",Toast.LENGTH_LONG).show()}
    return
   }
   if(requestCode==55||requestCode==58){
@@ -409,8 +438,24 @@ class MainActivity:Activity(){
   if(requestCode==56){work({requireNotNull(contentResolver.openInputStream(uri)).use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<2_000_000);out.write(buffer,0,n)};String(out.toByteArray(),Charsets.UTF_8)}}){token->form("تحقق من بصمة المندوب",listOf("SHA-256 من قناة موثوقة" to "")){v->acceptToken(token,v[0])}};return}
   if(requestCode==57){val token=pendingGrant?:return;pendingGrant=null;work({requireNotNull(contentResolver.openOutputStream(uri)).use{it.write(token.toByteArray(Charsets.UTF_8))}}){Toast.makeText(this,"تم حفظ ملف التسجيل المشفر",Toast.LENGTH_LONG).show()};return}
  }
+ private fun chooseImportErrorDestination(preview:ImportErrorPreview){
+  val route=navigation.current.route
+  if(activeImportErrorPreview!==preview||route.page!=Page.IMPORT_PREVIEW||actorId!=preview.scope.actorId||pendingImportErrorExport!=null)return
+  work({service.redactedImportErrors(preview)}){_ ->
+   if(activeImportErrorPreview!==preview||navigation.current.route!=route||actorId!=preview.scope.actorId)return@work
+   pendingImportErrorExport=ImportErrorExportRequest(route,preview)
+   val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+    type="text/csv";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"hader-import-errors.csv")
+   }
+   try{startActivityForResult(intent,IMPORT_ERROR_EXPORT_REQUEST)}
+   catch(e:Exception){pendingImportErrorExport=null;error(e)}
+  }
+ }
  private fun renderStudentReview(review:StudentReview){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
+  val errorPreview=ImportErrorPreview.Students(review)
+  activeImportErrorPreview=errorPreview
+  button("حفظ تقرير أخطاء الاستيراد المنقح"){chooseImportErrorDestination(errorPreview)}
   val issues=review.issues()
   val count=review.rows.count{it.selected}
   val invalid=review.rows.count{issues[it.sourceRow].orEmpty().isNotEmpty()}
@@ -453,6 +498,9 @@ class MainActivity:Activity(){
  }
  private fun renderCatalogReview(review:CatalogReview){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
+  val errorPreview=ImportErrorPreview.Catalog(review)
+  activeImportErrorPreview=errorPreview
+  button("حفظ تقرير أخطاء الاستيراد المنقح"){chooseImportErrorDestination(errorPreview)}
   val kind=review.draft.kind
   note(when(kind){DraftKind.TEACHERS->"إضافة دكاترة جدد فقط";DraftKind.SUBJECTS->"إضافة مواد وربطها بدكاترة موجودين";DraftKind.TIMETABLE->"إضافة محاضرات إلى المسودة فقط؛ لن يعتمد الجدول تلقائيًا"})
   note("إجمالي الصفوف: "+review.rows.size+" • محددة: "+review.rows.count{it.selected})

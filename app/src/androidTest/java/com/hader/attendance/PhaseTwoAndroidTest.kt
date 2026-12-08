@@ -465,6 +465,18 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){
    limited.studentCsvTemplateBytes(ImportScope(limitedDeputy.id,limitedDeputy.groupId),format)
   }
+  val pdf=StudentTemplateFormat.PDF
+  val ownerPdf=svc.studentCsvTemplateBytes(ownerScope,pdf)
+  val deputyPdf=allowed.studentCsvTemplateBytes(allowedScope,pdf)
+  assertTrue(ownerPdf.size>1024)
+  assertTrue(deputyPdf.size>1024)
+  assertTrue(ownerPdf.copyOfRange(0,5).contentEquals("%PDF-".toByteArray(Charsets.US_ASCII)))
+  assertTrue(deputyPdf.copyOfRange(0,5).contentEquals("%PDF-".toByteArray(Charsets.US_ASCII)))
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(groupId="stale"),pdf)}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(actorId="stale"),pdf)}
+  assertThrows(IllegalArgumentException::class.java){
+   limited.studentCsvTemplateBytes(ImportScope(limitedDeputy.id,limitedDeputy.groupId),pdf)
+  }
   assertEquals(before,Triple(svc.students(),svc.importHistory(),svc.auditLogs()))
  }
  @Test fun scopedDeputyAndPendingTransfer(){

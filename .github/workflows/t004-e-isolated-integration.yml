@@ -1,14 +1,14 @@
-name: HADER T004-E isolated integration regression
+name: HADER T004-E errors integrated regression
 
 on:
   push:
-    branches: ['qa/t004-e-pr9-pr10-integration-20261208']
+    branches: ['qa/t004-e-pr9-pr10-errors-integration-20261209']
 
 permissions:
   contents: read
 
 concurrency:
-  group: hader-t004-e-isolated-pr9-pr10
+  group: hader-t004-e-errors-integrated
   cancel-in-progress: true
 
 jobs:
@@ -16,7 +16,7 @@ jobs:
     if: >-
       github.repository == 'hamamalquradi-afk/HADER' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/qa/t004-e-pr9-pr10-integration-20261208'
+      github.ref == 'refs/heads/qa/t004-e-pr9-pr10-errors-integration-20261209'
     strategy:
       fail-fast: false
       matrix:
@@ -95,16 +95,19 @@ jobs:
             adb shell getprop ro.build.fingerprint | tr -d '\r' | tee draft-qa/emulator.txt
             gradle --no-daemon --console=plain :app:connectedDebugAndroidTest
             bash -o pipefail -c 'python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json'
+            bash .github/scripts/check-t004-e-pdf-saf.sh
       - name: Archive only synthetic test reports and metadata
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-T004E-isolated-integration-API${{ matrix.api }}-reports
+          name: HADER-T004E-errors-integrated-API${{ matrix.api }}-reports
           if-no-files-found: error
           retention-days: 7
           path: |
             draft-qa/*.txt
             draft-qa/*.json
+            draft-qa/*.pdf
+            draft-qa/*.csv
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
             app/build/test-results/testDebugUnitTest/TEST-*.xml
             app/build/reports/lint-results-debug.xml
