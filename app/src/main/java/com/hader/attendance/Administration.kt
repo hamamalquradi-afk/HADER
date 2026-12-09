@@ -691,7 +691,17 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   if(lectureId==null)d.lecture(l) else {val old=requireNotNull(d.lecture(lectureId));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);require(AcademicAssignments.isLegacy(old,d.lectureAssignments(old.id))){"تعيين المحاضرة غير مدعوم"};d.updateLecture(l)}
   d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,if(status=="CANCELLED")"CANCEL_LECTURE" else "EDIT_LECTURE",l.id);l
  }
- internal fun configureAcademicAssignments(expectedActor:String,lectureId:String,choices:List<AcademicAssignmentChoice>,eventType:String)=tx{
+ internal fun academicEditor(lectureId:String):AcademicEditorState=tx{
+  val a=owner();val l=requireNotNull(d.lecture(lectureId));val s=requireNotNull(d.schedule(l.scheduleId));termFor(a,s.termId,true)
+  require(s.status=="DRAFT")
+  val subject=requireNotNull(d.subject(l.subjectId));require(subject.active&&subject.termId==s.termId)
+  val linked=d.subjectTeachers(subject.id).filter{it.validUntil==null}.map{it.teacherId}.toSet()
+  AcademicEditorState(a.id,l,s.weekStart,d.teachers(a.groupId).filter{it.active&&it.id in linked},d.rooms(a.groupId).filter{it.active},d.subgroups(s.termId).filter{it.active},d.lectureAssignments(l.id))
+ }
+ internal fun academicDisplayRows(scheduleId:String):Map<String,List<LectureAssignment>>=tx{
+  owner();lectures(scheduleId).associate{it.id to d.lectureAssignments(it.id)}
+ }
+ internal fun configureAcademicAssignments(expectedActor:String,lectureId:String,choices:List<AcademicAssignmentChoice>,eventType:String,date:LocalDate?=null,start:Int?=null,end:Int?=null,status:String?=null)=tx{
   val a=owner();require(a.id==expectedActor);val l=requireNotNull(d.lecture(lectureId));val s=requireNotNull(d.schedule(l.scheduleId))
   termFor(a,s.termId,true);require(s.status=="DRAFT"&&eventType in setOf("LECTURE","EXAM"))
   require(choices.size in 1..32&&choices.distinct().size==choices.size)
@@ -700,11 +710,18 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   // The compatibility trigger must not flatten existing advanced assignments:
   // change the projection only while a validated legacy row is still present.
   val old=d.lectureAssignments(l.id)
-  val changed=l.copy(teacherId=first.teacherId,room=primary.labelKey,eventType=eventType)
+  val changed=l.copy(teacherId=first.teacherId,room=primary.labelKey,eventType=eventType,date=date?.toString()?:l.date,startMinute=start?:l.startMinute,endMinute=end?:l.endMinute,status=status?:l.status)
+  require(Rules.validDay(LocalDate.parse(s.weekStart),LocalDate.parse(changed.date))&&changed.startMinute in 0..1439&&changed.endMinute in 1..1440&&changed.startMinute<changed.endMinute&&changed.status in setOf("SCHEDULED","MAKEUP","CANCELLED")){"تاريخ أو وقت غير صالح"}
+  require(d.subject(l.subjectId)?.let{it.active&&it.termId==s.termId}==true){"المادة مؤرشفة"}
   val rows=choices.map{c->LectureAssignment(id(),l.id,c.teacherId,c.roomId,c.subgroupId,d.teacher(c.teacherId)?.name,d.room(c.roomId)?.label,c.subgroupId?.let{d.subgroup(it)?.label})}
   AcademicAssignments.validate(d,changed,s,a.groupId,rows,true)
   if(changed.teacherId!=l.teacherId||changed.room!=l.room){
-   require(AcademicAssignments.isLegacy(l,old)){"تغيير المورد الأساسي يتطلب محررًا متوافقًا"}
+   if(!AcademicAssignments.isLegacy(l,old)){
+    AcademicAssignments.validate(d,l,s,a.groupId,old,false)
+    val oldPrimary=old.first{it.teacherId==l.teacherId&&it.roomId?.let{r->d.room(r)?.labelKey}==l.room.trim(' ')}
+    old.forEach{d.deleteEnrollmentAssignment(it)}
+    d.enrollmentAssignment(oldPrimary.copy(id=l.id,subgroupId=null,subgroupLabelSnapshot=null))
+   }
    d.updateLecture(changed)
   }else d.updateLecture(changed)
   d.lectureAssignments(l.id).forEach{d.deleteEnrollmentAssignment(it)}
@@ -713,7 +730,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun approve(scheduleId:String)=tx{
   val a=requireAccess("SCHEDULES");val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
-  val allLectures=d.lectures(s.id);val list=allLectures.filter{it.status!="CANCELLED"}
+  val allLectures=d.lectures(s.id)
   require(allLectures.isNotEmpty()){"الجدول فارغ"}
   val current=d.approvedForGroup(a.groupId,s.weekStart)
   require(if(s.baseScheduleId==null)current.isEmpty() else current.singleOrNull()?.id==s.baseScheduleId){"المسودة قديمة؛ انسخ الجدول الحالي"}

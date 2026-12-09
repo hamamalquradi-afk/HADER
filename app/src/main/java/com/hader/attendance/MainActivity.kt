@@ -322,6 +322,9 @@ class MainActivity:Activity(){
    if(u.role==Rules.DEPUTY)button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->work({service.signTransferAcceptance(v[0])}){showText("إثبات القبول — أرسله للمندوب",it)}}}
    if(u.role==Rules.OWNER){
     button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()};button("إدارة القاعات"){rooms()}
+    button("إعدادات البرنامج والمستوى"){work({service.groupConfiguration()}){g->
+     form("إعدادات المجموعة",listOf("البرنامج" to g.program.orEmpty(),"المستوى" to g.level.orEmpty())){v->work({service.setGroupConfiguration(v[0],v[1])}){home()}}
+    }}
     button("الإعدادات وبصمة المندوب"){work({service.ownerFingerprint()}){showText("بصمة المندوب — تحقق منها مباشرة",it)}}
     FridayReminder.schedule(this)
     if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("asked",false)){
@@ -1017,12 +1020,12 @@ class MainActivity:Activity(){
   button("إنشاء جدول الأسبوع الحالي"){work({service.newSchedule(t,Rules.week(LocalDate.now()),false)}){schedules(t)}}
   listRows(items.map{it.weekStart+" • v"+it.revision+" • "+it.status}){i->scheduleDetail(items[i])}
  }
- private data class ScheduleState(val schedule:WeeklySchedule,val lectures:List<Lecture>,val subjects:List<Subject>,val approve:Boolean)
+ private data class ScheduleState(val schedule:WeeklySchedule,val lectures:List<Lecture>,val subjects:List<Subject>,val approve:Boolean,val assignments:Map<String,List<LectureAssignment>>?)
  private fun scheduleDetail(s:WeeklySchedule):Unit=scheduleDetail(s.termId,s.id)
  private fun scheduleDetail(termId:String,id:String):Unit=work({
   val s=requireNotNull(service.schedules(termId).firstOrNull{it.id==id}){"الجدول غير متاح"}
-  ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())
- }){(s,ls,ss,approve)->
+  ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule(),if(service.actor()?.role==Rules.OWNER)service.academicDisplayRows(s.id)else null)
+ }){(s,ls,ss,approve,assignments)->
   screen("جدول "+s.weekStart,Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id));note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
   if(s.status!="DRAFT")note(scheduleApprovalNote(s))
   if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
@@ -1033,10 +1036,70 @@ class MainActivity:Activity(){
      ScheduleRevisionPreviewDialog.show(this,preview)
    }
   }
-  listRows(ls.map{l->scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
+  if(s.status=="DRAFT"&&assignments!=null)button("تعديل التعيينات الأكاديمية والامتحانات"){
+   choose("اختر المحاضرة",ls.map{scheduleSubjectLabel(s,it,ss)+" • "+lectureText(it)}){i->openAcademicEditor(ls[i].id)}
+  }
+  listRows(ls.map{l->
+   val rows=assignments?.get(l.id)
+   scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)+
+    if(rows!=null&&!AcademicAssignments.isLegacy(l,rows))" • "+(if(l.eventType=="EXAM")"اختبار" else "تعيينات متعددة/جمهور")+" ("+rows.size+")" else ""
+  }){i->
+   val l=ls[i];val rows=assignments?.get(l.id)
+   if(s.status=="DRAFT"){if(rows!=null&&!AcademicAssignments.isLegacy(l,rows))openAcademicEditor(l.id)else editLecture(s,l,ss)}
+   else if(rows!=null&&!AcademicAssignments.isLegacy(l,rows))showText("التعيينات التاريخية",rows.joinToString("\n"){row->listOf(row.teacherLabelSnapshot?:"—",row.roomLabelSnapshot?:"—",row.subgroupLabelSnapshot?:"كل المجموعة").joinToString(" • ")})
+  }
   val retained=pendingLectureDraft
   pendingLectureDraft=null
   if(retained!=null&&s.status=="DRAFT"&&sameLectureRoute(retained))openLectureEditor(retained)
+ }
+ private fun openAcademicEditor(lectureId:String){
+  val route=navigation.current.route;val actor=actorId
+  work({service.academicEditor(lectureId)}){state->
+   if(navigation.current.route!=route||actorId!=actor||state.actorId!=actor)return@work
+   if(state.teachers.isEmpty()||state.rooms.isEmpty()){error(IllegalArgumentException("أضف دكتورًا مرتبطًا بالمادة وقاعة نشطة أولًا"));return@work}
+   val content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL;setPadding(dp(16),dp(8),dp(16),dp(8))}
+   fun label(text:String){content.addView(TextView(this).apply{this.text=text})}
+   fun edit(hint:String,value:String)=EditText(this).apply{this.hint=hint;setText(value);isSingleLine=true;isSaveEnabled=false}.also{content.addView(it)}
+   fun spinner(parent:LinearLayout,items:List<String>,selected:Int):Spinner=Spinner(this).apply{
+    adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_item,items).apply{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
+    setSelection(selected.coerceIn(items.indices));isSaveEnabled=false
+   }.also{parent.addView(it)}
+   label("نوع الحدث الأكاديمي")
+   val type=spinner(content,listOf("محاضرة","اختبار"),if(state.lecture.eventType=="EXAM")1 else 0)
+   val date=edit("التاريخ YYYY-MM-DD",state.lecture.date);val start=edit("البداية HH:mm",time(state.lecture.startMinute));val end=edit("النهاية HH:mm",time(state.lecture.endMinute))
+   val statuses=listOf("SCHEDULED","MAKEUP","CANCELLED");val status=spinner(content,listOf("عادية","تعويضية","ملغاة"),statuses.indexOf(state.lecture.status))
+   label("حدد الدكتور والقاعة والجمهور لكل تعيين بصورة مستقلة. لا يتم اعتماد الجدول تلقائيًا.")
+   val rowsBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};content.addView(rowsBox)
+   data class Row(val box:LinearLayout,val teacher:Spinner,val room:Spinner,val group:Spinner)
+   val rows=mutableListOf<Row>()
+   fun add(row:LectureAssignment?){
+    if(rows.size>=32)return
+    val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(8),0,dp(8))};rowsBox.addView(box)
+    val teacher=spinner(box,listOf("اختر الدكتور")+state.teachers.map{it.name},state.teachers.indexOfFirst{it.id==row?.teacherId}+1)
+    val room=spinner(box,listOf("اختر القاعة")+state.rooms.map{it.label},state.rooms.indexOfFirst{it.id==row?.roomId}+1)
+    val group=spinner(box,listOf("اختر الجمهور","كل المجموعة")+state.groups.map{it.label},if(row==null)0 else if(row.subgroupId==null)1 else state.groups.indexOfFirst{it.id==row.subgroupId}.let{if(it<0)0 else it+2})
+    val item=Row(box,teacher,room,group);rows.add(item)
+    box.addView(Button(this).apply{text="حذف التعيين";isAllCaps=false;setOnClickListener{if(!busy&&rows.size>1){rows.remove(item);rowsBox.removeView(box)}}})
+   }
+   state.assignments.forEach{add(it)};if(rows.isEmpty())add(null)
+   content.addView(Button(this).apply{text="إضافة تعيين";isAllCaps=false;setOnClickListener{if(!busy)add(null)}})
+   val scroll=ScrollView(this).apply{addView(content)}
+   val dialog=AlertDialog.Builder(this).setTitle("التعيينات الأكاديمية").setView(scroll).setPositiveButton("حفظ",null).setNegativeButton("إلغاء",null).create()
+   activeFormDialog=dialog;dialog.setOnDismissListener{if(activeFormDialog===dialog)activeFormDialog=null};dialog.show()
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+    if(busy)return@setOnClickListener
+    try{
+     require(rows.all{it.teacher.selectedItemPosition>0&&it.room.selectedItemPosition>0&&it.group.selectedItemPosition>0}){"حدد جميع التعيينات"}
+     val choices=rows.map{row->AcademicAssignmentChoice(state.teachers[row.teacher.selectedItemPosition-1].id,state.rooms[row.room.selectedItemPosition-1].id,if(row.group.selectedItemPosition==1)null else state.groups[row.group.selectedItemPosition-2].id)}
+     val day=try{LocalDate.parse(date.text.toString())}catch(_:java.time.format.DateTimeParseException){throw IllegalArgumentException("تاريخ غير صالح")}
+     val from=Rules.minute(start.text.toString());val to=Rules.minute(end.text.toString());val event=if(type.selectedItemPosition==1)"EXAM"else "LECTURE";val statusValue=statuses[status.selectedItemPosition]
+     val submission=FormSubmission(dialog,listOf(date,start,end))
+     formSubmission=submission
+     try{work({service.configureAcademicAssignments(state.actorId,lectureId,choices,event,day,from,to,statusValue)}){if(navigation.current.route==route&&actorId==actor)scheduleDetail(requireNotNull(route.term),requireNotNull(route.id))}}
+     finally{formSubmission=null}
+    }catch(e:Exception){error(e)}
+   }
+  }
  }
  private fun scheduleSubjectLabel(s:WeeklySchedule?,l:Lecture,ss:List<Subject>):String =
   ScheduleHistory.subjectLabel(s?.status=="DRAFT",l.subjectLabelSnapshot,ss.find{it.id==l.subjectId}?.name)

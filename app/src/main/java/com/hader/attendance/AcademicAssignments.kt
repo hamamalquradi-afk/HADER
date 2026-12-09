@@ -4,6 +4,7 @@ internal data class AcademicAssignmentChoice(val teacherId:String,val roomId:Str
 
 /** Only explicitly resolved academic assignments. Nonacademic events need
  * nullable academic references in a later additive schema; never fabricate them. */
+internal data class AcademicEditorState(val actorId:String,val lecture:Lecture,val weekStart:String,val teachers:List<Teacher>,val rooms:List<RoomRecord>,val groups:List<Subgroup>,val assignments:List<LectureAssignment>)
 internal object AcademicAssignments {
  fun isLegacy(l:Lecture,rows:List<LectureAssignment>)=
   l.eventType=="LECTURE"&&l.title==null&&rows.singleOrNull()?.let{it.id==l.id&&it.teacherId==l.teacherId&&it.subgroupId==null&&it.subgroupLabelSnapshot==null}==true
