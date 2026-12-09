@@ -549,6 +549,15 @@ class MainActivity:Activity(){
   }
   Toast.makeText(this,"صف "+sourceRow+": "+message+(if(!visible)"؛ لم يعد يطابق العرض الحالي" else ""),Toast.LENGTH_LONG).show()
  }
+ private fun chooseCandidateRows(rows:List<ReviewRow>,done:(Set<Int>)->Unit){
+  val checked=BooleanArray(rows.size)
+  AlertDialog.Builder(this).setTitle("حدد المرشحين للحفظ لاحقًا")
+   .setMultiChoiceItems(rows.map{"صف "+it.sourceRow+" • "+it.name+" • "+it.number}.toTypedArray(),checked){_,i,v->checked[i]=v}
+   .setPositiveButton("متابعة"){_,_->
+    val selected=rows.filterIndexed{i,_->checked[i]}.map{it.sourceRow}.toSet()
+    if(selected.isEmpty())error(IllegalArgumentException("لم تحدد أي مرشح"))else done(selected)
+   }.setNegativeButton("إلغاء",null).show()
+ }
  private fun candidateDrafts(query:String="",reason:String?=null):Unit=work({service.unresolvedCandidates(query,reason)}){items->
   screen("المرشحون غير المعتمدين",Route(Page.CANDIDATES,query=query))
   note("مسودات محلية منفصلة عن الطلاب والحسابات والتحضير. النتائج: "+items.size)
@@ -604,14 +613,16 @@ class MainActivity:Activity(){
   note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
   button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid(),state)}
   button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection(),state)}
-  val draftRows=CandidateRules.eligible(review).map{it.sourceRow}.toSet()
-  if(draftRows.isNotEmpty()){
+  if(CandidateRules.eligible(review).isNotEmpty()){
    button("حفظ غير المحددة كمسودات مرشحين"){
-    val mixed=count>0
-    confirm("حفظ "+draftRows.size+" مرشحًا غير محدد دون اعتماد، وحفظ "+count+" طالبًا محددًا؟ الصفوف الأخرى لن تُحفظ. تحقق من الأسماء؛ لا يتم ربط مادة أو جهاز.") {
-     work({service.saveUnresolvedCandidates(review,draftRows,mixed)}){result->
-      Toast.makeText(this,"طلاب: "+result.committed+" • مسودات: "+result.drafts,Toast.LENGTH_LONG).show()
-      students(navigation.previous?.route?.query.orEmpty())
+    val options=CandidateRules.eligible(review)
+    chooseCandidateRows(options){draftRows->
+     val mixed=count>0
+     confirm("حفظ "+draftRows.size+" مرشحًا مختارًا صراحة، و"+count+" طالبًا محددًا، واستبعاد "+(review.rows.size-draftRows.size-count)+" صفًا؟"){
+      work({service.saveUnresolvedCandidates(review,draftRows,mixed)}){result->
+       Toast.makeText(this,"طلاب: "+result.committed+" • مسودات: "+result.drafts,Toast.LENGTH_LONG).show()
+       students(navigation.previous?.route?.query.orEmpty())
+      }
      }
     }
    }
@@ -784,6 +795,21 @@ class MainActivity:Activity(){
   screen("تسجيل الطلاب في المادة",Route(Page.SUBJECT_MEMBERS,term=tid,id=sid));note(s.name)
   note("نمط التسجيل: "+when(s.membershipMode){"EXPLICIT"->"طلاب محددون";"ALL_GROUP"->"جميع طلاب المجموعة";else->"غير مؤكد"})
   note("العضويات محلية؛ لا يُرسل تفويض قديم يفقد بيانات التسجيل")
+  if(s.membershipMode=="EXPLICIT"){
+   button("استيراد مرشحي المادة"){choose("نوع كشف المادة",listOf("منتظم","مادة محمولة")){k->
+    val type=if(k==0)"REGULAR" else "CARRYOVER"
+    form("لصق كشف CSV للمادة",listOf("الاسم,الرقم الجامعي" to "")){v->
+     work({service.prepareSubjectCandidateReview(sid,type,v[0].byteInputStream(),"csv")}){preview->
+      chooseCandidateRows(CandidateRules.eligible(preview.review)){chosen->
+       confirm("حفظ "+chosen.size+" مرشحًا للمادة "+s.name+" واستبعاد "+(preview.review.rows.size-chosen.size)+" صفًا؟ لا يتم إنشاء طالب أو حساب."){
+        work({service.saveSubjectCandidates(preview,chosen)}){subjectMembers(tid,sid)}
+       }
+      }
+     }
+    }
+   }}
+   button("مراجعة مرشحي المادة"){showSubjectCandidates(tid,sid)}
+  }
   button("تحديد نمط التسجيل"){choose("نمط التسجيل",listOf("غير مؤكد","جميع طلاب المجموعة","طلاب محددون")){i->
    confirm("تأكيد نمط تسجيل المادة؟"){work({service.setMembershipMode(sid,listOf("UNVERIFIED","ALL_GROUP","EXPLICIT")[i])}){subjectMembers(tid,sid)}}
   }}
@@ -791,6 +817,33 @@ class MainActivity:Activity(){
    confirm("حفظ التسجيل المحدد؟"){work({service.setSubjectMember(sid,ss[i].id,if(k==0)"REGULAR" else "CARRYOVER")}){subjectMembers(tid,sid)}}
   }}}}
   listRows(items.map{it.first.name+" • "+it.first.universityId+" • "+if(it.second=="CARRYOVER")"محمولة" else "منتظم"}){i->confirm("إنهاء تسجيل الطالب مع حفظ التاريخ؟"){work({service.setSubjectMember(sid,items[i].first.id,null)}){subjectMembers(tid,sid)}}}
+ }
+ private fun showSubjectCandidates(tid:String,sid:String,query:String=""):Unit=work({service.subjectCandidates(sid,query)}){items->
+  val labels=items.map{c->c.item.candidateName.orEmpty()+" • "+c.item.candidateNumber.orEmpty()+"\n"+(if(c.type=="CARRYOVER")"محمولة" else "منتظم")+" • "+CandidateRules.label(c.item.reasonCode)}
+  choose("مرشحو المادة • "+items.size,listOf("بحث في مرشحي المادة")+labels){i->
+   if(i==0)form("بحث",listOf("الاسم أو الرقم أو الصف" to query)){showSubjectCandidates(tid,sid,it[0])}
+   else{
+    val candidate=items[i-1];val item=candidate.item
+    choose("مراجعة هوية مرشح المادة",listOf("تصحيح البيانات","ربط بطالب موجود","رفض المرشح")){action->
+     when(action){
+      0->form("تصحيح الهوية",listOf("الاسم" to item.candidateName.orEmpty(),"الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+       work({service.editSubjectCandidate(candidate,v[0],v[1])}){showSubjectCandidates(tid,sid,query)}
+      }
+      1->form("رقم جامعي متحقق منه",listOf("الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+       work({service.subjectCandidateLinkOptions(candidate,v[0])}){matches->
+        if(matches.size!=1)error(IllegalArgumentException("الهوية غير موجودة أو ملتبسة. لا يُنشأ طالب مجموعة من كشف مادة."))
+        else{val st=matches.single()
+         confirm("تحققت من هوية "+st.name+" • "+st.universityId+"؟ ربط بالمادة فقط دون إنشاء حساب جديد."){
+          work({service.resolveSubjectCandidate(candidate,st.id,v[0],true)}){showSubjectCandidates(tid,sid,query)}
+         }
+        }
+       }
+      }
+      2->confirm("رفض المرشح ومسح بيانات هويته؟"){work({service.rejectSubjectCandidate(candidate,true)}){showSubjectCandidates(tid,sid,query)}}
+     }
+    }
+   }
+  }
  }
  private fun subjectTeachers(tid:String,sid:String):Unit=work({service.assignedTeachers(sid)}){items->
   screen("دكاترة المادة",Route(Page.SUBJECT_TEACHERS,term=tid,id=sid))

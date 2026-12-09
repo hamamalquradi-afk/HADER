@@ -95,6 +95,98 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }
   }
  }
+ // Subject membership administration remains owner-only until delegated membership
+ // scopes are versioned. No subject-only import creates a whole-group Student.
+ private fun subjectCandidateTarget(a:User,sid:String):Subject{
+  val s=ownedSubject(a,sid,true)
+  require(s.active&&s.membershipMode=="EXPLICIT"){"اختر مادة نشطة بنمط طلاب محددين"}
+  return s
+ }
+ internal fun prepareSubjectCandidateReview(sid:String,type:String,input:java.io.InputStream,format:String):SubjectCandidateReview=tx{
+  val a=owner();val subject=subjectCandidateTarget(a,sid)
+  require(type in setOf("REGULAR","CARRYOVER"))
+  val review=prepareStudentReview(input,format)
+  SubjectCandidateReview(subject,type,review)
+ }
+ internal fun saveSubjectCandidates(preview:SubjectCandidateReview,sourceRows:Set<Int>):Int=tx{
+  val a=owner();val s=subjectCandidateTarget(a,preview.subject.id)
+  require(s==preview.subject&&preview.review.scope==ImportScope(a.id,a.groupId)){"تغيرت المادة أو الحساب؛ أعد المعاينة"}
+  val review=preview.review;val source=requireNotNull(review.source)
+  val existing=d.students(a.groupId)
+  require(existing.map{it.universityId}.toSet()==review.existing){"تغير كشف الطلاب؛ أعد المعاينة"}
+  require(review.rows.none{it.selected}){"هذا المسار للمسودات فقط"}
+  val rows=CandidateRules.eligible(review).filter{it.sourceRow in sourceRows}
+  require(rows.isNotEmpty()&&rows.size==sourceRows.size&&sourceRows.all{it>0}){"حدد المرشحين المراد حفظهم صراحة"}
+  require(d.savedSubjectCandidateRows(a.groupId,s.id,source.digest).none{it in sourceRows}){"سبق حفظ الصف لهذه المادة"}
+  val prior=d.subjectCandidateItems(a.groupId,s.id)
+  val priorKeys=prior.mapNotNull{item->
+   if(item.resolution=="UNRESOLVED")item.candidateNumber else item.studentId?.let{d.student(it)?.universityId}
+  }.map(StudentReviewRules::idKey).toSet()
+  // Reject a repeated known ID in this target even across different files. No name-only
+  // matching and no deduplication across different subjects.
+  val keys=rows.mapNotNull{CandidateRules.proposedId(it.number)?.let(StudentReviewRules::idKey)}
+  require(keys.distinct().size==keys.size&&keys.none{it in priorKeys}){"رقم مكرر في هذه المادة؛ راجع المرشح الموجود أو اختر صفًا واحدًا"}
+  val batch=id()
+  d.importBatch(ImportBatch(batch,a.groupId,a.id,SubjectCandidateRules.kind(preview.type),source.format,source.digest,source.profileVersion,
+   s.id,s.termId,null,null,rows.size,0,0,0,"DRAFT",now(),null))
+  d.bulkStudentImportItems(rows.map{r->ImportItem(id(),batch,null,r.sourceRow,null,"UNRESOLVED",
+   CandidateRules.reason(r.number,review.existing),requireNotNull(CandidateRules.nameOrNull(r.name)),CandidateRules.proposedId(r.number),
+   null,null,s.id,null,null,null,null)})
+  audit(a,"SUBJECT_CANDIDATE_SAVE",batch,"COUNT_"+rows.size)
+  rows.size
+ }
+ internal fun subjectCandidates(sid:String,query:String=""):List<SubjectCandidate> =tx{
+  val a=owner();val s=subjectCandidateTarget(a,sid)
+  val batches=mutableMapOf<String,ImportBatch>()
+  d.subjectCandidateItems(a.groupId,sid).filter{it.resolution=="UNRESOLVED"&&CandidateRules.matches(it,query,null)}.map{item->
+   val batch=batches.getOrPut(item.batchId){requireNotNull(d.subjectCandidateBatch(a.groupId,item.batchId))}
+   require(batch.termId==s.termId&&batch.targetKey==s.id&&item.subjectId==s.id)
+   SubjectCandidate(ImportScope(a.id,a.groupId),s,item,SubjectCandidateRules.type(batch.kind))
+  }
+ }
+ private fun checkedSubjectCandidate(a:User,expected:SubjectCandidate):ImportItem{
+  val s=subjectCandidateTarget(a,expected.subject.id)
+  require(expected.scope==ImportScope(a.id,a.groupId)&&s==expected.subject){"تغير الحساب أو المادة"}
+  val item=requireNotNull(d.subjectCandidateItems(a.groupId,s.id).singleOrNull{it.id==expected.item.id&&it.resolution=="UNRESOLVED"})
+  val batch=requireNotNull(d.subjectCandidateBatch(a.groupId,item.batchId))
+  require(item==expected.item&&batch.termId==s.termId&&batch.targetKey==s.id&&SubjectCandidateRules.type(batch.kind)==expected.type){"تغيرت المسودة؛ أعد فتحها"}
+  return item
+ }
+ internal fun subjectCandidateLinkOptions(expected:SubjectCandidate,number:String):List<Student> =tx{
+  val a=owner();checkedSubjectCandidate(a,expected)
+  val no=requireNotNull(CandidateRules.proposedId(number)){"أدخل رقمًا جامعيًا متحققًا منه"}
+  d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
+ }
+ internal fun resolveSubjectCandidate(expected:SubjectCandidate,studentId:String,number:String,confirmed:Boolean)=tx{
+  val a=owner();val item=checkedSubjectCandidate(a,expected)
+  require(confirmed){"تأكيد الهوية والعضوية مطلوب"}
+  val no=requireNotNull(CandidateRules.proposedId(number))
+  val matches=d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
+  val st=requireNotNull(matches.singleOrNull()){"الرقم غير موجود أو ملتبس؛ لا يمكن إنشاء طالب مجموعة من كشف مادة"}
+  require(st.id==studentId&&st.active){"السجل غير صالح للربط"}
+  val sid=expected.subject.id
+  val open=d.membershipHistory(sid).filter{it.studentId==st.id&&it.validUntil==null}
+  require(open.size<=1&&open.all{it.enrollmentType==expected.type}){"عضوية مختلفة موجودة؛ راجعها يدويًا"}
+  if(open.isEmpty())setSubjectMember(sid,st.id,expected.type)
+  require(d.updateCandidateItem(item.copy(resolution="LINKED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=st.id))==1)
+  audit(a,"SUBJECT_CANDIDATE_LINK",item.id)
+ }
+ internal fun editSubjectCandidate(expected:SubjectCandidate,name:String,number:String)=tx{
+  val a=owner();val item=checkedSubjectCandidate(a,expected)
+  val n=requireNotNull(CandidateRules.nameOrNull(name))
+  val no=CandidateRules.proposedId(number)
+  require(number.isBlank()||no!=null){"رقم غير صالح"}
+  val duplicate=no!=null&&d.subjectCandidateItems(a.groupId,expected.subject.id).any{it.id!=item.id&&
+   (it.candidateNumber?:it.studentId?.let{sid->d.student(sid)?.universityId})?.let{v->StudentReviewRules.idKey(v)==StudentReviewRules.idKey(no)}==true}
+  require(!duplicate){"رقم مكرر في مرشحي المادة"}
+  require(d.updateCandidateItem(item.copy(candidateName=n,candidateNumber=no,reasonCode=CandidateRules.reason(number,d.students(a.groupId).map{it.universityId}.toSet())))==1)
+  audit(a,"SUBJECT_CANDIDATE_EDIT",item.id)
+ }
+ internal fun rejectSubjectCandidate(expected:SubjectCandidate,confirmed:Boolean)=tx{
+  val a=owner();val item=checkedSubjectCandidate(a,expected);require(confirmed)
+  require(d.updateCandidateItem(item.copy(resolution="REJECTED",reasonCode=null,candidateName=null,candidateNumber=null))==1)
+  audit(a,"SUBJECT_CANDIDATE_REJECT",item.id)
+ }
  internal fun saveUnresolvedCandidates(review:StudentReview,sourceRows:Set<Int>,commitSelected:Boolean=false):CandidateSaveResult=tx{
   val a=requireAccess("STUDENTS")
   require(review.scope==ImportScope(a.id,a.groupId)){"تغير الحساب أو المجموعة؛ أعد المعاينة"}

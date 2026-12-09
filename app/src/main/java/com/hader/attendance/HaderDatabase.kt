@@ -117,6 +117,12 @@ interface HaderDao {
  @Insert fun importItem(v:ImportItem)
  @Insert fun bulkStudentImportItems(v:List<ImportItem>)
  @Update fun updateCandidateItem(v:ImportItem):Int
+ @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind IN ('SUBJECT_REGULAR_CANDIDATES','SUBJECT_CARRYOVER_CANDIDATES') AND b.status='DRAFT' AND b.targetKey=:sid AND i.subjectId=:sid ORDER BY b.createdAt DESC,i.sourceRow,i.id")
+ fun subjectCandidateItems(g:String,sid:String):List<ImportItem>
+ @Query("SELECT * FROM ImportBatches WHERE id=:id AND groupId=:g AND kind IN ('SUBJECT_REGULAR_CANDIDATES','SUBJECT_CARRYOVER_CANDIDATES') AND status='DRAFT'")
+ fun subjectCandidateBatch(g:String,id:String):ImportBatch?
+ @Query("SELECT i.sourceRow FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind IN ('SUBJECT_REGULAR_CANDIDATES','SUBJECT_CARRYOVER_CANDIDATES') AND b.targetKey=:sid AND b.sourceSha256=:digest AND i.sourceRow IS NOT NULL")
+ fun savedSubjectCandidateRows(g:String,sid:String,digest:String):List<Int>
  @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.status='DRAFT' AND i.resolution='UNRESOLVED' ORDER BY b.createdAt DESC,i.sourceRow,i.id") fun unresolvedCandidates(g:String):List<ImportItem>
  @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.status='DRAFT' AND i.resolution='UNRESOLVED' AND i.id=:id") fun unresolvedCandidate(g:String,id:String):ImportItem?
  @Query("SELECT i.sourceRow FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.sourceSha256=:digest AND i.sourceRow IS NOT NULL") fun savedCandidateRows(g:String,digest:String):List<Int>
