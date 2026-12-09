@@ -1,6 +1,8 @@
 package com.hader.attendance
 
 import android.content.Intent
+import android.app.UiAutomation
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -70,7 +72,36 @@ class CompactNavigationAndroidTest {
   throw AssertionError("Activity recreation not observed")
  }
 
- @Test fun compactRtlRosterSurvivesRecreation(){
+ private fun rotate(old:MainActivity, rotation:Int, expected:Int):MainActivity{
+  assertTrue("Display rotation request rejected",automation.setRotation(rotation))
+  val end=android.os.SystemClock.elapsedRealtime()+20000
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   var resumed:MainActivity?=null
+   inst.runOnMainSync{
+    resumed=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+     .filterIsInstance<MainActivity>()
+     .firstOrNull{it!==old&&it.resources.configuration.orientation==expected}
+   }
+   resumed?.let{current->
+    inst.runOnMainSync{
+     val c=current.resources.configuration
+     assertEquals(Configuration.UI_MODE_NIGHT_YES,c.uiMode and Configuration.UI_MODE_NIGHT_MASK)
+     val compactEdge=if(expected==Configuration.ORIENTATION_LANDSCAPE)c.screenHeightDp else c.screenWidthDp
+     assertTrue("Compact display edge outside expected bounds", compactEdge in 200..360)
+     val content=current.findViewById<android.view.ViewGroup>(android.R.id.content)
+     assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,content.getChildAt(0).layoutDirection)
+     android.util.Log.i("HADER-QA-COMPACT","rotated orientation="+expected+" edgeDp="+compactEdge)
+    }
+    return current
+   }
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("No recreated Activity with orientation "+expected)
+ }
+ @Test fun compactRtlRosterSurvivesDisplayRotation()=verifyRoster(true)
+ @Test fun compactRtlRosterSurvivesRecreation()=verifyRoster(false)
+
+ private fun verifyRoster(rotateDisplay:Boolean){
   val c=inst.targetContext
   assertFalse(c.getDatabasePath("hader.db").exists())
   if(android.os.Build.VERSION.SDK_INT>=33){
@@ -97,12 +128,19 @@ class CompactNavigationAndroidTest {
    click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"00007");click("حفظ")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("بحث بالاسم أو الرقم");enter(0,"999999");click("حفظ");text("عدد النتائج: 0")
-   activity=recreate(activity)
+   activity=if(rotateDisplay)rotate(activity, UiAutomation.ROTATION_FREEZE_90,Configuration.ORIENTATION_LANDSCAPE) else recreate(activity)
    text("عدد النتائج: 0")
+   if(rotateDisplay){
+    activity=rotate(activity,UiAutomation.ROTATION_FREEZE_0,Configuration.ORIENTATION_PORTRAIT)
+    text("عدد النتائج: 0")
+   }
    automation.executeShellCommand("input keyevent 4").close()
    text("إدارة الجداول")
    click("إدارة الطلاب");text("عدد النتائج: 1")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
-  }finally{inst.runOnMainSync{activity.finish()}}
+  }finally{
+   inst.runOnMainSync{activity.finish()}
+   if(rotateDisplay)automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+  }
  }
 }

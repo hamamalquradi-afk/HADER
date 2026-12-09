@@ -1,4 +1,4 @@
-name: HADER T004-A compact dark RTL navigation
+name: HADER T004-A compact dark RTL display rotation
 on:
   push:
     branches: ['qa/t004-a-compact-night-20261209']
@@ -56,8 +56,11 @@ jobs:
             adb shell wm size | tee draft-qa/display.txt
             adb shell wm density | tee -a draft-qa/display.txt
             adb shell cmd uimode night | tee -a draft-qa/display.txt
-            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain -PhaderCompactUiQa=true -Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.CompactNavigationAndroidTest :app:connectedDebugAndroidTest
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain -PhaderCompactUiQa=true -Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.CompactNavigationAndroidTest#compactRtlRosterSurvivesDisplayRotation :app:connectedDebugAndroidTest
             bash -o pipefail -c 'adb logcat -d -s HADER-QA-COMPACT:I "*:S" | grep -F "widthDp=320 night=32 luminance=" | tee draft-qa/compact.txt'
+            bash -o pipefail -c 'adb logcat -d -s HADER-QA-COMPACT:I "*:S" | grep -E "rotated orientation=[12] edgeDp=[0-9]+" | tee draft-qa/rotation.txt'
+            grep -F "rotated orientation=2 " draft-qa/rotation.txt
+            grep -F "rotated orientation=1 " draft-qa/rotation.txt
       - name: Require exact passed instrumentation case
         shell: bash
         run: |
@@ -70,14 +73,14 @@ jobs:
           if len(cases) != 1:
               raise SystemExit(f"Expected one compact case; observed {len(cases)}")
           c = cases[0]
-          if c.get("classname") != "com.hader.attendance.CompactNavigationAndroidTest" or c.get("name") != "compactRtlRosterSurvivesRecreation" or any(c.find(k) is not None for k in ("failure", "skipped", "error")):
+          if c.get("classname") != "com.hader.attendance.CompactNavigationAndroidTest" or c.get("name") != "compactRtlRosterSurvivesDisplayRotation" or any(c.find(k) is not None for k in ("failure", "skipped", "error")):
               raise SystemExit("Compact case did not pass")
           PY
       - name: Archive synthetic test evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-T004A-compact-night-API35
+          name: HADER-T004A-compact-rotation-night-API35
           retention-days: 7
           if-no-files-found: error
           path: |
