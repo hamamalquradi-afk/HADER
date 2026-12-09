@@ -21,6 +21,7 @@ class SubjectCandidateAndroidTest{
    val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
    val subject=svc.addSubject(term.id,teacher.id,"Subject");svc.setMembershipMode(subject.id,"EXPLICIT")
    val student=svc.addStudent("طالب معروف","000500")
+   val initialUsers=db.dao().users(a.groupId).size
    val csv=buildString{append("name,university_id\n");for(i in 1..500)append("مرشح "+i+","+i.toString().padStart(6,'0')+"\n")}
    val start=System.nanoTime()
    val p=svc.prepareSubjectCandidateReview(subject.id,"CARRYOVER",csv.byteInputStream(),"csv")
@@ -44,7 +45,7 @@ class SubjectCandidateAndroidTest{
    svc.resolveSubjectCandidate(target,student.id,"000500",true)
    val linkMs=(System.nanoTime()-link)/1_000_000
    assertEquals(499,svc.subjectCandidates(subject.id).size);assertEquals(1,svc.studentCount())
-   assertEquals(2,db.dao().users(a.groupId).size)
+   assertEquals(initialUsers,db.dao().users(a.groupId).size)
    assertEquals(listOf(student.id to "CARRYOVER"),svc.subjectMembers(subject.id).map{it.first.id to it.second})
    db.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
    android.util.Log.i("HADER_QA","subject500 preview_ms=$previewMs save_ms=$saveMs duplicate_ms=$duplicateMs reopen_ms=$reopenMs link_ms=$linkMs")

@@ -250,6 +250,7 @@ class PhaseTwoAndroidTest {
   val sub=svc.addSubject(term.id,teacher.id,"Subject");val unrelated=svc.addSubject(term.id,teacher.id,"Other")
   svc.setMembershipMode(sub.id,"EXPLICIT");svc.setMembershipMode(unrelated.id,"ALL_GROUP")
   val regular=svc.addStudent("Regular","00001")
+  val initialUsers=db.dao().users(regular.groupId).size
   val draft=svc.prepareSubjectCandidateReview(sub.id,"CARRYOVER","name,university_id\nطالب محمول,".byteInputStream(),"csv")
   svc.saveSubjectCandidates(draft,setOf(2))
   val c=svc.subjectCandidates(sub.id).single()
@@ -261,11 +262,11 @@ class PhaseTwoAndroidTest {
   sql.execSQL("CREATE TRIGGER qa_subject_only_failure BEFORE INSERT ON SubjectMemberships WHEN NEW.subjectId='"+sub.id+"' BEGIN SELECT RAISE(ABORT,'synthetic membership failure'); END")
   assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","00042",true)}
   assertEquals(before,svc.auditLogs());assertEquals(1,svc.studentCount());assertEquals(1,svc.subjectCandidates(sub.id).size)
-  assertEquals(2,db.dao().users(c.scope.groupId).size)
+  assertEquals(initialUsers,db.dao().users(c.scope.groupId).size)
   sql.execSQL("DROP TRIGGER qa_subject_only_failure")
   val st=svc.promoteSubjectCandidate(c,"طالب محمول","00042",true)
   assertEquals(StudentEligibility.SUBJECT_ONLY,st.enrollmentScope);assertEquals("00042",st.universityId)
-  assertEquals(2,svc.studentCount());assertEquals(listOf(regular.id),svc.regularStudents().map{it.id})
+  assertEquals(2,svc.studentCount());assertEquals(initialUsers+1,db.dao().users(c.scope.groupId).size);assertEquals(listOf(regular.id),svc.regularStudents().map{it.id})
   assertNull(db.dao().binding(st.userId));assertFalse(svc.bindingStatus(st.userId))
   assertEquals(listOf(st.id to "CARRYOVER"),svc.subjectMembers(sub.id).map{it.first.id to it.second})
   assertEquals(listOf(sub.id),svc.activeStudentSubjects(st.id).map{it.id})
@@ -325,6 +326,7 @@ class PhaseTwoAndroidTest {
   svc.setMembershipMode(s.id,"EXPLICIT");svc.setMembershipMode(other.id,"EXPLICIT")
   val a=svc.actor()!!
   val st=svc.addStudent("طالب موجود","00042")
+  val initialUsers=db.dao().users(a.groupId).size
   val csv="name,university_id\nطالب موجود,00042\nمرشح بلا رقم,\nمستبعد نهائيا,00099"
   val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")
   assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(p,emptySet())}
@@ -333,7 +335,7 @@ class PhaseTwoAndroidTest {
   assertEquals(setOf(2,3),drafts.map{it.item.sourceRow}.toSet())
   assertTrue(drafts.all{it.subject.id==s.id&&it.subject.termId==t.id&&it.type=="CARRYOVER"&&it.item.subjectId==s.id&&it.item.studentId==null&&it.item.userId==null})
   assertTrue(svc.unresolvedCandidates().isEmpty());assertTrue(svc.subjectMembers(s.id).isEmpty())
-  assertEquals(1,svc.studentCount());assertEquals(2,db.dao().users(a.groupId).size)
+  assertEquals(1,svc.studentCount());assertEquals(initialUsers,db.dao().users(a.groupId).size)
   assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(p,setOf(2))}
   val duplicate=svc.prepareSubjectCandidateReview(s.id,"REGULAR","name,university_id\nاسم مختلف,٠٠٠٤٢".byteInputStream(),"csv")
   assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(duplicate,setOf(2))}
@@ -349,7 +351,7 @@ class PhaseTwoAndroidTest {
   svc.resolveSubjectCandidate(svc.subjectCandidates(other.id).single(),st.id,"٠٠٠٤٢",true)
   assertEquals(listOf(st.id to "CARRYOVER"),svc.subjectMembers(s.id).map{it.first.id to it.second})
   assertEquals(listOf(st.id to "REGULAR"),svc.subjectMembers(other.id).map{it.first.id to it.second})
-  assertEquals(1,svc.studentCount());assertEquals(2,db.dao().users(a.groupId).size)
+  assertEquals(1,svc.studentCount());assertEquals(initialUsers,db.dao().users(a.groupId).size)
   assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(duplicate,setOf(2))}
   assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(first,st.id,"00042",true)}
   assertTrue(svc.importHistory().isEmpty())
@@ -397,7 +399,9 @@ class PhaseTwoAndroidTest {
   foreign.createGroup("Other group","Other owner")
   assertThrows(IllegalArgumentException::class.java){foreign.subjectCandidates(s.id)}
   val deputy=svc.createDeputy("Deputy",setOf("STUDENTS"))
-  val (remote,rk)=other();enroll(remote,deputy.id)
+  val (remote,rk)=other();val proof=remote.proof(svc.challengeText(deputy.id,true)).split("|")
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+  remote.acceptGrant(grant,proof[0],svc.ownerFingerprint())
   assertThrows(IllegalArgumentException::class.java){Administration(db,rk).subjectCandidates(s.id)}
   svc.editSubjectCandidate(c,"اسم مصحح","00042")
   assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(c,true)}
