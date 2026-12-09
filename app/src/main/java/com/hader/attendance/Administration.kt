@@ -705,6 +705,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val a=owner();val c=requireNotNull(d.challenge(challengeId));val u=requireNotNull(d.user(c.userId))
   require((expectedUser==null||expectedUser==u.id)&&u.groupId==a.groupId&&u.active&&u.role!=Rules.OWNER&&!c.consumed&&now()<c.expiresAt)
   val historical=proof.startsWith("v5:")
+  require(historical==c.nonce.startsWith("v5.")){"إصدار الإثبات لا يطابق التحدي"}
   val student=d.studentForUser(u.id)
   val scoped=proof.startsWith("v4:")||historical&&student?.enrollmentScope==StudentEligibility.SUBJECT_ONLY
   val advanced=historical||scoped||proof.startsWith("v3:")
@@ -747,7 +748,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun challengeText(userId:String,advanced:Boolean=false,scoped:Boolean=false,historical:Boolean=false):String=tx{
   val a=owner()
   if(scoped)require(d.studentForUser(userId)?.let{it.groupId==a.groupId&&it.active&&it.enrollmentScope==StudentEligibility.SUBJECT_ONLY}==true){"V4 مخصص للطالب المقيد بمادة"}
-  val c=challenge(userId)
+  val issued=challenge(userId)
+  val c=if(historical)issued.copy(nonce="v5."+issued.nonce).also{d.updateChallenge(it)}else issued
   (listOf(a.groupId,c.userId,c.id,c.nonce)+when{historical->listOf("CATALOG-v5",c.expiresAt.toString());scoped->listOf("CATALOG-v4",c.expiresAt.toString());advanced->listOf("CATALOG-v3");else->emptyList()}).joinToString("|")
  }
  fun proof(challenge:String):String {
@@ -755,6 +757,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val historical=p.size==6&&p[4]=="CATALOG-v5"
   val scoped=p.size==6&&p[4]=="CATALOG-v4"
   require((p.size==4||p.size==5&&p[4]=="CATALOG-v3"||scoped||historical)&&p.all{it.isNotBlank()}){"صيغة تحدي غير مدعومة"}
+  require(historical==p[3].startsWith("v5.")){"إصدار التحدي غير مطابق"}
   if(scoped||historical)require(now()<(p[5].toLongOrNull()?:0L)){"انتهت صلاحية التحدي"}
   val advanced=p.size==5
   val msg=when{historical->"HADER-ENROLL-v5|"+p.take(4).joinToString("|")+"|"+p[5];scoped->"HADER-ENROLL-v4|"+p.take(4).joinToString("|")+"|"+p[5];advanced->"HADER-ENROLL-v3|"+p.take(4).joinToString("|");else->"HADER-ENROLL-v1|"+p.take(4).joinToString("|")}+"|"+identity.publicKey+"|"+identity.encryptionKey
@@ -777,7 +780,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val scoped=legacyScoped||historical&&role==Rules.STUDENT&&j.optString("enrollmentScope")==StudentEligibility.SUBJECT_ONLY
   if(scoped||historical){
    val ctx=requireNotNull(context)
-   require(ctx.size==6&&ctx.all{it.isNotBlank()}&&ctx[2]==expectedChallenge&&ctx[0]==j.getString("group")&&ctx[1]==j.getString("user")&&ctx[3]==j.getString("challengeNonce")&&ctx[5].toLongOrNull()==j.getLong("challengeExpires")&&acceptedAt<j.getLong("challengeExpires")&&j.getLong("expires")<=j.getLong("challengeExpires")){"سياق التسجيل غير مطابق"}
+   require(ctx.size==6&&ctx.all{it.isNotBlank()}&&ctx[2]==expectedChallenge&&ctx[0]==j.getString("group")&&ctx[1]==j.getString("user")&&ctx[3]==j.getString("challengeNonce")&&historical==ctx[3].startsWith("v5.")&&ctx[5].toLongOrNull()==j.getLong("challengeExpires")&&acceptedAt<j.getLong("challengeExpires")&&j.getLong("expires")<=j.getLong("challengeExpires")){"سياق التسجيل غير مطابق"}
    require((if(legacyScoped)role==Rules.STUDENT&&j.getString("enrollmentScope")==StudentEligibility.SUBJECT_ONLY else if(role==Rules.STUDENT)j.getString("enrollmentScope") in setOf(StudentEligibility.SUBJECT_ONLY,StudentEligibility.GROUP_REGULAR) else !j.has("enrollmentScope"))&&j.getString("ownerUser").isNotBlank()&&j.getString("ownerUser")!=j.getString("user")&&j.getString("recipientEncryptionKey")==identity.encryptionKey&&j.getLong("revision")>0){"نطاق هوية غير مصرح به"}
   }else require(!j.has("enrollmentScope")){"صيغة التسجيل الحالية لا تدعم نطاق الهوية"}
   val g=StudyGroup(j.getString("group"),Rules.name(j.getString("groupName")),key,now())

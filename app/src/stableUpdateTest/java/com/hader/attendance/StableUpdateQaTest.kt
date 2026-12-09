@@ -81,6 +81,10 @@ class StableUpdateQaTest {
    assertEquals("LEGACY_UNKNOWN",d.subjectTeachers(subjectId).single().origin)
    assertEquals(d.lecture(lectureId)!!.teacherId,d.lectureAssignments(lectureId).single().teacherId)
    assertEquals("QA room",d.lectureAssignments(lectureId).single().roomLabelSnapshot)
+   assertNull("Historical V0.2.0 did not record approval time",d.schedule(expected.getString("schedule"))!!.approvedAt)
+   assertEquals(d.subject(subjectId)!!.name,d.lecture(lectureId)!!.subjectLabelSnapshot)
+   val historicalTeacher=d.teacher(d.lecture(lectureId)!!.teacherId)!!
+   assertEquals(historicalTeacher.name,d.lectureAssignments(lectureId).single().teacherLabelSnapshot)
    db.openHelper.readableDatabase.query("SELECT s.lectureId,r.studentId,r.status FROM AttendanceRecords r JOIN AttendanceSessions s ON s.id=r.sessionId WHERE r.id='qa-history-record' AND s.id='qa-history-session'").use{c->
     assertTrue(c.moveToFirst());assertEquals(lectureId,c.getString(0));assertEquals(svc.students().first{it.universityId=="00001"}.id,c.getString(1));assertEquals("PRESENT",c.getString(2));assertFalse(c.moveToNext())
    }

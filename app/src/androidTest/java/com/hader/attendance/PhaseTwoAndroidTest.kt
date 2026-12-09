@@ -325,6 +325,9 @@ class PhaseTwoAndroidTest {
   val ctx=svc.challengeText(deputy.id,historical=true);val p=remote.proof(ctx).split("|")
   assertTrue(p[3].startsWith("v5:"))
   assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],p[3].replace("v5:","v3:"),false)}
+  val downgraded="HADER-ENROLL-v3|"+ctx.split("|").take(4).joinToString("|")+"|"+p[1]+"|"+p[2]
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],"v3:"+device.sign(downgraded),false)}
+  assertFalse(source.challenge(p[0])!!.consumed)
   val token=svc.approveDevice(p[0],p[1],p[2],p[3],false);val parts=token.split("|")
   val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
   fun malformed(change:(org.json.JSONObject)->Unit):String{
@@ -347,6 +350,36 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)}
   val (legacy,_)=other();val lp=legacy.proof(svc.challengeText(deputy.id,true)).split("|")
   assertThrows(IllegalArgumentException::class.java){svc.approveDevice(lp[0],lp[1],lp[2],lp[3],true)}
+ }
+ @Test fun historicalEnrollmentV5UnknownAndScopedProjection(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val subject=svc.addSubject(term.id,teacher.id,"Subject");val unrelated=svc.addSubject(term.id,teacher.id,"Unrelated")
+  svc.setMembershipMode(subject.id,"EXPLICIT")
+  val draft=svc.prepareSubjectCandidateReview(subject.id,"REGULAR","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2));val st=svc.promoteSubjectCandidate(svc.subjectCandidates(subject.id).single(),"Synthetic","00042",true)
+  val otherStudent=svc.addStudent("Other","00001")
+  val week=Rules.week(LocalDate.now());val s=svc.newSchedule(term.id,week,false)
+  val l=svc.putLecture(s.id,null,subject.id,week,480,540,"A","SCHEDULED")
+  svc.putLecture(s.id,null,unrelated.id,week,540,600,"B","SCHEDULED");svc.approve(s.id)
+  val source=db.dao();source.updateSchedule(source.schedule(s.id)!!.copy(approvedAt=null))
+  source.updateLecture(source.lecture(l.id)!!.copy(subjectLabelSnapshot=null))
+  val (remote,_)=other();val target=extraDbs.last().dao()
+  val ctx=svc.challengeText(st.userId,historical=true);val p=remote.proof(ctx).split("|")
+  val token=svc.approveDevice(p[0],p[1],p[2],p[3],false)
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint())}
+  remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,remote.myStudent()!!.enrollmentScope)
+  assertNull(target.schedule(s.id)!!.approvedAt);assertNull(target.lecture(l.id)!!.subjectLabelSnapshot)
+  assertEquals(listOf(subject.id),remote.subjects(term.id).map{it.id})
+  assertNull(target.subject(unrelated.id));assertNull(target.student(otherStudent.id))
+  assertEquals(listOf(l.id),remote.lectures(s.id).map{it.id})
+  val deputy=svc.createDeputy("Limited",setOf("SCHEDULES"),subject.id)
+  val (limited,_)=other();val limitedDao=extraDbs.last().dao()
+  val dc=svc.challengeText(deputy.id,historical=true);val dp=limited.proof(dc).split("|")
+  limited.acceptGrant(svc.approveDevice(dp[0],dp[1],dp[2],dp[3],false),dp[0],svc.ownerFingerprint(),dc)
+  assertNull(limitedDao.student(st.id));assertNull(limitedDao.subject(unrelated.id))
+  assertEquals(listOf(l.id),limited.lectures(s.id).map{it.id})
+  assertThrows(IllegalArgumentException::class.java){limited.students()}
  }
  @Test fun scopedEnrollmentV4RoundTripAndProjection(){
   val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")

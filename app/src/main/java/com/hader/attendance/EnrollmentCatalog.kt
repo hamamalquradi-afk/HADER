@@ -92,6 +92,11 @@ internal object EnrollmentCatalog {
    require(users.size==expectedUsers.size&&users.map{it.getString("id")}.toSet()==expectedUsers)
    val actorIds=schedules.map{it.getString("actorId")}.toSet()
    require(users.all{v->v.getString("id") !in actorIds||v.getString("role") in setOf(Rules.OWNER,Rules.DEPUTY)})
+   val requiredTeachers=(subjects.map{it.getString("teacherId")}+lectures.map{it.getString("teacherId")}+rows(j,"subjectTeachers").map{it.getString("teacherId")}).toSet()
+   val suppliedTeachers=teachers.map{it.getString("id")}.toSet()
+   require(teachers.size==suppliedTeachers.size&&suppliedTeachers.containsAll(requiredTeachers))
+   require(teachers.all{v->v.getString("id") in requiredTeachers||v.getString("userId")==u.id||u.role==Rules.DEPUTY&&permissions.any{(p,s)->p=="TEACHERS"&&s==null}})
+   require(schedules.all{v->lectures.any{it.getString("scheduleId")==v.getString("id")}})
    if(u.role==Rules.DEPUTY){
     require(subjects.all{v->fullRoster||permissions.any{(p,s)->p in listOf("SUBJECTS","SCHEDULES")&&(s==null||s==v.getString("id"))}})
     require(lectures.all{v->permissions.any{(p,s)->p=="SCHEDULES"&&(s==null||s==v.getString("subjectId"))}})
@@ -141,11 +146,18 @@ internal object EnrollmentCatalog {
    val date=LocalDate.parse(v.getString("date"));val start=v.getInt("start");val end=v.getInt("end");val status=v.getString("status");val teacher=v.getString("teacherId")
    require(sub.termId==s.termId&&Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&start<end&&status in listOf("SCHEDULED","MAKEUP","CANCELLED"))
    require(u.role!=Rules.TEACHER||teacher==d.teacherForUser(u.id)?.id)
+   if(historical)require(v.has("logicalId")&&v.getString("logicalId").isNotBlank()&&v.getString("room").length<=100)
    val lecture=Lecture(v.getString("id"),s.id,sub.id,teacher,date.toString(),start,end,v.getString("room").take(100),status,v.optString("logicalId",v.getString("id")),subjectLabelSnapshot=if(historical)EnrollmentHistory.nullableString(v,"subjectLabelSnapshot")else null)
    d.lecture(lecture)
    if(historical)d.updateLecture(lecture) // compatibility trigger may fill a genuinely unknown label
   }
-  if(historical)EnrollmentHistory.installAssignments(d,g,j,lectures.map{it.getString("id")}.toSet())
+  if(historical){
+   schedules.forEach{v->
+    val s=requireNotNull(d.schedule(v.getString("id")))
+    s.baseScheduleId?.let{base->d.schedule(base)?.let{prior->require(prior.termId==s.termId&&prior.weekStart==s.weekStart&&prior.revision<s.revision)}}
+   }
+   EnrollmentHistory.installAssignments(d,g,j,lectures.map{it.getString("id")}.toSet())
+  }
   if(advanced)installRelationships(d,g,u,j,fullRoster,scoped,at,historical)
   else require(!j.has("relationshipVersion")){"نسخة علاقات غير مدعومة"}
  }

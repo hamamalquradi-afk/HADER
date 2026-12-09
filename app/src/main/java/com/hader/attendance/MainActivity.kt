@@ -1037,9 +1037,12 @@ class MainActivity:Activity(){
  private fun editLecture(s:WeeklySchedule,l:Lecture?,ss:List<Subject>){
   val active=ss.filter{it.active};choose("المادة",active.map{it.name}){i->
    val sub=active[i];form("المحاضرة",listOf("التاريخ YYYY-MM-DD" to (l?.date?:s.weekStart),"البداية HH:mm" to (l?.let{time(it.startMinute)}?:"08:00"),"النهاية HH:mm" to (l?.let{time(it.endMinute)}?:"09:00"),"القاعة" to (l?.room?:""))){v->
-    choose("الحالة",listOf("عادية","تعويضية","ملغاة")){a->
+    val date=try{LocalDate.parse(v[0])}catch(_:java.time.format.DateTimeParseException){throw IllegalArgumentException("تاريخ غير صالح")}
+     val start=Rules.minute(v[1]);val end=Rules.minute(v[2])
+     require(Rules.validDay(LocalDate.parse(s.weekStart),date)&&start<end){"تاريخ أو وقت غير صالح"}
+     choose("الحالة",listOf("عادية","تعويضية","ملغاة")){a->
      work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->
-      work({service.putLecture(s.id,l?.id,sub.id,LocalDate.parse(v[0]),Rules.minute(v[1]),Rules.minute(v[2]),v[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[a],ts[k].id)}){scheduleDetail(s)}
+      work({service.putLecture(s.id,l?.id,sub.id,date,start,end,v[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[a],ts[k].id)}){scheduleDetail(s)}
      }}
     }
    }
