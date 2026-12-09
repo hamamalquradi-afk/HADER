@@ -307,6 +307,84 @@ class PhaseTwoAndroidTest {
   assertEquals("00001",regularDevice.myStudent()!!.universityId)
   sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
  }
+ @Test fun scopedEnrollmentV4RoundTripAndProjection(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val first=svc.addSubject(term.id,teacher.id,"First");val second=svc.addSubject(term.id,teacher.id,"Second")
+  val unrelated=svc.addSubject(term.id,teacher.id,"Unrelated");val unknown=svc.addSubject(term.id,teacher.id,"Unknown")
+  svc.setMembershipMode(first.id,"EXPLICIT");svc.setMembershipMode(second.id,"ALL_GROUP");svc.setMembershipMode(unrelated.id,"ALL_GROUP")
+  val draft=svc.prepareSubjectCandidateReview(first.id,"CARRYOVER","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2))
+  val st=svc.promoteSubjectCandidate(svc.subjectCandidates(first.id).single(),"Synthetic","00042",true)
+  svc.setSubjectMember(second.id,st.id,"REGULAR");svc.setSubjectMember(unknown.id,st.id,"REGULAR")
+  val regular=svc.addStudent("Other student","00001");val week=Rules.week(LocalDate.now())
+  val schedule=svc.newSchedule(term.id,week,false)
+  svc.putLecture(schedule.id,null,first.id,week,480,540,"A","SCHEDULED")
+  svc.putLecture(schedule.id,null,unrelated.id,week,540,600,"B","SCHEDULED");svc.approve(schedule.id)
+  val (remote,device)=other();val targetDb=extraDbs.last();val ctx=svc.challengeText(st.userId,scoped=true);val proof=remote.proof(ctx).split("|")
+  assertTrue(proof[3].startsWith("v4:"))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3].replace("v4:","v3:"),false)}
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+  assertTrue(grant.startsWith("HADER-GRANT-v4|"))
+  val pieces=grant.split("|");val payload=org.json.JSONObject(device.decryptGrant(pieces[1],pieces[2],pieces[3],pieces[4],pieces[0]))
+  val cat=payload.getJSONObject("catalog")
+  assertEquals(4,cat.getInt("relationshipVersion"));assertEquals(0,cat.getJSONArray("students").length());assertEquals(2,cat.getJSONArray("subjects").length())
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant,proof[0],svc.ownerFingerprint())}
+  remote.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,remote.myStudent()!!.enrollmentScope)
+  assertEquals(setOf(first.id,second.id),remote.subjects(term.id).map{it.id}.toSet())
+  assertEquals(listOf(first.id),remote.lectures(schedule.id).map{it.subjectId})
+  assertNull(targetDb.dao().student(regular.id));assertNull(targetDb.dao().subject(unrelated.id));assertNull(targetDb.dao().subject(unknown.id))
+  assertThrows(IllegalArgumentException::class.java){remote.students()}
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)}
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+  val saved=targetDb.dao().membershipHistory(first.id).single()
+  val end=saved.validFrom+1
+  assertTrue(end<=System.currentTimeMillis())
+  targetDb.dao().updateSubjectMembership(saved.copy(validUntil=end))
+  assertFalse(remote.subjects(term.id).any{it.id==first.id})
+  val (replacement,_)=other();val newCtx=svc.challengeText(st.userId,scoped=true);val next=replacement.proof(newCtx).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(next[0],next[1],next[2],next[3],false)}
+  val newGrant=svc.approveDevice(next[0],next[1],next[2],next[3],true)
+  replacement.acceptGrant(newGrant,next[0],svc.ownerFingerprint(),newCtx)
+  assertTrue(svc.signedRevocations(st.userId).single().contains(device.publicKey))
+ }
+ @Test fun scopedEnrollmentV4RejectsTamperingAndRollsBack(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(term.id,teacher.id,"Subject")
+  svc.setMembershipMode(sub.id,"EXPLICIT")
+  val draft=svc.prepareSubjectCandidateReview(sub.id,"REGULAR","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2));val st=svc.promoteSubjectCandidate(svc.subjectCandidates(sub.id).single(),"Synthetic","00042",true)
+  val (remote,device)=other();val targetDb=extraDbs.last();val (wrong,_)=other()
+  val expiredCtx=svc.challengeText(st.userId,scoped=true);val expiredProof=remote.proof(expiredCtx).split("|")
+  val challenge=db.dao().challenge(expiredProof[0])!!;db.dao().updateChallenge(challenge.copy(expiresAt=0))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(expiredProof[0],expiredProof[1],expiredProof[2],expiredProof[3],false)}
+  val ctx=svc.challengeText(st.userId,scoped=true);val proof=remote.proof(ctx).split("|")
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false);val parts=grant.split("|")
+  val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
+  fun forged(change:(org.json.JSONObject)->Unit):String{
+   val j=org.json.JSONObject(plain);change(j)
+   val encrypted=DeviceIdentity.encryptGrant(key.publicKey,device.publicKey,device.encryptionKey,j.toString(),"HADER-GRANT-v4")
+   return encrypted+"|"+key.sign(encrypted)
+  }
+  fun reject(token:String,context:String=ctx){
+   assertThrows(Exception::class.java){remote.acceptGrant(token,proof[0],svc.ownerFingerprint(),context)}
+   assertNull(remote.actor());assertNull(targetDb.dao().group(st.groupId));assertNull(targetDb.dao().binding(st.userId))
+  }
+  reject(grant.replaceFirst("HADER-GRANT-v4","HADER-GRANT-v3"))
+  reject(grant+"x")
+  reject(parts.toMutableList().also{it[4]=(if(it[4].startsWith("A"))"B" else "A")+it[4].drop(1)}.joinToString("|"))
+  assertThrows(Exception::class.java){wrong.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)}
+  reject(forged{it.put("enrollmentScope","GROUP_REGULAR")})
+  reject(forged{it.put("group","wrong")})
+  reject(forged{it.put("role",Rules.DEPUTY)})
+  reject(forged{it.put("expires",0)})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subjectMembers").getJSONObject(0).put("subjectId","wrong")})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subjectMembers").getJSONObject(0).put("termId","wrong")})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subjectMembers").getJSONObject(0).put("validUntil",0)})
+  reject(forged{val members=it.getJSONObject("catalog").getJSONArray("subjectMembers");members.put(members.getJSONObject(0))})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("students").put(org.json.JSONObject())})
+  remote.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,remote.myStudent()!!.enrollmentScope)
+ }
  @Test fun subjectOnlyCannotBePromotedByWrongActorOrAcrossTerm(){
   val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
   val sub=svc.addSubject(term.id,teacher.id,"Subject");svc.setMembershipMode(sub.id,"EXPLICIT")

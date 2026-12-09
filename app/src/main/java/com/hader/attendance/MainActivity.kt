@@ -269,12 +269,12 @@ class MainActivity:Activity(){
  private fun join(){
   screen("الانضمام إلى مجموعة",Route(Page.JOIN))
   note("اطلب تحديًا من المندوب. تحقق من بصمة مفتاحه عبر لقاء مباشر أو قناة موثوقة مستقلة. لا تختَر دورك بنفسك.")
-  button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).apply();showText("أرسل الإثبات للمندوب",proof)}}}
+  button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).putString("challengeContext",v[0].trim()).apply();showText("أرسل الإثبات للمندوب",proof)}}}
   button("فتح ملف التفويض المشفر"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},56)}
   button("قبول نص التفويض الموقّع"){form("تفويض التسجيل",listOf("نص التفويض" to "","بصمة المندوب الموثوقة SHA-256" to "")){v->acceptToken(v[0],v[1])}}
  }
  private fun acceptToken(token:String,fingerprint:String){
-  work({service.acceptGrant(token,prefs.getString("challenge","")!!,fingerprint)}){prefs.edit().remove("challenge").apply();home()}
+  work({service.acceptGrant(token,prefs.getString("challenge","")!!,fingerprint,prefs.getString("challengeContext",null))}){prefs.edit().remove("challenge").remove("challengeContext").apply();home()}
  }
  private fun showGrant(token:String){
   val labels=if(token.length<32000)listOf("حفظ ملف التسجيل المشفر","نسخ التفويض")else listOf("حفظ ملف التسجيل المشفر")
@@ -284,8 +284,8 @@ class MainActivity:Activity(){
   }
  }
  private fun enroll(uid:String){
-  choose("اعتماد جهاز",listOf("إنشاء تحدي متوافق (10 دقائق)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","إنشاء تحدي للعلاقات الجديدة (V3)")){i->
-   if(i==0||i==3)work({service.challengeText(uid,i==3)}){showText("أرسل التحدي",it)}
+  choose("اعتماد جهاز",listOf("إنشاء تحدي متوافق (10 دقائق)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","إنشاء تحدي للعلاقات الجديدة (V3)","إنشاء تحدي للطالب المقيد (V4)")){i->
+   if(i==0||i==3||i==4)work({service.challengeText(uid,i==3,i==4)}){showText("أرسل التحدي",it)}
    else form("إثبات الجهاز",listOf("النص الموقّع" to "")){v->confirm(if(i==2)"تغيير الجهاز يلغي الاعتماد السابق محليًا؛ يلزم إيصال الإلغاء للأجهزة الأخرى." else "اعتماد الجهاز لهذا الحساب؟"){
     work({val p=v[0].trim().split("|");require(p.size==4);service.approveDevice(p[0],p[1],p[2],p[3],i==2,uid)}){showGrant(it)}
    }}
@@ -897,7 +897,7 @@ class MainActivity:Activity(){
       }
       2->confirm("رفض المرشح ومسح بيانات هويته؟"){work({service.rejectSubjectCandidate(candidate,true)}){showSubjectCandidates(tid,sid,query)}}
       3->form("هوية مقيدة بمادة",listOf("الاسم المتحقق منه" to item.candidateName.orEmpty(),"الرقم الجامعي المتحقق منه" to item.candidateNumber.orEmpty())){v->
-       confirm("هل تحققت من الهوية؟ اعتماد طالب مقيد بهذه المادة فقط دون تسجيل مجموعة أو جهاز. تسجيل جهازه معلق إلى حين توفر صيغة متوافقة."){
+       confirm("هل تحققت من الهوية؟ اعتماد طالب مقيد بهذه المادة فقط دون تسجيل مجموعة أو جهاز. اعتماد جهازه لاحقًا باستخدام تحدي الطالب المقيد (V4)."){
         work({service.promoteSubjectCandidate(candidate,v[0],v[1],true)}){showSubjectCandidates(tid,sid,query)}
        }
       }

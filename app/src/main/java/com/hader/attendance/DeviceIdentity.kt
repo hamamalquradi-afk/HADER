@@ -56,7 +56,7 @@ class DeviceIdentity internal constructor(private val alias:String="hader.instal
   private fun b64(bytes:ByteArray)=Base64.getEncoder().encodeToString(bytes)
   private fun decode(s:String)=Base64.getDecoder().decode(s)
   private fun random(n:Int)=ByteArray(n).also{SecureRandom().nextBytes(it)}
-  private fun aad(owner:String,recipient:String,version:String):ByteArray{require(version in setOf("HADER-GRANT-v2","HADER-GRANT-v3"));return "$version|$owner|$recipient".toByteArray(Charsets.UTF_8)}
+  private fun aad(owner:String,recipient:String,version:String):ByteArray{require(version in setOf("HADER-GRANT-v2","HADER-GRANT-v3","HADER-GRANT-v4"));return "$version|$owner|$recipient".toByteArray(Charsets.UTF_8)}
   fun nonce()=Base64.getUrlEncoder().withoutPadding().encodeToString(random(32))
   fun verify(key:String,message:String,signature:String):Boolean=try{
    require(key.length<=512&&signature.length<=512)
