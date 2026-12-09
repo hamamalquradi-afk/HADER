@@ -1,4 +1,5 @@
 package com.hader.attendance
+internal data class SubjectMappingDraft(val subject:Subject,val type:String,val draft:StudentMappingDraft)
 internal data class SubjectCandidateReview(val subject:Subject,val type:String,val review:StudentReview)
 internal data class SubjectCandidate(val scope:ImportScope,val subject:Subject,val item:ImportItem,val type:String)
 internal object SubjectCandidateRules{

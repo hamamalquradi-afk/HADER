@@ -33,7 +33,7 @@ class MainActivity:Activity(){
  private var pendingMappedCatalog:CatalogTarget?=null
  private var pendingStudents:ImportPickerScope?=null
  private var pendingMappedStudents:ImportPickerScope?=null
- private data class SubjectCandidatePicker(val scope:ImportPickerScope,val subject:Subject,val type:String)
+ private data class SubjectCandidatePicker(val scope:ImportPickerScope,val subject:Subject,val type:String,val mapped:Boolean=false)
  private var pendingSubjectCandidates:SubjectCandidatePicker?=null
  private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
  private var pendingStudentCsvTemplate:StudentCsvTemplateRequest?=null
@@ -330,6 +330,18 @@ class MainActivity:Activity(){
  }
  private fun chooseStudentMapping(draft:StudentMappingDraft,route:Route){
   fun current()=navigation.current.route==route&&route.page==Page.STUDENTS&&actorId==draft.scope.actorId
+  chooseStudentColumns(draft,::current){mapping->
+   if(current())work({service.projectStudentMapping(draft,mapping)}){if(current())renderStudentReview(it)}
+  }
+ }
+ private fun chooseSubjectMapping(target:SubjectMappingDraft){
+  val route=Route(Page.SUBJECT_MEMBERS,term=target.subject.termId,id=target.subject.id)
+  fun current()=navigation.current.route==route&&actorId==target.draft.scope.actorId
+  chooseStudentColumns(target.draft,::current){mapping->
+   if(current())work({service.projectSubjectMapping(target,mapping)}){if(current())confirmSubjectCandidateRows(it)}
+  }
+ }
+ private fun chooseStudentColumns(draft:StudentMappingDraft,current:()->Boolean,done:(StudentColumnMapping)->Unit){
   if(!current())return
   val columns=draft.headers.indices.filter{StudentColumnMapping.allowed(draft.headers[it])}
   if(columns.isEmpty()){error(IllegalArgumentException("لا توجد أعمدة قابلة للتعيين"));return}
@@ -337,12 +349,12 @@ class MainActivity:Activity(){
   choose("حدد عمود الاسم الكامل",columns.map(::label)){n->
    val name=columns[n]
    val ids=columns.filter{it!=name}
-   choose("حدد عمود الرقم الجامعي",ids.map(::label)+listOf("لا يوجد عمود رقم جامعي؛ مراجعة يدوية")){i->
+   if(current())choose("حدد عمود الرقم الجامعي",ids.map(::label)+listOf("لا يوجد عمود رقم جامعي؛ مراجعة يدوية")){i->
     val id=ids.getOrNull(i)
     val mapping=StudentColumnMapping(name,id)
     val idLabel=id?.let(::label)?:"غير موجود؛ لا يمكن حفظ الطالب قبل إدخال رقم صحيح"
     confirm("الاسم: "+label(name)+"\nالرقم الجامعي: "+idLabel+"\nتأكد من الهوية؛ لا تستخدم الدرجات أو أرقام الصفوف. ستفتح معاينة دون حفظ.") {
-     if(current())work({service.projectStudentMapping(draft,mapping)}){if(current())renderStudentReview(it)}
+     if(current())done(mapping)
     }
    }
   }
@@ -455,9 +467,15 @@ class MainActivity:Activity(){
     ImportPickerDecision.OPEN->Unit
    }
    val target=requireNotNull(pending);val selected=requireNotNull(uri)
-   work({
-    val file=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareSubjectCandidateReview(target.subject.id,target.type,it,file.substringAfterLast('.',""))}
+   fun format()=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty().substringAfterLast('.',"")
+   if(target.mapped){
+    work({
+     val extension=format()
+     requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareSubjectMapping(target.subject.id,target.type,it,extension)}
+    }){mapped->if(mapped.subject==target.subject)chooseSubjectMapping(mapped)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
+   }else work({
+    val extension=format()
+    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareSubjectCandidateReview(target.subject.id,target.type,it,extension)}
    }){preview->if(preview.subject==target.subject)confirmSubjectCandidateRows(preview)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
    return
   }
@@ -817,12 +835,16 @@ class MainActivity:Activity(){
   if(s.membershipMode=="EXPLICIT"){
    button("استيراد مرشحي المادة"){choose("نوع كشف المادة",listOf("منتظم","مادة محمولة")){k->
     val type=if(k==0)"REGULAR" else "CARRYOVER"
-    choose("مصدر كشف المادة",listOf("ملف CSV / XLSX","لصق CSV")){source->
-     if(source==0){
+    choose("مصدر كشف المادة",listOf("ملف CSV / XLSX","لصق CSV","تعيين أعمدة ملف CSV / XLSX","تعيين أعمدة CSV الملصق")){source->
+     if(source==0||source==2){
       if(pendingSubjectCandidates==null){
-       pendingSubjectCandidates=SubjectCandidatePicker(ImportPickerScope(navigation.current.route,actorId),s,type)
+       pendingSubjectCandidates=SubjectCandidatePicker(ImportPickerScope(navigation.current.route,actorId),s,type,source==2)
        try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{this.type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},64)}
        catch(e:Exception){pendingSubjectCandidates=null;error(e)}
+      }
+     }else if(source==3)form("كشف المادة لتعيين الأعمدة",listOf("الصق CSV مع صف العناوين" to "")){v->
+      work({service.prepareSubjectMapping(sid,type,v[0].byteInputStream(),"csv")}){mapped->
+       if(mapped.subject==s)chooseSubjectMapping(mapped)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))
       }
      }else form("لصق كشف CSV للمادة",listOf("الاسم,الرقم الجامعي" to "")){v->
       work({service.prepareSubjectCandidateReview(sid,type,v[0].byteInputStream(),"csv")}){preview->

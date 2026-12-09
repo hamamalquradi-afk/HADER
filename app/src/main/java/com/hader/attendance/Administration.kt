@@ -132,6 +132,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val review=prepareStudentReview(input,format)
   SubjectCandidateReview(subject,type,review)
  }
+ internal fun prepareSubjectMapping(sid:String,type:String,input:java.io.InputStream,format:String):SubjectMappingDraft=tx{
+  val a=owner();val subject=subjectCandidateTarget(a,sid)
+  require(type in setOf("REGULAR","CARRYOVER"))
+  SubjectMappingDraft(subject,type,prepareStudentMapping(input,format))
+ }
+ internal fun projectSubjectMapping(target:SubjectMappingDraft,mapping:StudentColumnMapping):SubjectCandidateReview=tx{
+  val a=owner();val subject=subjectCandidateTarget(a,target.subject.id)
+  require(target.subject==subject&&target.draft.scope==ImportScope(a.id,a.groupId)&&target.type in setOf("REGULAR","CARRYOVER")){"تغيرت المادة أو الحساب؛ أعد تعيين الأعمدة"}
+  SubjectCandidateReview(subject,target.type,projectStudentMapping(target.draft,mapping))
+ }
  internal fun saveSubjectCandidates(preview:SubjectCandidateReview,sourceRows:Set<Int>):Int=tx{
   val a=owner();val s=subjectCandidateTarget(a,preview.subject.id)
   require(s==preview.subject&&preview.review.scope==ImportScope(a.id,a.groupId)){"تغيرت المادة أو الحساب؛ أعد المعاينة"}
@@ -186,6 +196,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(confirmed){"يلزم تأكيد الهوية والعضوية"}
   val row=CandidateRules.verified(name,number)
   require(d.students(a.groupId).none{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(row.number)}){"رقم موجود أو ملتبس؛ استخدم الربط بهوية موجودة"}
+  require(d.subjectCandidateItems(a.groupId,expected.subject.id).none{it.id!=item.id&&it.resolution=="UNRESOLVED"&&it.candidateNumber?.let{n->StudentReviewRules.idKey(n)==StudentReviewRules.idKey(row.number)}==true}){"الرقم مقترح لمرشح آخر في المادة؛ راجع الالتباس أولًا"}
   val st=insertReviewedStudents(a,expected.scope,listOf(row),StudentEligibility.SUBJECT_ONLY).single()
   setSubjectMember(expected.subject.id,st.id,expected.type)
   require(d.updateCandidateItem(item.copy(resolution="PROMOTED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=st.id))==1)
