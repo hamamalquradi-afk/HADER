@@ -17,6 +17,9 @@ assert cfg['PostProcess']['name']=='CTCLabelDecode'
 chars=cfg['PostProcess']['character_dict']
 assert 100<len(chars)<2000 and all(isinstance(x,str) and 0<len(x)<=8 for x in chars)
 # Preserve exact dictionary order, including repeated entries; model shape must match.
+assert len(chars)==747 and ' ' not in chars, 'unexpected dictionary for pinned CTC model'
+# The published PaddleX decoder appends one space; CTC blank remains emission 0.
+chars=chars+[' ']
 (out/'dictionary.json').write_text(json.dumps(chars,ensure_ascii=False))
 source=pathlib.Path('probe/src/ocrTest/java/com/hader/spike/OcrProbeTest.java').read_text()
 corpus={}
