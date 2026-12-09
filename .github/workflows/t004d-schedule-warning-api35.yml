@@ -1,0 +1,88 @@
+name: HADER T004-D schedule overlap warning API 35
+on:
+  push:
+    branches: ['qa/t004d-schedule-warning-api35-20261209']
+permissions:
+  contents: read
+concurrency:
+  group: hader-t004d-schedule-warning-api35
+  cancel-in-progress: false
+jobs:
+  warning:
+    if: >-
+      github.repository == 'hamamalquradi-afk/HADER' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/qa/t004d-schedule-warning-api35-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - name: Record exact source and enable the runner device
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p draft-qa
+          git rev-parse HEAD 'HEAD^{tree}' | tee draft-qa/git-revision.txt
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Build the exact debug app and instrumentation APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test "$(wc -c < "$apk")" -le 8000000
+          sha256sum "$apk" app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > draft-qa/apk-sha256.txt
+          wc -c "$apk" > draft-qa/apk-bytes.txt
+      - name: Verify Arabic overlap warning and dialog dismissal
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb shell getprop ro.build.fingerprint | tr -d '\r' | tee draft-qa/emulator.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain -Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.ScheduleTimeOnlyWarningAndroidTest#timeOnlyOverlapShowsArabicWarningAndDialogCanCloseWithoutApproval :app:connectedDebugAndroidTest
+      - name: Require the exact instrumentation result
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          paths = Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml")
+          cases = [case for path in paths for case in ET.parse(path).iter("testcase")]
+          if len(cases) != 1:
+              raise SystemExit(f"Expected one warning case; observed {len(cases)}")
+          case = cases[0]
+          if case.get("classname") != "com.hader.attendance.ScheduleTimeOnlyWarningAndroidTest" or case.get("name") != "timeOnlyOverlapShowsArabicWarningAndDialogCanCloseWithoutApproval" or any(case.find(tag) is not None for tag in ("failure", "skipped", "error")):
+              raise SystemExit("The required schedule warning case did not pass")
+          print("One exact schedule warning case passed")
+          PY
+      - name: Archive synthetic test evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-T004D-schedule-overlap-warning-API35
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            draft-qa/*.txt
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml

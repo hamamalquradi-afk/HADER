@@ -16,6 +16,9 @@ internal object ScheduleRevisionPreviewDialog {
                 count(ScheduleRevisionDiff.Kind.CHANGED), count(ScheduleRevisionDiff.Kind.UNCHANGED),
                 count(ScheduleRevisionDiff.Kind.PROPOSED_REMOVAL),
             ))
+            if (preview.conflicts.timeOnlyCount > 0) {
+                appendLine(activity.getString(R.string.schedule_diff_time_only, preview.conflicts.timeOnlyCount))
+            }
             if (preview.conflicts.total > 0) {
                 appendLine(activity.getString(R.string.schedule_diff_conflicts, preview.conflicts.total))
                 val draftRows = preview.changes.mapNotNull { it.after }.associateBy { it.lecture.id }

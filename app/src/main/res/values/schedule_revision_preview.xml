@@ -3,6 +3,7 @@
     <string name="schedule_diff_read_only">للمراجعة فقط. لا تُعدّل هذه المعاينة الجدول ولا تعتمده.</string>
     <string name="schedule_diff_counts">إضافات: %1$d، تعديلات: %2$d، بلا تغيير: %3$d، حذف مقترح: %4$d</string>
     <string name="schedule_diff_conflicts">تداخلات تحتاج مراجعة: %1$d</string>
+    <string name="schedule_diff_time_only">يوجد تداخل في الوقت بين %1$d من أزواج المواعيد دون اشتراك في المجموعة أو الدكتور أو القاعة. الاعتماد الحالي يرفض هذه المواعيد أيضًا.</string>
     <string name="schedule_diff_conflict_pair">التداخل %1$d: %2$s</string>
     <string name="schedule_diff_conflict_first">الموعد الأول: %1$s</string>
     <string name="schedule_diff_conflict_second">الموعد الثاني: %1$s</string>

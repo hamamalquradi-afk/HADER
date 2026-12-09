@@ -5,7 +5,7 @@ internal object ScheduleDraftConflicts {
     enum class Reason { AUDIENCE, TEACHER, ROOM, UNKNOWN_AUDIENCE, UNKNOWN_ROOM, UNKNOWN_TEACHER }
 
     data class Collision(val firstId: String, val secondId: String, val reasons: List<Reason>)
-    data class Summary(val total: Long, val details: List<Collision>)
+    data class Summary(val total: Long, val details: List<Collision>, val timeOnlyCount: Long = 0)
 
     private const val MAX_DETAILS = 12
 
@@ -48,6 +48,7 @@ internal object ScheduleDraftConflicts {
                 it.lecture.startMinute < it.lecture.endMinute) { "وقت غير صالح لفحص التداخل" }
         }.sortedWith(compareBy({ it.lecture.date }, { it.lecture.startMinute }, { it.lecture.id }))
         var count = 0L
+        var timeOnlyCount = 0L
         val details = ArrayList<Collision>(MAX_DETAILS)
         for ((i, left) in slots.withIndex()) {
             for (j in i + 1 until slots.size) {
@@ -61,7 +62,10 @@ internal object ScheduleDraftConflicts {
                 val unknownAudience = left.unknownAudience || right.unknownAudience
                 val unknownRoom = left.unknownRoom || right.unknownRoom
                 val unknownTeacher = left.unknownTeacher || right.unknownTeacher
-                if (!audience && !teacher && !room && !unknownAudience && !unknownRoom && !unknownTeacher) continue
+                if (!audience && !teacher && !room && !unknownAudience && !unknownRoom && !unknownTeacher) {
+                    timeOnlyCount++
+                    continue
+                }
                 count++
                 if (details.size == MAX_DETAILS) continue
                 val reasons = buildList {
@@ -75,6 +79,6 @@ internal object ScheduleDraftConflicts {
                 details.add(Collision(left.lecture.id, right.lecture.id, reasons))
             }
         }
-        return Summary(count, details)
+        return Summary(count, details, timeOnlyCount)
     }
 }

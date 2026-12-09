@@ -31,10 +31,11 @@ class ScheduleDraftConflictsTest {
         assertEquals(ScheduleDraftConflicts.Summary(0, emptyList()), ScheduleDraftConflicts.summarize(emptyList()))
     }
 
-    @Test fun disjointSubgroupsAreAllowedOnlyWithSeparateResolvedResources() {
+    @Test fun disjointSubgroupsRemainTimeOnlyOverlapsWithSeparateResolvedResources() {
         val left = row("a", "s1", "t1", "r1")
         val right = row("b", "s2", "t2", "r2")
-        assertTrue(find(listOf(left, right)).isEmpty())
+        assertEquals(ScheduleDraftConflicts.Summary(0, emptyList(), 1),
+            ScheduleDraftConflicts.summarize(listOf(left, right)))
         assertEquals(listOf(ScheduleDraftConflicts.Reason.ROOM), find(listOf(left,
             row("b", "s2", "t2", "r1"))).single().reasons)
         assertEquals(listOf(ScheduleDraftConflicts.Reason.TEACHER), find(listOf(left,
@@ -58,7 +59,7 @@ class ScheduleDraftConflictsTest {
         val rows = listOf(left, row("b", null, "t1", "r1", start = 742),
             row("c", null, "t1", "r1", status = "CANCELLED"),
             row("d", null, "t1", "r1", date = "2026-12-06"))
-        assertTrue(find(rows).isEmpty())
+        assertEquals(ScheduleDraftConflicts.Summary(0, emptyList()), ScheduleDraftConflicts.summarize(rows))
     }
 
     @Test fun missingDataRemainsUnknownAndAnActivityMayHaveNoTeacher() {
@@ -69,6 +70,16 @@ class ScheduleDraftConflictsTest {
             find(listOf(left,unresolved)).single().reasons)
         val activity = row("b", "s2", null, "r2", type = "CULTURAL")
         assertTrue(find(listOf(left,activity)).isEmpty())
+    }
+
+    @Test fun timeOnlyOverlapsDoNotReplaceOrDoubleCountClassifiedConflicts() {
+        val a = row("a", "s1", "t1", "r1")
+        val b = row("b", "s2", "t2", "r2")
+        val c = row("c", "s3", "t1", "r3")
+        val summary = ScheduleDraftConflicts.summarize(listOf(c, b, a))
+        assertEquals(2L, summary.timeOnlyCount)
+        assertEquals(1L, summary.total)
+        assertEquals(listOf(ScheduleDraftConflicts.Reason.TEACHER), summary.details.single().reasons)
     }
 
     @Test fun inconsistentScheduleAndInvalidActiveTimesAreRejected() {
