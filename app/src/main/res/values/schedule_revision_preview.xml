@@ -1,0 +1,29 @@
+<resources>
+    <string name="schedule_diff_title">معاينة فروق الجدول</string>
+    <string name="schedule_diff_read_only">للمراجعة فقط. لا تُعدّل هذه المعاينة الجدول ولا تعتمده.</string>
+    <string name="schedule_diff_counts">إضافات: %1$d، تعديلات: %2$d، بلا تغيير: %3$d، حذف مقترح: %4$d</string>
+    <string name="schedule_diff_conflicts">تداخلات تحتاج مراجعة: %1$d</string>
+    <string name="schedule_diff_conflict_pair">التداخل %1$d: %2$s</string>
+    <string name="schedule_diff_conflict_first">الموعد الأول: %1$s</string>
+    <string name="schedule_diff_conflict_second">الموعد الثاني: %1$s</string>
+    <string name="schedule_diff_conflict_remaining">تداخلات أخرى غير معروضة: %1$d</string>
+    <string name="schedule_diff_conflict_audience">طلاب مشتركون</string>
+    <string name="schedule_diff_conflict_teacher">دكتور مشترك</string>
+    <string name="schedule_diff_conflict_room">قاعة مشتركة</string>
+    <string name="schedule_diff_conflict_unknown_audience">المجموعة غير محددة</string>
+    <string name="schedule_diff_conflict_unknown_room">القاعة غير محددة</string>
+    <string name="schedule_diff_conflict_unknown_teacher">الدكتور غير محدد</string>
+    <string name="schedule_diff_added">إضافة</string>
+    <string name="schedule_diff_changed">تعديل</string>
+    <string name="schedule_diff_unchanged">بلا تغيير</string>
+    <string name="schedule_diff_proposed_removal">حذف مقترح (لم يُنفّذ)</string>
+    <string name="schedule_diff_before">المعتمد: %1$s</string>
+    <string name="schedule_diff_after">المسودة: %1$s</string>
+    <string name="schedule_diff_no_rows">لا توجد محاضرات للمقارنة.</string>
+    <string name="schedule_diff_unknown_subject">مادة غير موثقة</string>
+    <string name="schedule_diff_close">إغلاق المعاينة</string>
+    <string name="schedule_diff_status_scheduled">مجدولة</string>
+    <string name="schedule_diff_status_cancelled">ملغاة</string>
+    <string name="schedule_diff_status_makeup">تعويضية</string>
+    <string name="schedule_diff_status_unknown">حالة غير موثقة</string>
+</resources>

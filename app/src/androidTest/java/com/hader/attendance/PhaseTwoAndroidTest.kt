@@ -859,6 +859,63 @@ class PhaseTwoAndroidTest {
   ).forEach{(n,v)->zip.putNextEntry(java.util.zip.ZipEntry(n));zip.write(v.toByteArray(Charsets.UTF_8));zip.closeEntry()}}
   val preview=StudentImport.read(bytes.toByteArray().inputStream(),"xlsx",emptySet());assertEquals(ImportRow("أحمد","0007"),preview.rows.single())
  }
+ @Test fun sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Synthetic teacher")
+  val subject=svc.addSubject(t.id,teacher.id,"Synthetic subject");val w=LocalDate.of(2026,12,5)
+  val base=svc.newSchedule(t.id,w,false)
+  val original=svc.putLecture(base.id,null,subject.id,w,480,540,"قاعة أولى","SCHEDULED")
+  svc.approve(base.id)
+  val draft=svc.reviseApproved(base.id);val stale=svc.reviseApproved(base.id)
+  val copy=svc.lectures(draft.id).single()
+  svc.putLecture(draft.id,copy.id,subject.id,w,480,540,"قاعة أولى","CANCELLED")
+  svc.putLecture(draft.id,null,subject.id,w,540,600,"قاعة ثانية","MAKEUP")
+  val deputy=svc.createDeputy("Scoped",setOf("SCHEDULES"),subject.id);val (remote,k)=other()
+  enroll(remote,deputy.id)
+  val scoped=Administration(db,k)
+  assertEquals(deputy.id,scoped.actor()!!.id)
+  val d=db.dao();val audit=svc.auditLogs()
+  val schedules=svc.schedules(t.id)
+  val baseRows=svc.lectures(base.id);val draftRows=svc.lectures(draft.id)
+  val preview=svc.scheduleRevisionPreview(draft.id)
+  assertEquals(base.id,preview.baseScheduleId);assertEquals(draft.id,preview.draftScheduleId)
+  assertEquals(listOf("CHANGED","ADDED"),preview.changes.map{it.kind.name})
+  assertEquals(original.id,preview.changes.first().before!!.lecture.id)
+  assertEquals("CANCELLED",preview.changes.first().after!!.lecture.status)
+  assertEquals("غير مصرح",assertThrows(IllegalArgumentException::class.java){
+   scoped.scheduleRevisionPreview(draft.id)
+  }.message)
+  assertEquals(schedules,svc.schedules(t.id));assertEquals(audit,svc.auditLogs())
+  assertEquals(baseRows,svc.lectures(base.id));assertEquals(draftRows,svc.lectures(draft.id))
+  assertNull(d.schedule(draft.id)!!.approvedAt)
+  svc.approve(draft.id)
+  val postAudit=svc.auditLogs()
+  assertEquals("المسودة قديمة؛ انسخ الجدول الحالي",assertThrows(IllegalArgumentException::class.java){
+   svc.scheduleRevisionPreview(stale.id)
+  }.message)
+  assertEquals(postAudit,svc.auditLogs());assertEquals("DRAFT",d.schedule(stale.id)!!.status)
+ }
+ @Test fun previewClassifiesRoomAndAudienceWithoutChangingApproval(){
+  val t=svc.createTerm("Term")
+  val a=svc.addTeacher("Synthetic teacher one");val b=svc.addTeacher("Synthetic teacher two")
+  val sa=svc.addSubject(t.id,a.id,"Synthetic subject one")
+  val sb=svc.addSubject(t.id,b.id,"Synthetic subject two")
+  val w=LocalDate.of(2026,12,5);val base=svc.newSchedule(t.id,w,false)
+  svc.putLecture(base.id,null,sa.id,w,660,750,"قاعة 001","SCHEDULED")
+  svc.approve(base.id)
+  val draft=svc.reviseApproved(base.id);val first=svc.lectures(draft.id).single()
+  val second=svc.putLecture(draft.id,null,sb.id,w,700,780,"قاعة 001","SCHEDULED")
+  svc.putLecture(draft.id,null,sb.id,w,700,780,"قاعة 001","CANCELLED")
+  val audit=svc.auditLogs();val before=svc.schedules(t.id);val rows=svc.lectures(draft.id)
+  val conflicts=svc.scheduleRevisionPreview(draft.id).conflicts
+  assertEquals(1L,conflicts.total)
+  val collision=conflicts.details.single()
+  assertEquals(listOf(first.id,second.id),listOf(collision.firstId,collision.secondId))
+  assertEquals(listOf(ScheduleDraftConflicts.Reason.AUDIENCE,ScheduleDraftConflicts.Reason.ROOM),collision.reasons)
+  assertEquals(before,svc.schedules(t.id));assertEquals(rows,svc.lectures(draft.id))
+  assertEquals(audit,svc.auditLogs())
+  assertThrows(IllegalArgumentException::class.java){svc.approve(draft.id)}
+  assertEquals(before,svc.schedules(t.id));assertEquals(audit,svc.auditLogs())
+ }
  @Test fun sameWeekRevisionAndStaleDraft(){
   val t=svc.createTerm("Term");val a=svc.addTeacher("A");val b=svc.addTeacher("B");val sub=svc.addSubject(t.id,a.id,"Subject");val w=Rules.week(LocalDate.now())
   val old=svc.newSchedule(t.id,w,false);svc.putLecture(old.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(old.id,null,sub.id,w,540,600,"","SCHEDULED");svc.approve(old.id)

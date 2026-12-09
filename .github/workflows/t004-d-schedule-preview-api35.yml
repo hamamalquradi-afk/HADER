@@ -1,0 +1,83 @@
+name: HADER T004-D schedule revision preview QA
+on:
+  push:
+    branches: ['qa/t004-d-schedule-preview-api35-20261209']
+permissions:
+  contents: read
+concurrency:
+  group: hader-t004d-schedule-preview-api35
+  cancel-in-progress: false
+jobs:
+  schedule-preview:
+    if: >-
+      github.repository == 'hamamalquradi-afk/HADER' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/qa/t004-d-schedule-preview-api35-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - name: Record exact source and build host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p schedule-qa
+          git rev-parse HEAD 'HEAD^{tree}' > schedule-qa/git-revision.txt
+          bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:testDebugUnitTest
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Verify Arabic schedule comparison, stale drafts and unchanged records
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb shell getprop ro.build.fingerprint | tr -d '\r' > schedule-qa/emulator.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain '-Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.PhaseTwoAndroidTest#sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess,com.hader.attendance.PhaseTwoAndroidTest#previewClassifiesRoomAndAudienceWithoutChangingApproval,com.hader.attendance.NativeUiAcceptanceTest#firstLaunchCreateGroupAndStudent' :app:connectedDebugAndroidTest
+      - name: Require all three exact cases and enforce size budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as et
+          expected = {
+              ("com.hader.attendance.PhaseTwoAndroidTest", "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              ("com.hader.attendance.NativeUiAcceptanceTest", "firstLaunchCreateGroupAndStudent"),
+          }
+          cases = [c for p in Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml") for c in et.parse(p).iter("testcase")]
+          assert len(cases) == len(expected) and {(c.get("classname"), c.get("name")) for c in cases} == expected
+          assert not any(c.find(k) is not None for c in cases for k in ("error", "failure", "skipped"))
+          PY
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test "$(wc -c < "$apk")" -le 8000000
+          sha256sum "$apk" > schedule-qa/apk-sha256.txt
+          wc -c "$apk" > schedule-qa/apk-bytes.txt
+      - name: Archive reports, not APKs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-T004D-schedule-preview-API35
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            schedule-qa/*.txt
+            app/build/test-results/testDebugUnitTest/TEST-*.xml
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml

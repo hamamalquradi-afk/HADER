@@ -314,7 +314,62 @@ class NativeUiAcceptanceTest {
    click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("تأكيد")
    text("مرشحو المادة • 0");click("إلغاء")
    click("الرئيسية");text("إدارة الجداول")
+   scheduleRevisionPreviewFromScheduleDetail()
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }
+ private fun scheduleRevisionPreviewFromScheduleDetail(){
+  val c=inst.targetContext
+  val week=Rules.week(java.time.LocalDate.now()).minusWeeks(2)
+  val db=HaderDatabase.open(c)
+  try{
+   val svc=Administration(db,DeviceIdentity())
+   val term=svc.activeTerm()!!
+   val teacher=svc.addTeacher("دكتور اختبار الجدول")
+   val subject=svc.addSubject(term.id,teacher.id,"مادة اختبار الجدول")
+   val otherTeacher=svc.addTeacher("دكتور اختبار ثان")
+   val otherSubject=svc.addSubject(term.id,otherTeacher.id,"مادة اختبار ثانية")
+   val base=svc.newSchedule(term.id,week,false)
+   svc.putLecture(base.id,null,subject.id,week,480,540,"قاعة 001","SCHEDULED")
+   svc.putLecture(base.id,null,subject.id,week,540,600,"قاعة 002","SCHEDULED")
+   svc.approve(base.id)
+   val draft=svc.reviseApproved(base.id)
+   val competing=svc.reviseApproved(base.id)
+   val edited=svc.lectures(draft.id).first()
+   svc.putLecture(draft.id,edited.id,subject.id,week,480,540,"قاعة 001","CANCELLED")
+   svc.putLecture(draft.id,null,subject.id,week,600,660,"قاعة 003","MAKEUP")
+   val conflict=svc.putLecture(draft.id,null,otherSubject.id,week,570,595,"قاعة 002","SCHEDULED")
+   val schedules=svc.schedules(term.id)
+   val approved=svc.lectures(base.id)
+   val proposed=svc.lectures(draft.id)
+   val audit=svc.auditLogs()
+   click("إدارة الجداول")
+   clickMatching("revision 2"){it.text?.toString()=="$week • v2 • DRAFT"}
+   text("مسودة غير معتمدة")
+   click("معاينة فروق الجدول")
+   text("معاينة فروق الجدول")
+   waitNode{n->n.isVisibleToUser&&n.text?.toString()?.let{body->
+    body.contains(c.getString(R.string.schedule_diff_counts,2,1,1,0)) &&
+     body.contains("تداخلات تحتاج مراجعة: 1") && body.contains("طلاب مشتركون، قاعة مشتركة") &&
+     body.contains("الموعد الأول: مادة اختبار الجدول") &&
+     body.contains("الموعد الثاني: مادة اختبار ثانية") &&
+     body.contains("09:00–10:00") && body.contains("09:30–09:55") && !body.contains(conflict.id) &&
+     body.contains("المعتمد:")&&body.contains("المسودة:")&&body.contains("مجدولة")&&
+     body.contains("ملغاة")&&body.contains("تعويضية")&&body.contains("قاعة 003")
+   }==true}
+   assertFalse(nodes(automation.rootInActiveWindow).any{it.isVisibleToUser&&it.text?.toString()=="اعتماد الجدول"})
+   click("إغلاق المعاينة")
+   text("مسودة غير معتمدة")
+   assertEquals(schedules,svc.schedules(term.id))
+   assertEquals(approved,svc.lectures(base.id));assertEquals(proposed,svc.lectures(draft.id))
+   assertEquals(audit,svc.auditLogs())
+   svc.approve(competing.id)
+   click("معاينة فروق الجدول")
+   text("المسودة قديمة؛ انسخ الجدول الحالي");click("حسنًا")
+   text("مسودة غير معتمدة")
+   assertNull(db.dao().schedule(draft.id)!!.approvedAt)
+   click("الرئيسية");text("إدارة الجداول")
+  }finally{db.close()}
+ }
+
 }
