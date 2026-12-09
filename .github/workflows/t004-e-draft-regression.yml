@@ -121,4 +121,4 @@ jobs:
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
             app/build/test-results/testDebugUnitTest/TEST-*.xml
             app/build/reports/lint-results-debug.xml
-            app/schemas/**/4.json
+            app/schemas/**/5.json

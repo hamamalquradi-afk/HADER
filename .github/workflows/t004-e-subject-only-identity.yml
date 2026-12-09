@@ -1,0 +1,125 @@
+name: HADER T004-E subject-only identity Schema5 regression
+
+on:
+  push:
+    branches: ['continuation/t004-e-subject-only-identity']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hader-t004-e-subject-only-identity
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    if: >-
+      github.repository == 'hamamalquradi-afk/HADER' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/continuation/t004-e-subject-only-identity'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-disabled: false
+          cache-read-only: ${{ matrix.api != 26 }}
+          cache-cleanup: on-success
+          gradle-home-cache-includes: |
+            caches/modules-2
+          gradle-home-cache-excludes: |
+            caches/modules-2/modules-2.lock
+            caches/modules-2/gc.properties
+      - name: Verify exact draft source and toolchain
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p draft-qa
+          git rev-parse HEAD 'HEAD^{tree}' | tee draft-qa/git-revision.txt
+          java -version 2>&1 | tee draft-qa/java.txt
+          grep -Eq 'version "17([."]|$)' draft-qa/java.txt
+          gradle --version | tee draft-qa/gradle.txt
+          grep -Fx 'Gradle 8.9' draft-qa/gradle.txt
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses
+          license_status=${PIPESTATUS[1]}
+          set -o pipefail
+          test "$license_status" -eq 0
+          if [[ ! -s "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -s "$sdk/platforms/android-35/android.jar"
+          test -x "$sdk/build-tools/35.0.0/aapt"
+      - name: Full debug build, JVM and lint
+        if: matrix.api == 26
+        run: |
+          bash .github/scripts/test-gradle-retry-429.sh
+          bash .github/scripts/check-t004-e-full-regression.sh
+      - name: Enable the hosted runner KVM device
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Run all mapping instrumentation
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: true
+          script: |
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = ${{ matrix.api }}
+            adb shell getprop ro.build.fingerprint | tr -d '\r' | tee draft-qa/emulator.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
+            bash -o pipefail -c 'python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json'
+            bash .github/scripts/check-t004-e-pdf-saf.sh
+            bash .github/scripts/check-t004-e-performance.sh
+      - name: Archive only synthetic test reports and metadata
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-T004E-subject-only-identity-API${{ matrix.api }}-reports
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            draft-qa/*.txt
+            draft-qa/*.json
+            draft-qa/*.pdf
+            draft-qa/*.csv
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+            app/build/test-results/testDebugUnitTest/TEST-*.xml
+            app/build/reports/lint-results-debug.xml
+            app/schemas/**/5.json
