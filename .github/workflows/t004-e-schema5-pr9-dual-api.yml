@@ -107,6 +107,7 @@ jobs:
             bash -o pipefail -c 'python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json'
             bash .github/scripts/check-t004-e-pdf-saf.sh
             bash .github/scripts/check-t004-e-performance.sh
+            adb logcat -d -s HADER-QA-DISK:I '*:S' | tee draft-qa/roster-disk-timing.txt
       - name: Require the complete schedule and migration regression cases
         shell: bash
         run: |
@@ -120,7 +121,11 @@ jobs:
           result = data["verify"](target)
           p2 = "com.hader.attendance.PhaseTwoAndroidTest"
           schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
+          roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
           required = {
+              (roster, "mappedRoster500First"),
+              (roster, "mappedRoster500Second"),
+              (roster, "mappedRoster500Third"),
               (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
               (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
               (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
@@ -133,9 +138,28 @@ jobs:
               for case in ET.parse(path).iter("testcase")
           }
           missing = required - observed
-          if missing or result["tests"] < 73:
+          if missing or result["tests"] < 76:
               raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
           print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
+          PY
+      - name: Summarize three file-backed roster samples
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee draft-qa/roster-disk-summary.json
+          import json, re
+          from pathlib import Path
+          from statistics import median
+          pattern = re.compile(r"mapped500 iteration=(\d+) previewMs=(\d+) atomicCommitMs=(\d+) openMs=(\d+) readMs=(\d+) foreignKeysMs=(\d+) dbBytes=(\d+) journal=(\w+)")
+          records = sorted(pattern.findall(Path("draft-qa/roster-disk-timing.txt").read_text()))
+          if [r[0] for r in records] != ["1", "2", "3"]:
+              raise SystemExit("Expected three distinct file-backed roster samples")
+          keys = ["iteration", "preview_ms", "commit_ms", "open_ms", "read_ms", "foreign_keys_ms", "db_bytes", "journal"]
+          rows = [dict(zip(keys, [*map(int, r[:-1]), r[-1]])) for r in records]
+          if any(r["db_bytes"] <= 0 or r["journal"].lower() in {"memory", "off"} for r in rows):
+              raise SystemExit("Missing durable file-backed evidence")
+          commits = [r["commit_ms"] for r in rows]
+          print(json.dumps({"environment": "hosted emulator", "samples": rows, "target_ms": 5000, "median_commit_ms": median(commits), "all_samples_under_target": max(commits) < 5000}, indent=2))
           PY
       - name: Archive only synthetic test reports and metadata
         if: ${{ always() }}
