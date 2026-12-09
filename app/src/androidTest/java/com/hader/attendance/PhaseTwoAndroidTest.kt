@@ -944,6 +944,44 @@ class PhaseTwoAndroidTest {
   assertEquals(0,d.freezeLectureSubject(l.id,s.id,"Invalid"))
   assertEquals(0,d.freezeAssignmentLabels(originalAssignment.id,l.id,"Invalid","Invalid"))
  }
+ @Test fun academicSplitAssignmentsApproveCopyAndRejectLegacyWire(){
+  val d=db.dao();val a=svc.actor()!!;val term=svc.createTerm("Term")
+  val t1=svc.addTeacher("One");val t2=svc.addTeacher("Two");val t3=svc.addTeacher("Three")
+  val sub=svc.addSubject(term.id,t1.id,"Subject");svc.setAdditionalTeacher(sub.id,t2.id,true);svc.setAdditionalTeacher(sub.id,t3.id,true)
+  val r1=svc.addRoom("A");val r2=svc.addRoom("B");val r3=svc.addRoom("C")
+  val g1=svc.addSubgroup(term.id,"G1");val g2=svc.addSubgroup(term.id,"G2")
+  val s1=svc.addStudent("One","00001");val s2=svc.addStudent("Two","00002")
+  svc.setSubgroupMember(g1.id,s1.id,true);svc.setSubgroupMember(g2.id,s2.id,true)
+  val week=Rules.week(LocalDate.now());val schedule=svc.newSchedule(term.id,week,false)
+  val l1=svc.putLecture(schedule.id,null,sub.id,week,480,540,"A","SCHEDULED",t1.id)
+  val l2=svc.putLecture(schedule.id,null,sub.id,week,480,540,"C","SCHEDULED",t3.id)
+  svc.configureAcademicAssignments(a.id,l1.id,listOf(AcademicAssignmentChoice(t1.id,r1.id,g1.id),AcademicAssignmentChoice(t2.id,r2.id,g1.id)),"EXAM")
+  svc.configureAcademicAssignments(a.id,l2.id,listOf(AcademicAssignmentChoice(t3.id,r3.id,g2.id)),"LECTURE")
+  svc.setSubgroupMember(g2.id,s1.id,true)
+  assertThrows(IllegalArgumentException::class.java){svc.approve(schedule.id)}
+  assertNull(d.schedule(schedule.id)!!.approvedAt)
+  svc.setSubgroupMember(g2.id,s1.id,false)
+  // Boundary may be one millisecond in the future after rapid synthetic writes.
+  Thread.sleep(5)
+  svc.approve(schedule.id)
+  val historical=d.lectureAssignments(l1.id)
+  assertEquals(2,historical.size);assertTrue(historical.all{it.subgroupLabelSnapshot=="G1"})
+  val revision=svc.reviseApproved(schedule.id)
+  val copied=svc.lectures(revision.id).first{it.logicalId==l1.logicalId}
+  assertEquals("EXAM",copied.eventType);assertEquals(2,d.lectureAssignments(copied.id).size)
+  assertEquals(historical,d.lectureAssignments(l1.id))
+  assertThrows(IllegalArgumentException::class.java){svc.configureAcademicAssignments(a.id,l1.id,listOf(AcademicAssignmentChoice(t1.id,r1.id,g1.id)),"LECTURE")}
+  val remote=other().first;val proof=remote.proof(svc.challengeText(s1.userId,historical=true)).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+  assertFalse(d.challenge(proof[0])!!.consumed)
+ }
+ @Test fun groupConfigurationOwnerOnlyAndRetained(){
+  val a=svc.actor()!!;svc.setGroupConfiguration("برنامج","المستوى الثاني")
+  assertEquals("برنامج",svc.groupConfiguration().program);assertEquals("المستوى الثاني",svc.groupConfiguration().level)
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.setGroupConfiguration("Other","Other")}
+  db.dao().updateUser(a);assertEquals("برنامج",svc.groupConfiguration().program)
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}

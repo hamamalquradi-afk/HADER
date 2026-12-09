@@ -36,7 +36,7 @@ internal object ScheduleRevisionDiff {
         }
     }
 
-    fun compare(baseId: String, draftId: String, base: List<Row>, draft: List<Row>): Preview {
+    fun compare(baseId: String, draftId: String, base: List<Row>, draft: List<Row>, resolvedAudiences: Map<String,Set<String>?>?=null): Preview {
         require(baseId != draftId)
         val previous = index(base, baseId)
         val proposed = index(draft, draftId)
@@ -56,6 +56,6 @@ internal object ScheduleRevisionDiff {
             { (it.after ?: requireNotNull(it.before)).lecture.startMinute },
             { (it.after ?: requireNotNull(it.before)).lecture.logicalId },
         ))
-        return Preview(baseId, draftId, changes, ScheduleDraftConflicts.summarize(draft))
+        return Preview(baseId, draftId, changes, ScheduleDraftConflicts.summarize(draft,resolvedAudiences))
     }
 }

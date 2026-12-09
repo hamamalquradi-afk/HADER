@@ -134,6 +134,9 @@ interface HaderDao {
  @Update fun updateSubjectTeacher(v:SubjectTeacher)
  @Delete fun deleteSubjectTeacher(v:SubjectTeacher)
  @Query("SELECT * FROM SubjectTeachers WHERE subjectId=:s ORDER BY validFrom,teacherId") fun subjectTeachers(s:String):List<SubjectTeacher>
+ @Update fun updateGroup(v:StudyGroup)
+ @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacher,roomLabelSnapshot=:room,subgroupLabelSnapshot=:subgroup WHERE id=:id AND lectureId=:lecture AND EXISTS(SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lecture AND w.status='DRAFT')")
+ fun freezeAdvancedAssignment(id:String,lecture:String,teacher:String?,room:String?,subgroup:String?):Int
  @Insert fun enrollmentAssignment(v:LectureAssignment)
  @Delete fun deleteEnrollmentAssignment(v:LectureAssignment)
  @Query("DELETE FROM Rooms WHERE id=:id AND NOT EXISTS(SELECT 1 FROM LectureAssignments WHERE roomId=:id)") fun deleteUnusedEnrollmentRoom(id:String):Int

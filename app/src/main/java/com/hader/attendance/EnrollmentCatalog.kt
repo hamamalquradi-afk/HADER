@@ -39,6 +39,7 @@ internal object EnrollmentCatalog {
   }
   val subIds=subjects.map{it.id}.toSet()
   val candidateSchedules=terms.flatMap{d.schedules(it.id)}.filter{it.status=="APPROVED"&&it.weekStart>=week.minusWeeks(1).toString()&&it.weekStart<=week.plusWeeks(1).toString()}
+  require(candidateSchedules.flatMap{d.lectures(it.id)}.none{!AcademicAssignments.isLegacy(it,d.lectureAssignments(it.id))}){"الجدول يتضمن تعيينات تحتاج بروتوكول تسجيل متوافقًا"}
   val lectures=candidateSchedules.flatMap{d.lectures(it.id)}.filter{l->l.subjectId in subIds&&(u.role!=Rules.TEACHER||l.teacherId==teacherId)&&
    (!historical||u.role!=Rules.DEPUTY||grants.any{g->g.permissionId=="SCHEDULES"&&(g.subjectId==null||g.subjectId==l.subjectId)})&&
    (historical||!scoped||l.eventType=="LECTURE"&&d.lectureAssignments(l.id).singleOrNull()?.let{it.id==l.id&&it.teacherId==l.teacherId&&it.subgroupId==null}==true)}

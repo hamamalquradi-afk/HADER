@@ -40,7 +40,7 @@ internal object ScheduleDraftConflicts {
         )
     }
 
-    fun summarize(rows: List<ScheduleRevisionDiff.Row>): Summary {
+    fun summarize(rows: List<ScheduleRevisionDiff.Row>, resolvedAudiences: Map<String, Set<String>?>? = null): Summary {
         require(rows.map { it.lecture.scheduleId }.distinct().size <= 1)
         require(rows.map { it.lecture.id }.distinct().size == rows.size)
         val slots = rows.filter { it.lecture.status != "CANCELLED" }.map(::slot).onEach {
@@ -54,11 +54,15 @@ internal object ScheduleDraftConflicts {
                 val right = slots[j]
                 if (left.lecture.date != right.lecture.date ||
                     right.lecture.startMinute >= left.lecture.endMinute) break
-                val audience = (left.wholeGroup && (right.wholeGroup || right.groups.isNotEmpty())) ||
+                val leftMembers=resolvedAudiences?.get(left.lecture.id)
+                val rightMembers=resolvedAudiences?.get(right.lecture.id)
+                val knownOverlap=leftMembers!=null&&rightMembers!=null&&leftMembers.any{it in rightMembers}
+                val audience = knownOverlap || (left.wholeGroup && (right.wholeGroup || right.groups.isNotEmpty())) ||
                     (right.wholeGroup && left.groups.isNotEmpty()) || left.groups.any { it in right.groups }
                 val teacher = left.teachers.any { it in right.teachers }
                 val room = left.rooms.any { it in right.rooms }
-                val unknownAudience = left.unknownAudience || right.unknownAudience
+                val unknownAudience = left.unknownAudience || right.unknownAudience ||
+                    (resolvedAudiences!=null&&(!left.wholeGroup&&leftMembers==null||!right.wholeGroup&&rightMembers==null))
                 val unknownRoom = left.unknownRoom || right.unknownRoom
                 val unknownTeacher = left.unknownTeacher || right.unknownTeacher
                 if (!audience && !teacher && !room && !unknownAudience && !unknownRoom && !unknownTeacher) continue
