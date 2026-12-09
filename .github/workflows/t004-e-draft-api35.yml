@@ -38,7 +38,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '8.9'
-          cache-disabled: true
+          cache-disabled: false
+          cache-read-only: true
+          cache-cleanup: on-success
+          gradle-home-cache-includes: |
+            caches/modules-2
+          gradle-home-cache-excludes: |
+            caches/modules-2/modules-2.lock
+            caches/modules-2/gc.properties
       - name: Verify exact draft source and toolchain
         shell: bash
         env:

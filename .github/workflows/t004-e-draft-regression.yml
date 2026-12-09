@@ -40,7 +40,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '8.9'
-          cache-disabled: true
+          cache-disabled: false
+          cache-read-only: true
+          cache-cleanup: on-success
+          gradle-home-cache-includes: |
+            caches/modules-2
+          gradle-home-cache-excludes: |
+            caches/modules-2/modules-2.lock
+            caches/modules-2/gc.properties
       - name: Verify exact draft source and toolchain
         shell: bash
         env:
@@ -74,7 +81,9 @@ jobs:
           test -s "$sdk/platforms/android-35/android.jar"
           test -x "$sdk/build-tools/35.0.0/aapt"
       - name: Full debug build, JVM and lint
-        run: bash .github/scripts/check-t004-e-full-regression.sh
+        run: |
+          bash .github/scripts/test-gradle-retry-429.sh
+          bash .github/scripts/check-t004-e-full-regression.sh
       - name: Enable the hosted runner KVM device
         shell: bash
         run: |
@@ -93,9 +102,10 @@ jobs:
           script: |
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
             adb shell getprop ro.build.fingerprint | tr -d '\r' | tee draft-qa/emulator.txt
-            gradle --no-daemon --console=plain :app:connectedDebugAndroidTest
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
             bash -o pipefail -c 'python3 .github/scripts/verify-t004-e-draft-results.py app/build/outputs/androidTest-results/connected | tee draft-qa/instrumentation-summary.json'
             bash .github/scripts/check-t004-e-pdf-saf.sh
+            bash .github/scripts/check-t004-e-performance.sh
       - name: Archive only synthetic test reports and metadata
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -111,3 +121,4 @@ jobs:
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
             app/build/test-results/testDebugUnitTest/TEST-*.xml
             app/build/reports/lint-results-debug.xml
+            app/schemas/**/4.json
