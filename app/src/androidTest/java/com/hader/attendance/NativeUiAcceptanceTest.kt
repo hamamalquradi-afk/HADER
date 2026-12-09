@@ -262,8 +262,9 @@ class NativeUiAcceptanceTest {
    text("عدد النتائج: 3")
    waitNode{it.text?.toString()?.contains("طالب معدل • 00008")==true}
    // Explicit draft save and new Activity reopen; never appears in student list.
-   click("لصق كشف CSV");enter(0,"name,university_id\nمرشح اصطناعي,");click("حفظ")
-   text("معاينة الاستيراد");click("حفظ غير المحددة كمسودات مرشحين");click("تأكيد")
+   click("لصق كشف CSV");enter(0,"name,university_id\nمرشح اصطناعي,\nمستبعد نهائيا,00056");click("حفظ")
+   text("معاينة الاستيراد");click("حفظ غير المحددة كمسودات مرشحين")
+   text("حدد المرشحين للحفظ لاحقًا");clickMatching("مرشح اصطناعي"){it.text?.toString()?.contains("مرشح اصطناعي")==true};click("متابعة");click("تأكيد")
    text("عدد النتائج: 3");click("المرشحون غير المعتمدين")
    waitNode{it.text?.toString()?.contains("مرشح اصطناعي")==true}
    inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()
@@ -291,7 +292,17 @@ class NativeUiAcceptanceTest {
    click("إدارة المواد");click("استيراد المواد");click("لصق CSV")
    enter(0,"subject,teacher\nمادة اصطناعية,دكتور اصطناعي");click("حفظ")
    text("معاينة الاستيراد");click("تحديد الصفوف الصالحة");click("تأكيد الاستيراد النهائي");click("تأكيد")
-   text("مادة اصطناعية");click("الرئيسية");text("إدارة الجداول")
+   click("مادة اصطناعية");click("تسجيل الطلاب في المادة")
+   click("تحديد نمط التسجيل");click("طلاب محددون");click("تأكيد")
+   click("استيراد مرشحي المادة");click("مادة محمولة");click("لصق CSV")
+   enter(0,"name,university_id\nطالب اصطناعي,00007\nمرشح مستبعد,00057");click("حفظ")
+   clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("متابعة");click("تأكيد")
+   click("مراجعة مرشحي المادة");text("مرشحو المادة • 1")
+   clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("ربط بطالب موجود");click("حفظ");click("تأكيد")
+   text("مرشحو المادة • 0");click("إلغاء")
+   click("الرئيسية");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }

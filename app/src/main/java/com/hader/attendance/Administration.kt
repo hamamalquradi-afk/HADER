@@ -203,10 +203,11 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val batch=id();val time=now()
   d.importBatch(ImportBatch(batch,a.groupId,a.id,"STUDENT_CANDIDATES",source.format,source.digest,source.profileVersion,
    "group",null,null,null,candidates.size,0,0,0,"DRAFT",time,null))
+  val priorKeys=d.unresolvedCandidates(a.groupId).mapNotNull{it.candidateNumber}.map(StudentReviewRules::idKey).toSet()
   val counts=review.rows.groupingBy{StudentReviewRules.idKey(it.number)}.eachCount()
   val occupied=d.students(a.groupId).map{it.universityId}.toSet()
   val items=candidates.map{row->
-   val reason=CandidateRules.reason(row.number,occupied,(counts[StudentReviewRules.idKey(row.number)]?:0)>1)
+   val reason=CandidateRules.reason(row.number,occupied,(counts[StudentReviewRules.idKey(row.number)]?:0)>1||StudentReviewRules.idKey(row.number) in priorKeys)
    ImportItem(id(),batch,null,row.sourceRow,null,"UNRESOLVED",reason,
     requireNotNull(CandidateRules.nameOrNull(row.name)),CandidateRules.proposedId(row.number),
     null,null,null,null,null,null,null)

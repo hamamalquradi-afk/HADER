@@ -245,6 +245,93 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){allowed.promoteUnresolvedCandidate(refreshed,"مرشح مصحح","00042",true)}
   assertEquals(0,svc.studentCount())
  }
+ @Test fun subjectCandidatesExplicitSelectionAndCrossSourceIdentity(){
+  val t=svc.createTerm("Synthetic term");val teacher=svc.addTeacher("Synthetic teacher")
+  val s=svc.addSubject(t.id,teacher.id,"Synthetic A");val other=svc.addSubject(t.id,teacher.id,"Synthetic B")
+  svc.setMembershipMode(s.id,"EXPLICIT");svc.setMembershipMode(other.id,"EXPLICIT")
+  val a=svc.actor()!!
+  val st=svc.addStudent("طالب موجود","00042")
+  val csv="name,university_id\nطالب موجود,00042\nمرشح بلا رقم,\nمستبعد نهائيا,00099"
+  val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(p,emptySet())}
+  assertEquals(2,svc.saveSubjectCandidates(p,setOf(2,3)))
+  val drafts=svc.subjectCandidates(s.id)
+  assertEquals(setOf(2,3),drafts.map{it.item.sourceRow}.toSet())
+  assertTrue(drafts.all{it.subject.id==s.id&&it.subject.termId==t.id&&it.type=="CARRYOVER"&&it.item.subjectId==s.id&&it.item.studentId==null&&it.item.userId==null})
+  assertTrue(svc.unresolvedCandidates().isEmpty());assertTrue(svc.subjectMembers(s.id).isEmpty())
+  assertEquals(1,svc.studentCount());assertEquals(2,db.dao().users(a.groupId).size)
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(p,setOf(2))}
+  val duplicate=svc.prepareSubjectCandidateReview(s.id,"REGULAR","name,university_id\nاسم مختلف,٠٠٠٤٢".byteInputStream(),"csv")
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(duplicate,setOf(2))}
+  val sameDocument=svc.prepareSubjectCandidateReview(other.id,"REGULAR",csv.byteInputStream(),"csv")
+  assertEquals(1,svc.saveSubjectCandidates(sameDocument,setOf(2)))
+  val distinct=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER","name,university_id\nطالب موجود,00043".byteInputStream(),"csv")
+  assertEquals(1,svc.saveSubjectCandidates(distinct,setOf(2)))
+  assertEquals(3,svc.subjectCandidates(s.id).size)
+  val first=svc.subjectCandidates(s.id,"٠٠٠٤٢").single()
+  assertEquals(listOf(st.id),svc.subjectCandidateLinkOptions(first,"٠٠٠٤٢").map{it.id})
+  assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(first,st.id,"00043",true)}
+  svc.resolveSubjectCandidate(first,st.id,"00042",true)
+  svc.resolveSubjectCandidate(svc.subjectCandidates(other.id).single(),st.id,"٠٠٠٤٢",true)
+  assertEquals(listOf(st.id to "CARRYOVER"),svc.subjectMembers(s.id).map{it.first.id to it.second})
+  assertEquals(listOf(st.id to "REGULAR"),svc.subjectMembers(other.id).map{it.first.id to it.second})
+  assertEquals(1,svc.studentCount());assertEquals(2,db.dao().users(a.groupId).size)
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(duplicate,setOf(2))}
+  assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(first,st.id,"00042",true)}
+  assertTrue(svc.importHistory().isEmpty())
+ }
+ @Test fun subjectCandidateRollbackAndMembershipPreservation(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val s=svc.addSubject(t.id,teacher.id,"Subject")
+  val st=svc.addStudent("طالب موجود","00042");svc.setMembershipMode(s.id,"EXPLICIT")
+  val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER","name,university_id\nمرشح بلا رقم,\nمرشح آخر,00043".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(p,setOf(2,3))
+  val candidate=svc.subjectCandidates(s.id).single{it.item.sourceRow==2}
+  val sql=db.openHelper.writableDatabase
+  val before=svc.auditLogs()
+  sql.execSQL("CREATE TRIGGER qa_subject_candidate_failure BEFORE UPDATE ON ImportItems WHEN NEW.resolution='LINKED' BEGIN SELECT RAISE(ABORT,'synthetic membership failure'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.resolveSubjectCandidate(candidate,st.id,"00042",true)}
+  assertTrue(svc.subjectMembers(s.id).isEmpty());assertEquals(before,svc.auditLogs())
+  assertEquals(2,svc.subjectCandidates(s.id).size)
+  sql.execSQL("DROP TRIGGER qa_subject_candidate_failure")
+  svc.setSubjectMember(s.id,st.id,"REGULAR")
+  assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(candidate,st.id,"00042",true)}
+  assertEquals("REGULAR",svc.subjectMembers(s.id).single().second)
+  svc.setSubjectMember(s.id,st.id,"CARRYOVER")
+  val history=db.dao().membershipHistory(s.id)
+  svc.resolveSubjectCandidate(candidate,st.id,"00042",true)
+  assertEquals(history,db.dao().membershipHistory(s.id))
+  val other=svc.subjectCandidates(s.id).single()
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(other,false)}
+  svc.rejectSubjectCandidate(other,true)
+  assertTrue(svc.subjectCandidates(s.id).isEmpty())
+  val items=db.dao().importItems(candidate.item.batchId)
+  assertEquals(setOf("LINKED","REJECTED"),items.map{it.resolution}.toSet())
+  assertTrue(items.all{it.candidateName==null&&it.candidateNumber==null&&it.subjectId==s.id})
+  sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+ }
+ @Test fun subjectCandidateScopePermissionsAndStaleTerm(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val s=svc.addSubject(t.id,teacher.id,"Subject")
+  val csv="name,university_id\nمرشح,"
+  assertThrows(IllegalArgumentException::class.java){svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")}
+  svc.setMembershipMode(s.id,"EXPLICIT")
+  val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")
+  svc.saveSubjectCandidates(p,setOf(2))
+  val c=svc.subjectCandidates(s.id).single()
+  val a=svc.actor()!!
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(c.copy(scope=c.scope.copy(groupId="wrong")),true)}
+  val (_,foreignKey)=other();val foreign=Administration(db,foreignKey)
+  foreign.createGroup("Other group","Other owner")
+  assertThrows(IllegalArgumentException::class.java){foreign.subjectCandidates(s.id)}
+  val deputy=svc.createDeputy("Deputy",setOf("STUDENTS"))
+  val (remote,rk)=other();enroll(remote,deputy.id)
+  assertThrows(IllegalArgumentException::class.java){Administration(db,rk).subjectCandidates(s.id)}
+  svc.editSubjectCandidate(c,"اسم مصحح","00042")
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(c,true)}
+  val latest=svc.subjectCandidates(s.id).single()
+  svc.closeTerm(t.id)
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(latest,true)}
+  assertEquals(0,svc.studentCount());assertEquals(a.groupId,latest.scope.groupId)
+ }
  @Test fun catalogReviewCreatesOnlyAfterSelectionAndKeepsDraft(){
   val t=svc.createTerm("Term")
   val teachers=svc.prepareCatalogReview("teacher\nدكتور نموذج".byteInputStream(),"csv",DraftKind.TEACHERS)
