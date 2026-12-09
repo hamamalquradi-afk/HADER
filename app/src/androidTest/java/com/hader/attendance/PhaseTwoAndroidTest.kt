@@ -245,6 +245,80 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){allowed.promoteUnresolvedCandidate(refreshed,"مرشح مصحح","00042",true)}
   assertEquals(0,svc.studentCount())
  }
+ @Test fun subjectOnlyPromotionScopeEligibilityAndLegacyWireFailClosed(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val sub=svc.addSubject(term.id,teacher.id,"Subject");val unrelated=svc.addSubject(term.id,teacher.id,"Other")
+  svc.setMembershipMode(sub.id,"EXPLICIT");svc.setMembershipMode(unrelated.id,"ALL_GROUP")
+  val regular=svc.addStudent("Regular","00001")
+  val draft=svc.prepareSubjectCandidateReview(sub.id,"CARRYOVER","name,university_id\nطالب محمول,".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2))
+  val c=svc.subjectCandidates(sub.id).single()
+  val before=svc.auditLogs()
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","٠٠٠٠١",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","00042",false)}
+  val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_subject_only_failure BEFORE INSERT ON SubjectMemberships WHEN NEW.subjectId='"+sub.id+"' BEGIN SELECT RAISE(ABORT,'synthetic membership failure'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","00042",true)}
+  assertEquals(before,svc.auditLogs());assertEquals(1,svc.studentCount());assertEquals(1,svc.subjectCandidates(sub.id).size)
+  assertEquals(2,db.dao().users(c.scope.groupId).size)
+  sql.execSQL("DROP TRIGGER qa_subject_only_failure")
+  val st=svc.promoteSubjectCandidate(c,"طالب محمول","00042",true)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,st.enrollmentScope);assertEquals("00042",st.universityId)
+  assertEquals(2,svc.studentCount());assertEquals(listOf(regular.id),svc.regularStudents().map{it.id})
+  assertNull(db.dao().binding(st.userId));assertFalse(svc.bindingStatus(st.userId))
+  assertEquals(listOf(st.id to "CARRYOVER"),svc.subjectMembers(sub.id).map{it.first.id to it.second})
+  assertEquals(listOf(sub.id),svc.activeStudentSubjects(st.id).map{it.id})
+  assertEquals(listOf(unrelated.id),svc.activeStudentSubjects(regular.id).map{it.id})
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب","00043",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.addStudent("Duplicate","٠٠٠٤٢")}
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){db.dao().updateStudent(st.copy(enrollmentScope=StudentEligibility.GROUP_REGULAR))}
+  val week=LocalDate.of(2026,12,5);val schedule=svc.newSchedule(term.id,week,false)
+  svc.putLecture(schedule.id,null,sub.id,week,480,540,"A","SCHEDULED")
+  svc.putLecture(schedule.id,null,unrelated.id,week,540,600,"A","SCHEDULED")
+  svc.approve(schedule.id)
+  val lectures=svc.lectures(schedule.id).associateBy{it.subjectId}
+  val at=maxOf(System.currentTimeMillis(),db.dao().membershipHistory(sub.id).single().validFrom)
+  assertEquals(listOf(st.id),svc.eligibleStudentsForLecture(lectures.getValue(sub.id).id,at).map{it.id})
+  assertEquals(listOf(regular.id),svc.eligibleStudentsForLecture(lectures.getValue(unrelated.id).id,at).map{it.id})
+  svc.setSubjectMember(unrelated.id,st.id,"CARRYOVER")
+  val after=maxOf(System.currentTimeMillis(),db.dao().membershipHistory(unrelated.id).single().validFrom)
+  assertEquals(setOf(st.id,regular.id),svc.eligibleStudentsForLecture(lectures.getValue(unrelated.id).id,after).map{it.id}.toSet())
+  svc.setSubjectMember(sub.id,st.id,null)
+  val end=requireNotNull(db.dao().membershipHistory(sub.id).single().validUntil)
+  assertTrue(svc.eligibleStudentsForLecture(lectures.getValue(sub.id).id,end).isEmpty())
+  for(advanced in listOf(false,true)){
+   val (remote,_)=other()
+   val proof=remote.proof(svc.challengeText(st.userId,advanced)).split("|")
+   assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+   assertNull(db.dao().binding(st.userId));assertNull(remote.actor())
+  }
+  val deputy=svc.createDeputy("Deputy",setOf("STUDENTS"))
+  val (remote,_)=other()
+  val proof=remote.proof(svc.challengeText(deputy.id,true)).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+  assertNull(db.dao().binding(deputy.id))
+  // Existing v3 enrollment still succeeds for a regular student.
+  val (regularDevice,_)=other();val p=regularDevice.proof(svc.challengeText(regular.userId,true)).split("|")
+  val grant=svc.approveDevice(p[0],p[1],p[2],p[3],false)
+  regularDevice.acceptGrant(grant,p[0],svc.ownerFingerprint())
+  assertEquals(StudentEligibility.GROUP_REGULAR,regularDevice.myStudent()!!.enrollmentScope)
+  assertEquals("00001",regularDevice.myStudent()!!.universityId)
+  sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+ }
+ @Test fun subjectOnlyCannotBePromotedByWrongActorOrAcrossTerm(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val sub=svc.addSubject(term.id,teacher.id,"Subject");svc.setMembershipMode(sub.id,"EXPLICIT")
+  val p=svc.prepareSubjectCandidateReview(sub.id,"REGULAR","name,university_id\nاسم,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(p,setOf(2));val c=svc.subjectCandidates(sub.id).single()
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c.copy(scope=c.scope.copy(groupId="other")),"اسم","00042",true)}
+  val a=svc.actor()!!;db.dao().updateUser(a.copy(role=Rules.DEPUTY))
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"اسم","00042",true)}
+  db.dao().updateUser(a)
+  svc.closeTerm(term.id)
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"اسم","00042",true)}
+  assertEquals(0,svc.studentCount())
+ }
  @Test fun subjectCandidatesExplicitSelectionAndCrossSourceIdentity(){
   val t=svc.createTerm("Synthetic term");val teacher=svc.addTeacher("Synthetic teacher")
   val s=svc.addSubject(t.id,teacher.id,"Synthetic A");val other=svc.addSubject(t.id,teacher.id,"Synthetic B")

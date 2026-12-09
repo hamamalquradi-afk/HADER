@@ -302,6 +302,16 @@ class NativeUiAcceptanceTest {
    clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("ربط بطالب موجود");click("حفظ");click("تأكيد")
    text("مرشحو المادة • 0");click("إلغاء")
+   click("استيراد مرشحي المادة");click("مادة محمولة");click("لصق CSV")
+   enter(0,"name,university_id\nطالب مادة فقط,");click("حفظ")
+   clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
+   click("متابعة");click("تأكيد")
+   click("مراجعة مرشحي المادة");clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
+   click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("إلغاء")
+   // Cancelled confirmation leaves the candidate unresolved.
+   click("مراجعة مرشحي المادة");clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
+   click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("تأكيد")
+   text("مرشحو المادة • 0");click("إلغاء")
    click("الرئيسية");text("إدارة الجداول")
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
