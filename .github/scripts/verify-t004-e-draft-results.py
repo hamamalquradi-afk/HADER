@@ -4,6 +4,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 REQUIRED = {
+    ("com.hader.attendance.SubjectCandidateAndroidTest","explicitSubjectMappingPreservesContextAndNamesWithoutIds"),
     ("com.hader.attendance.PhaseTwoAndroidTest","subjectOnlyPromotionScopeEligibilityAndLegacyWireFailClosed"),
     ("com.hader.attendance.PhaseTwoAndroidTest","subjectOnlyCannotBePromotedByWrongActorOrAcrossTerm"),
     ("com.hader.attendance.SchemaFourMigrationTest","migrateV4PreservesMembershipImportAndIdentity"),
@@ -57,7 +58,7 @@ def verify(path):
             if any(case.find(node) is not None for node in ("failure", "error", "skipped")):
                 raise ValueError(f"Unsuccessful instrumentation test: {identity}")
             observed.add(identity)
-    if counts["tests"] < 68 or any(counts[key] for key in COUNT_KEYS[1:]):
+    if counts["tests"] < 69 or any(counts[key] for key in COUNT_KEYS[1:]):
         raise ValueError("Instrumentation floor or failure/skip gate not met")
     missing = REQUIRED - observed
     if missing:

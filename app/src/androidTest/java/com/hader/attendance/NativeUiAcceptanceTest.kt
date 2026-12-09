@@ -302,8 +302,9 @@ class NativeUiAcceptanceTest {
    clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("ربط بطالب موجود");click("حفظ");click("تأكيد")
    text("مرشحو المادة • 0");click("إلغاء")
-   click("استيراد مرشحي المادة");click("مادة محمولة");click("لصق CSV")
-   enter(0,"name,university_id\nطالب مادة فقط,");click("حفظ")
+   click("استيراد مرشحي المادة");click("مادة محمولة");click("تعيين أعمدة CSV الملصق")
+   enter(0,"اسم مسجل\nطالب مادة فقط");click("حفظ")
+   click("عمود 1 • اسم مسجل");click("لا يوجد عمود رقم جامعي؛ مراجعة يدوية");click("تأكيد")
    clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
    click("متابعة");click("تأكيد")
    click("مراجعة مرشحي المادة");clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}

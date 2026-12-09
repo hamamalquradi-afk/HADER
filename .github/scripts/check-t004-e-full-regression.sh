@@ -42,6 +42,17 @@ warnings=sum(i.get("severity")=="Warning" for i in issues)
 assert not errors
 print(json.dumps({"jvm":counts,"lint":{"errors":errors,"warnings":warnings}},indent=2))
 PY
+python3 - <<'PY'
+import json
+from pathlib import Path
+p=Path("app/schemas/com.hader.attendance.HaderDatabase/5.json")
+schema=json.loads(p.read_text())["database"]
+assert schema["version"]==5 and schema["identityHash"]!="3236579fca64baf43efd8d6c6ab30eb5"
+students=next(x for x in schema["entities"] if x["tableName"]=="Students")
+assert any(x["columnName"]=="enrollmentScope" and x["affinity"]=="TEXT" and x["notNull"] for x in students["fields"])
+assert "DEFAULT 'GROUP_REGULAR'" in students["createSql"]
+print("Generated Room Schema 5 verified:",schema["identityHash"])
+PY
 apk=app/build/outputs/apk/debug/app-debug.apk
 testapk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 test -s "$apk"
