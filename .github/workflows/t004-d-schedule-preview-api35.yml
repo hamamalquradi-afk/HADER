@@ -1,4 +1,4 @@
-name: HADER T004-D schedule revision preview QA
+name: HADER schedule and native export QA
 on:
   push:
     branches: ['qa/t004-d-schedule-preview-api35-20261209']
@@ -13,6 +13,15 @@ jobs:
       github.repository == 'hamamalquradi-afk/HADER' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/qa/t004-d-schedule-preview-api35-20261209'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -42,12 +51,12 @@ jobs:
       - name: Verify Arabic schedule comparison, stale drafts and unchanged records
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 35
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
           script: |
-            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = ${{ matrix.api }}
             adb shell getprop ro.build.fingerprint | tr -d '\r' > schedule-qa/emulator.txt
             bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain '-Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.PhaseTwoAndroidTest#sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess,com.hader.attendance.PhaseTwoAndroidTest#previewClassifiesRoomAndAudienceWithoutChangingApproval,com.hader.attendance.NativeUiAcceptanceTest#firstLaunchCreateGroupAndStudent' :app:connectedDebugAndroidTest
       - name: Require all three exact cases and enforce size budget
@@ -74,7 +83,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-T004D-schedule-preview-API35
+          name: HADER-T004D-schedule-preview-API${{ matrix.api }}
           retention-days: 7
           if-no-files-found: error
           path: |

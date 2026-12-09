@@ -41,7 +41,12 @@ class MainActivity:Activity(){
  private var pendingImportErrorExport:ImportErrorExportRequest?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
+ private var subjectReviewControl:Button?=null
  private var busy=false
+  set(value){
+   field=value
+   subjectReviewControl?.isEnabled=!value
+  }
  private val navigation=NavigationState()
  private var displayed:Route?=null
  private var currentScroll:ScrollView?=null
@@ -186,6 +191,7 @@ class MainActivity:Activity(){
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,route:Route){
   activeImportErrorPreview=null
+  subjectReviewControl=null
   capturePosition()
   val entry=navigation.visit(route);displayed=route;restoredPosition=entry.position;restoring=false
   currentList=null
@@ -205,7 +211,11 @@ class MainActivity:Activity(){
   scroll.post{if(currentScroll===scroll)scroll.scrollTo(0,y)}
  }
  private fun note(s:String){body.addView(TextView(this).apply{text=s;textSize=16f;setPadding(dp(4),dp(8),dp(4),dp(8));setTextIsSelectable(true)})}
- private fun button(text:String,click:()->Unit){body.addView(Button(this).apply{this.text=text;isAllCaps=false;setOnClickListener{if(!busy)click()}})}
+ private fun button(text:String,reflectSubjectReviewBusy:Boolean=false,click:()->Unit){body.addView(Button(this).apply{
+  this.text=text;isAllCaps=false
+  if(reflectSubjectReviewBusy){subjectReviewControl=this;isEnabled=!busy}
+  setOnClickListener{if(!busy)click()}
+ })}
  private fun error(e:Throwable){if(!isFinishing)AlertDialog.Builder(this).setTitle("تعذر التنفيذ").setMessage(if(e is IllegalArgumentException||e is IllegalStateException)e.message?:"بيانات غير صالحة" else "تحقق من البيانات أو الملف ثم أعد المحاولة").setPositiveButton("حسنًا",null).show()}
  private fun <T> work(task:()->T,done:(T)->Unit){
   if(busy)return;busy=true
@@ -853,7 +863,7 @@ class MainActivity:Activity(){
      }
     }
    }}
-   button("مراجعة مرشحي المادة"){showSubjectCandidates(tid,sid)}
+   button("مراجعة مرشحي المادة",reflectSubjectReviewBusy=true){showSubjectCandidates(tid,sid)}
   }
   button("تحديد نمط التسجيل"){choose("نمط التسجيل",listOf("غير مؤكد","جميع طلاب المجموعة","طلاب محددون")){i->
    confirm("تأكيد نمط تسجيل المادة؟"){work({service.setMembershipMode(sid,listOf("UNVERIFIED","ALL_GROUP","EXPLICIT")[i])}){subjectMembers(tid,sid)}}

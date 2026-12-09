@@ -44,6 +44,19 @@ class NativeUiAcceptanceTest {
   throw AssertionError("Unable to click visible enabled control: "+label)
  }
  private fun click(s:String)=clickMatching(s){it.text?.toString()==s}
+ private fun screenView(activity:MainActivity):android.view.View{
+  var root:android.view.View?=null
+  inst.runOnMainSync{root=activity.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0)}
+  return requireNotNull(root)
+ }
+ private fun waitForScreenReplacement(activity:MainActivity,previous:android.view.View){
+  val end=android.os.SystemClock.elapsedRealtime()+25000
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   if(screenView(activity)!==previous)return
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("Subject member screen was not redrawn after saving")
+ }
  private fun enter(index:Int,value:String){
   val end=android.os.SystemClock.elapsedRealtime()+10000
   while(android.os.SystemClock.elapsedRealtime()<end){
@@ -65,25 +78,37 @@ class NativeUiAcceptanceTest {
  private fun openPdfPicker(name:String,action:String="حفظ قالب PDF للطلاب"){
   click(action)
   waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
-  clickMatching("DocumentsUI roots"){n->
-   val d=n.contentDescription?.toString().orEmpty()
-   d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+  // On stock Oreo DocumentsUI, its root toolbar title is set only at the top level.
+  // Reopening the root already shown can push a duplicate entry onto the system stack.
+  if(android.os.Build.VERSION.SDK_INT==26)waitNode{n->
+   n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled
   }
-  val deadline=android.os.SystemClock.elapsedRealtime()+15000
-  var selected=false
-  while(!selected&&android.os.SystemClock.elapsedRealtime()<deadline){
-   val label=nodes(automation.rootInActiveWindow).firstOrNull { n->
-    n.text?.toString()?.equals("Downloads",true)==true&&n.isVisibleToUser&&n.isEnabled&&
-     generateSequence(n){it.parent}.take(9).any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}
+  val alreadyAtDownloads=android.os.Build.VERSION.SDK_INT==26&&nodes(automation.rootInActiveWindow).any{n->
+   n.isVisibleToUser&&n.text?.toString()?.equals("Downloads",true)==true&&
+    generateSequence(n){it.parent}.take(7).any{it.className=="android.widget.Toolbar"||
+     it.viewIdResourceName?.endsWith(":id/toolbar")==true}
+  }
+  if(!alreadyAtDownloads){
+   clickMatching("DocumentsUI roots"){n->
+    val d=n.contentDescription?.toString().orEmpty()
+    d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
    }
-   // The accessible text can be a child of the actual clickable root row.
-   val row=label?.let{generateSequence(it){n->n.parent}.take(5)
-    .takeWhile{n->n.viewIdResourceName?.endsWith(":id/roots_list")!=true}
-    .firstOrNull{n->n.isVisibleToUser&&n.isEnabled&&n.isClickable}}
-   selected=row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
-   if(!selected)android.os.SystemClock.sleep(150)
+   val deadline=android.os.SystemClock.elapsedRealtime()+15000
+   var selected=false
+   while(!selected&&android.os.SystemClock.elapsedRealtime()<deadline){
+    val label=nodes(automation.rootInActiveWindow).firstOrNull { n->
+     n.text?.toString()?.equals("Downloads",true)==true&&n.isVisibleToUser&&n.isEnabled&&
+      generateSequence(n){it.parent}.take(9).any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}
+    }
+    // The accessible text can be a child of the actual clickable root row.
+    val row=label?.let{generateSequence(it){n->n.parent}.take(5)
+     .takeWhile{n->n.viewIdResourceName?.endsWith(":id/roots_list")!=true}
+     .firstOrNull{n->n.isVisibleToUser&&n.isEnabled&&n.isClickable}}
+    selected=row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
+    if(!selected)android.os.SystemClock.sleep(150)
+   }
+   assertTrue("Unable to activate the Downloads root row",selected)
   }
-  assertTrue("Unable to activate the Downloads root row",selected)
   waitNode{n->n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled&&
    nodes(automation.rootInActiveWindow).none{it.viewIdResourceName?.endsWith(":id/roots_list")==true&&it.isVisibleToUser}}
   enter(0,name)
@@ -132,8 +157,19 @@ class NativeUiAcceptanceTest {
  private fun saveAndInspectErrors(name:String){
   assertTrue(readQaDownload(name).isEmpty())
   openPdfPicker(name,"حفظ تقرير أخطاء الاستيراد المنقح")
-  clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
-   it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  val save=Runnable{
+   clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+    it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  }
+  // Bytes can be visible before the app has verified the stream and cleared its busy state.
+  // Await the actual Oreo completion announcement, then still compare every byte.
+  if(android.os.Build.VERSION.SDK_INT==26){
+   automation.executeAndWaitForEvent(save,{event->
+    event.eventType==android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED&&
+     event.packageName?.toString()==inst.targetContext.packageName&&
+     event.text.any{it.toString()=="تم حفظ تقرير أخطاء الاستيراد المنقح"}
+   },45000).recycle()
+  }else save.run()
   val expected=("\"source_row\",\"source_page\",\"error_category\",\"validation_reason\",\"resolution_status\"\r\n"+
    "\"2\",\"\",\"invalid_name\",\"اسم ناقص أو غير صالح\",\"unselected_needs_review\"\r\n").toByteArray(Charsets.UTF_8)
   val deadline=android.os.SystemClock.elapsedRealtime()+90000
@@ -294,19 +330,23 @@ class NativeUiAcceptanceTest {
    text("معاينة الاستيراد");click("تحديد الصفوف الصالحة");click("تأكيد الاستيراد النهائي");click("تأكيد")
    click("مادة اصطناعية");click("تسجيل الطلاب في المادة")
    click("تحديد نمط التسجيل");click("طلاب محددون");click("تأكيد")
+   val previousDirectReview=screenView(activity)
    click("استيراد مرشحي المادة");click("مادة محمولة");click("لصق CSV")
    enter(0,"name,university_id\nطالب اصطناعي,00007\nمرشح مستبعد,00057");click("حفظ")
    clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("متابعة");click("تأكيد")
+   waitForScreenReplacement(activity,previousDirectReview)
    click("مراجعة مرشحي المادة");text("مرشحو المادة • 1")
    clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("ربط بطالب موجود");click("حفظ");click("تأكيد")
    text("مرشحو المادة • 0");click("إلغاء")
+   val previousMappedReview=screenView(activity)
    click("استيراد مرشحي المادة");click("مادة محمولة");click("تعيين أعمدة CSV الملصق")
    enter(0,"اسم مسجل\nطالب مادة فقط");click("حفظ")
    click("عمود 1 • اسم مسجل");click("لا يوجد عمود رقم جامعي؛ مراجعة يدوية");click("تأكيد")
    clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
    click("متابعة");click("تأكيد")
+   waitForScreenReplacement(activity,previousMappedReview)
    click("مراجعة مرشحي المادة");clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
    click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("إلغاء")
    // Cancelled confirmation leaves the candidate unresolved.
