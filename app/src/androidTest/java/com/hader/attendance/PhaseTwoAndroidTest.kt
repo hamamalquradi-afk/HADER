@@ -975,6 +975,59 @@ class PhaseTwoAndroidTest {
   assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
   assertFalse(d.challenge(proof[0])!!.consumed)
  }
+ @Test fun v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering(){
+  val d=db.dao();val a=svc.actor()!!;val term=svc.createTerm("Term");svc.setGroupConfiguration("Program","Level")
+  val t1=svc.addTeacher("One");val t2=svc.addTeacher("Two");val t3=svc.addTeacher("Three")
+  val sub=svc.addSubject(term.id,t1.id,"Subject");svc.setAdditionalTeacher(sub.id,t2.id,true);svc.setAdditionalTeacher(sub.id,t3.id,true)
+  svc.setMembershipMode(sub.id,"ALL_GROUP")
+  val r1=svc.addRoom("A");val r2=svc.addRoom("B");val r3=svc.addRoom("C")
+  val g1=svc.addSubgroup(term.id,"G1");val g2=svc.addSubgroup(term.id,"G2")
+  val s1=svc.addStudent("One","00001");val s2=svc.addStudent("Two","00002")
+  svc.setSubgroupMember(g1.id,s1.id,true);svc.setSubgroupMember(g2.id,s2.id,true)
+  val week=Rules.week(LocalDate.now());val schedule=svc.newSchedule(term.id,week,false)
+  val l1=svc.putLecture(schedule.id,null,sub.id,week,480,540,"A","SCHEDULED",t1.id)
+  val l2=svc.putLecture(schedule.id,null,sub.id,week,480,540,"C","SCHEDULED",t3.id)
+  svc.configureAcademicAssignments(a.id,l1.id,listOf(AcademicAssignmentChoice(t1.id,r1.id,g1.id),AcademicAssignmentChoice(t2.id,r2.id,g1.id)),"EXAM")
+  svc.configureAcademicAssignments(a.id,l2.id,listOf(AcademicAssignmentChoice(t3.id,r3.id,g2.id)),"LECTURE")
+  svc.approve(schedule.id);val snapshots=d.lectureAssignments(l1.id)
+  svc.updateTeacher(t1.id,"Renamed")
+  val (remote,device)=other();val target=extraDbs.last().dao()
+  val ctx=svc.challengeText(s1.userId,assignmentWire=true);val p=remote.proof(ctx).split("|")
+  val downgraded="HADER-ENROLL-v5|"+ctx.split("|").take(4).joinToString("|")+"|"+ctx.split("|")[5]+"|"+p[1]+"|"+p[2]
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],"v5:"+device.sign(downgraded),false)}
+  val grant=svc.approveDevice(p[0],p[1],p[2],p[3],false);assertTrue(grant.startsWith("HADER-GRANT-v6|"))
+  val parts=grant.split("|");val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
+  fun forged(change:(org.json.JSONObject)->Unit):String{
+   val j=org.json.JSONObject(plain);change(j)
+   val encrypted=DeviceIdentity.encryptGrant(key.publicKey,device.publicKey,device.encryptionKey,j.toString(),"HADER-GRANT-v6")
+   return encrypted+"|"+key.sign(encrypted)
+  }
+  fun reject(token:String){
+   assertThrows(Exception::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)}
+   assertNull(remote.actor());assertNull(target.group(a.groupId));assertNull(target.binding(s1.userId))
+  }
+  reject(grant+"x")
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subgroupMembers").getJSONObject(0).put("validUntil",0)})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).put("subgroupId",g2.id)})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).put("roomId","foreign")})
+  remote.acceptGrant(grant,p[0],svc.ownerFingerprint(),ctx)
+  assertEquals(listOf(l1.id),remote.lectures(schedule.id).map{it.id})
+  assertEquals(snapshots,target.lectureAssignments(l1.id))
+  assertEquals("EXAM",target.lecture(l1.id)!!.eventType);assertNull(target.lecture(l2.id));assertNull(target.subgroup(g2.id));assertNull(target.student(s2.id))
+  assertEquals("Program",target.group(a.groupId)!!.program)
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant,p[0],svc.ownerFingerprint(),ctx)}
+  val (teacherRemote,_)=other();val tc=svc.challengeText(t2.userId,assignmentWire=true);val tp=teacherRemote.proof(tc).split("|")
+  teacherRemote.acceptGrant(svc.approveDevice(tp[0],tp[1],tp[2],tp[3],false),tp[0],svc.ownerFingerprint(),tc)
+  val teacherTarget=extraDbs.last().dao()
+  assertEquals(listOf(l1.id),teacherRemote.lectures(schedule.id).map{it.id})
+  assertEquals(t2.id,teacherTarget.lectureAssignments(l1.id).single().teacherId);assertNull(teacherTarget.lecture(l2.id))
+  assertNull(teacherTarget.student(s1.id));assertTrue(teacherTarget.subgroupHistory(g1.id).isEmpty())
+  val deputy=svc.createDeputy("Directory",setOf("STUDENTS","SCHEDULES"))
+  val (deputyRemote,_)=other();val dc=svc.challengeText(deputy.id,assignmentWire=true);val dp=deputyRemote.proof(dc).split("|")
+  deputyRemote.acceptGrant(svc.approveDevice(dp[0],dp[1],dp[2],dp[3],false),dp[0],svc.ownerFingerprint(),dc)
+  assertEquals(setOf(l1.id,l2.id),deputyRemote.lectures(schedule.id).map{it.id}.toSet());assertFalse(deputyRemote.canManage("TEACHERS"))
+  assertEquals(setOf(s1.id,s2.id),deputyRemote.students().map{it.id}.toSet())
+ }
  @Test fun groupConfigurationOwnerOnlyAndRetained(){
   val a=svc.actor()!!;svc.setGroupConfiguration("برنامج","المستوى الثاني")
   assertEquals("برنامج",svc.groupConfiguration().program);assertEquals("المستوى الثاني",svc.groupConfiguration().level)

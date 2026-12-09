@@ -355,8 +355,8 @@ class MainActivity:Activity(){
   }
  }
  private fun enroll(uid:String){
-  choose("اعتماد جهاز",listOf("إنشاء تحدي يحفظ التاريخ والنطاق (V5)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","تحدي قديم (V3 — دون لقطات تاريخية)","تحدي قديم للطالب المقيد (V4)","تحدي قديم (V2)")){i->
-   if(i==0||i==3||i==4||i==5)work({service.challengeText(uid,i==3,i==4,historical=i==0)}){showText("أرسل التحدي",it)}
+  choose("اعتماد جهاز",listOf("إنشاء تحدي للتعيينات المتقدمة (V6)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","تحدي قديم (V3 — دون لقطات تاريخية)","تحدي قديم للطالب المقيد (V4)","تحدي قديم (V2)","تحدي يحفظ التاريخ والنطاق (V5)")){i->
+   if(i==0||i==3||i==4||i==5||i==6)work({service.challengeText(uid,i==3,i==4,historical=i==6,assignmentWire=i==0)}){showText("أرسل التحدي",it)}
    else form("إثبات الجهاز",listOf("النص الموقّع" to "")){v->confirm(if(i==2)"تغيير الجهاز يلغي الاعتماد السابق محليًا؛ يلزم إيصال الإلغاء للأجهزة الأخرى." else "اعتماد الجهاز لهذا الحساب؟"){
     work({val p=v[0].trim().split("|");require(p.size==4);service.approveDevice(p[0],p[1],p[2],p[3],i==2,uid)}){showGrant(it)}
    }}

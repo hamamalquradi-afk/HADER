@@ -11,7 +11,7 @@ internal object EnrollmentCatalog {
  private fun rows(j:JSONObject,key:String,max:Int=5000):List<JSONObject>{
   val a=j.getJSONArray(key);require(a.length()<=max){"بيانات التسجيل كبيرة"};return (0 until a.length()).map{a.getJSONObject(it)}
  }
- fun export(d:HaderDao,groupId:String,u:User,advanced:Boolean=false,scoped:Boolean=false,at:Long=System.currentTimeMillis(),historical:Boolean=false):JSONObject{
+ fun export(d:HaderDao,groupId:String,u:User,advanced:Boolean=false,scoped:Boolean=false,at:Long=System.currentTimeMillis(),historical:Boolean=false,assignmentWire:Boolean=false):JSONObject{
   val grants=d.delegations(u.id)
   // v2/v3 receivers cannot represent SUBJECT_ONLY; fail closed rather than widen access.
   val student=d.studentForUser(u.id)
@@ -25,9 +25,9 @@ internal object EnrollmentCatalog {
   val candidateTerms=d.terms(groupId).filter{it.status=="ACTIVE"||it.id in scopedTerms}
   val subjects=candidateTerms.flatMap{d.subjects(it.id)}.filter{
    when(u.role){
-    Rules.TEACHER->d.subjectTeachers(it.id).any{link->link.teacherId==teacherId&&link.validUntil==null}||d.schedules(it.termId).filter{s->s.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==it.id&&l.teacherId==teacherId}}
+    Rules.TEACHER->d.subjectTeachers(it.id).any{link->link.teacherId==teacherId&&link.validUntil==null}||d.schedules(it.termId).filter{s->s.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==it.id&&(l.teacherId==teacherId||assignmentWire&&d.lectureAssignments(l.id).any{row->row.teacherId==teacherId})}}
     Rules.DEPUTY->(!historical&&scope.isEmpty())||historical&&grants.any{g->g.permissionId=="STUDENTS"&&g.subjectId==null}||grants.any{g->g.permissionId in listOf("SUBJECTS","SCHEDULES")&&(g.subjectId==null||g.subjectId==it.id)}
-    Rules.STUDENT->!scoped||StudentEligibility.eligible(requireNotNull(student),u,it,requireNotNull(d.term(it.termId)),at,d.membershipHistory(it.id))
+    Rules.STUDENT->!scoped&&(!assignmentWire||it.membershipMode=="UNVERIFIED")||StudentEligibility.eligible(requireNotNull(student),u,it,requireNotNull(d.term(it.termId)),at,d.membershipHistory(it.id))
     else->true
    }
   }
@@ -39,13 +39,38 @@ internal object EnrollmentCatalog {
   }
   val subIds=subjects.map{it.id}.toSet()
   val candidateSchedules=terms.flatMap{d.schedules(it.id)}.filter{it.status=="APPROVED"&&it.weekStart>=week.minusWeeks(1).toString()&&it.weekStart<=week.plusWeeks(1).toString()}
-  require(candidateSchedules.flatMap{d.lectures(it.id)}.none{!AcademicAssignments.isLegacy(it,d.lectureAssignments(it.id))}){"الجدول يتضمن تعيينات تحتاج بروتوكول تسجيل متوافقًا"}
-  val lectures=candidateSchedules.flatMap{d.lectures(it.id)}.filter{l->l.subjectId in subIds&&(u.role!=Rules.TEACHER||l.teacherId==teacherId)&&
-   (!historical||u.role!=Rules.DEPUTY||grants.any{g->g.permissionId=="SCHEDULES"&&(g.subjectId==null||g.subjectId==l.subjectId)})&&
-   (historical||!scoped||l.eventType=="LECTURE"&&d.lectureAssignments(l.id).singleOrNull()?.let{it.id==l.id&&it.teacherId==l.teacherId&&it.subgroupId==null}==true)}
+  if(!assignmentWire)require(candidateSchedules.flatMap{d.lectures(it.id)}.none{!AcademicAssignments.isLegacy(it,d.lectureAssignments(it.id))}){"الجدول يتضمن تعيينات تحتاج بروتوكول تسجيل متوافقًا"}
+  val projected=linkedMapOf<String,List<LectureAssignment>>()
+  val lectures=candidateSchedules.flatMap{d.lectures(it.id)}.filter{l->
+   l.subjectId in subIds&&(!historical||u.role!=Rules.DEPUTY||grants.any{g->g.permissionId=="SCHEDULES"&&(g.subjectId==null||g.subjectId==l.subjectId)})
+  }.mapNotNull{l->
+   val all=d.lectureAssignments(l.id)
+   val legacy=AcademicAssignments.isLegacy(l,all)
+   if(!assignmentWire){
+    if(u.role==Rules.TEACHER&&l.teacherId!=teacherId||!historical&&scoped&&!legacy)return@mapNotNull null
+    return@mapNotNull l
+   }
+   val schedule=requireNotNull(d.schedule(l.scheduleId));val term=requireNotNull(d.term(schedule.termId))
+   AcademicAssignments.validate(d,l,schedule,groupId,all,false)
+   val sub=requireNotNull(d.subject(l.subjectId))
+   val selected=when(u.role){
+    Rules.TEACHER->all.filter{it.teacherId==teacherId}
+    Rules.STUDENT->if(legacy&&!scoped&&sub.membershipMode=="UNVERIFIED")all else all.filter{row->
+     val groups=row.subgroupId?.let{listOf(requireNotNull(d.subgroup(it)))}.orEmpty()
+     StudentEligibility.eligible(requireNotNull(student),u,sub,term,at,d.membershipHistory(sub.id),groups,groups.flatMap{d.subgroupHistory(it.id)})
+    }
+    else->all
+   }
+   if(selected.isEmpty())return@mapNotNull null
+   projected[l.id]=selected
+   if(legacy)l else{
+    val primary=selected.firstOrNull{it.teacherId==l.teacherId&&it.roomId?.let{r->d.room(r)?.labelKey}==l.room.trim(' ')}?:selected.first()
+    l.copy(teacherId=requireNotNull(primary.teacherId),room=requireNotNull(d.room(requireNotNull(primary.roomId))).labelKey)
+   }
+  }
   val schedules=if(scoped||historical)candidateSchedules.filter{s->lectures.any{it.scheduleId==s.id}}else candidateSchedules
   val activeLinks=if(advanced)subjects.flatMap{s->d.subjectTeachers(s.id).filter{it.validUntil==null}}else emptyList()
-  val requiredTeachers=(subjects.map{it.teacherId}+lectures.map{it.teacherId}+activeLinks.map{it.teacherId}).toSet()
+  val requiredTeachers=(subjects.map{it.teacherId}+lectures.map{it.teacherId}+activeLinks.map{it.teacherId}+projected.values.flatten().mapNotNull{it.teacherId}).toSet()
   val teachers=d.teachers(groupId).filter{it.id in requiredTeachers||it.userId==u.id||u.role==Rules.DEPUTY&&grants.any{g->g.permissionId=="TEACHERS"&&g.subjectId==null}}
   val students=if(u.role==Rules.DEPUTY&&grants.any{it.permissionId=="STUDENTS"&&it.subjectId==null})d.students(groupId) else emptyList()
   val users=(teachers.map{it.userId}+students.map{it.userId}+schedules.map{it.actorId}).distinct().filter{it!=u.id}.map{requireNotNull(d.user(it))}
@@ -57,23 +82,24 @@ internal object EnrollmentCatalog {
    "terms" to array(terms.map{obj("id" to it.id,"name" to it.name,"status" to it.status,"createdAt" to it.createdAt)}),
    "subjects" to array(subjects.map{obj("id" to it.id,"termId" to it.termId,"teacherId" to it.teacherId,"name" to it.name,"active" to it.active)}),
    "schedules" to array(schedules.map{obj("id" to it.id,"termId" to it.termId,"weekStart" to it.weekStart,"revision" to it.revision,"actorId" to it.actorId,"updatedAt" to it.updatedAt).apply{if(historical){put("approvedAt",it.approvedAt?:JSONObject.NULL);put("baseScheduleId",it.baseScheduleId?:JSONObject.NULL)}}}),
-   "lectures" to array(lectures.map{obj("id" to it.id,"scheduleId" to it.scheduleId,"subjectId" to it.subjectId,"teacherId" to it.teacherId,"date" to it.date,"start" to it.startMinute,"end" to it.endMinute,"room" to it.room,"status" to it.status,"logicalId" to it.logicalId).apply{if(historical)put("subjectLabelSnapshot",it.subjectLabelSnapshot?:JSONObject.NULL)}})
+   "lectures" to array(lectures.map{obj("id" to it.id,"scheduleId" to it.scheduleId,"subjectId" to it.subjectId,"teacherId" to it.teacherId,"date" to it.date,"start" to it.startMinute,"end" to it.endMinute,"room" to it.room,"status" to it.status,"logicalId" to it.logicalId).apply{if(historical)put("subjectLabelSnapshot",it.subjectLabelSnapshot?:JSONObject.NULL);if(assignmentWire){put("eventType",it.eventType);put("title",it.title?:JSONObject.NULL)}}})
   )
-  if(historical)EnrollmentHistory.export(d,groupId,lectures,base)
+  if(historical)EnrollmentHistory.export(d,groupId,lectures,base,if(assignmentWire)projected else null)
   if(advanced){
    // Export a current, role-filtered enrollment projection; not a full history
    // or a synchronization protocol. Students see only their own membership.
    val visibleStudentIds=(students.map{it.id}+listOfNotNull(d.studentForUser(u.id)?.id)).toSet()
-   val groups=if(scoped)emptyList()else terms.flatMap{d.subgroups(it.id)}.filter{it.active}
+   val referencedGroups=projected.values.flatten().mapNotNull{it.subgroupId}.toSet()
+   val groups=if(scoped&&!assignmentWire)emptyList()else terms.flatMap{d.subgroups(it.id)}.filter{it.active||assignmentWire&&it.id in referencedGroups}
    val groupMembers=groups.flatMap{g->d.subgroupHistory(g.id).filter{(historical||it.validUntil==null)&&it.studentId in visibleStudentIds}}
    val fullRoster=u.role==Rules.DEPUTY&&grants.any{it.permissionId=="STUDENTS"&&it.subjectId==null}
    val groupIds=groupMembers.map{it.subgroupId}.toSet()
-   val visibleGroups=groups.filter{fullRoster||it.id in groupIds}
+   val visibleGroups=groups.filter{fullRoster||it.id in groupIds||assignmentWire&&it.id in referencedGroups}
    val memberships=subjects.flatMap{s->d.membershipHistory(s.id).filter{it.studentId in visibleStudentIds&&(if(scoped)StudentEligibility.effective(it.validFrom,it.validUntil,at)else historical||it.validUntil==null)}}
-   base.put("relationshipVersion",if(historical)5 else if(scoped)4 else 3)
+   base.put("relationshipVersion",if(assignmentWire)6 else if(historical)5 else if(scoped)4 else 3)
    base.put("subjectModes",array(subjects.map{obj("subjectId" to it.id,"mode" to it.membershipMode)}))
    base.put("subjectTeachers",array(activeLinks.map{obj("subjectId" to it.subjectId,"teacherId" to it.teacherId,"validFrom" to it.validFrom,"origin" to it.origin)}))
-   base.put("subgroups",array(visibleGroups.map{obj("id" to it.id,"termId" to it.termId,"label" to it.label,"labelKey" to it.labelKey,"createdAt" to it.createdAt)}))
+   base.put("subgroups",array(visibleGroups.map{obj("id" to it.id,"termId" to it.termId,"label" to it.label,"labelKey" to it.labelKey,"createdAt" to it.createdAt).apply{if(assignmentWire)put("active",it.active)}}))
    base.put("subgroupMembers",array(groupMembers.map{obj("studentId" to it.studentId,"subgroupId" to it.subgroupId,"validFrom" to it.validFrom).apply{if(historical)put("validUntil",it.validUntil?:JSONObject.NULL)}}))
    base.put("subjectMembers",array(memberships.map{member->
     obj("studentId" to member.studentId,"subjectId" to member.subjectId,"validFrom" to member.validFrom,"type" to member.enrollmentType).apply{
@@ -83,7 +109,7 @@ internal object EnrollmentCatalog {
   }
   return base
  }
- fun install(d:HaderDao,g:String,u:User,j:JSONObject,advanced:Boolean=false,fullRoster:Boolean=false,scoped:Boolean=false,at:Long=System.currentTimeMillis(),historical:Boolean=false,permissions:List<Pair<String,String?>> = emptyList()){
+ fun install(d:HaderDao,g:String,u:User,j:JSONObject,advanced:Boolean=false,fullRoster:Boolean=false,scoped:Boolean=false,at:Long=System.currentTimeMillis(),historical:Boolean=false,permissions:List<Pair<String,String?>> = emptyList(),assignmentWire:Boolean=false){
   val users=rows(j,"users",10000);val teachers=rows(j,"teachers");val students=rows(j,"students")
   val terms=rows(j,"terms",100);val subjects=rows(j,"subjects");val schedules=rows(j,"schedules",300);val lectures=rows(j,"lectures")
   require((u.role==Rules.DEPUTY&&fullRoster)||students.isEmpty()){"بيانات طلاب غير مصرح بها"}
@@ -93,7 +119,7 @@ internal object EnrollmentCatalog {
    require(users.size==expectedUsers.size&&users.map{it.getString("id")}.toSet()==expectedUsers)
    val actorIds=schedules.map{it.getString("actorId")}.toSet()
    require(users.all{v->v.getString("id") !in actorIds||v.getString("role") in setOf(Rules.OWNER,Rules.DEPUTY)})
-   val requiredTeachers=(subjects.map{it.getString("teacherId")}+lectures.map{it.getString("teacherId")}+rows(j,"subjectTeachers").map{it.getString("teacherId")}).toSet()
+   val requiredTeachers=(subjects.map{it.getString("teacherId")}+lectures.map{it.getString("teacherId")}+rows(j,"subjectTeachers").map{it.getString("teacherId")}+(if(assignmentWire)rows(j,"assignments").mapNotNull{EnrollmentHistory.nullableString(it,"teacherId")}else emptyList())).toSet()
    val suppliedTeachers=teachers.map{it.getString("id")}.toSet()
    require(teachers.size==suppliedTeachers.size&&suppliedTeachers.containsAll(requiredTeachers))
    require(teachers.all{v->v.getString("id") in requiredTeachers||v.getString("userId")==u.id||u.role==Rules.DEPUTY&&permissions.any{(p,s)->p=="TEACHERS"&&s==null}})
@@ -112,7 +138,7 @@ internal object EnrollmentCatalog {
    require(u.id !in expectedUsers&&users.size==expectedUsers.size&&users.map{it.getString("id")}.toSet()==expectedUsers)
    require(users.all{v->val uid=v.getString("id");val role=v.getString("role");(uid !in teacherIds||role==Rules.TEACHER)&&(uid !in actorIds||role in setOf(Rules.OWNER,Rules.DEPUTY))})
    require(schedules.all{v->lectures.any{it.getString("scheduleId")==v.getString("id")}})
-   val requiredTeachers=(subjects.map{it.getString("teacherId")}+lectures.map{it.getString("teacherId")}+rows(j,"subjectTeachers").map{it.getString("teacherId")}).toSet()
+   val requiredTeachers=(subjects.map{it.getString("teacherId")}+lectures.map{it.getString("teacherId")}+rows(j,"subjectTeachers").map{it.getString("teacherId")}+(if(assignmentWire)rows(j,"assignments").mapNotNull{EnrollmentHistory.nullableString(it,"teacherId")}else emptyList())).toSet()
    require(teachers.size==requiredTeachers.size&&teachers.map{it.getString("id")}.toSet()==requiredTeachers)
   }
   users.forEach{v->
@@ -146,9 +172,9 @@ internal object EnrollmentCatalog {
    val s=requireNotNull(d.schedule(v.getString("scheduleId")));val sub=requireNotNull(d.subject(v.getString("subjectId")))
    val date=LocalDate.parse(v.getString("date"));val start=v.getInt("start");val end=v.getInt("end");val status=v.getString("status");val teacher=v.getString("teacherId")
    require(sub.termId==s.termId&&Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&start<end&&status in listOf("SCHEDULED","MAKEUP","CANCELLED"))
-   require(u.role!=Rules.TEACHER||teacher==d.teacherForUser(u.id)?.id)
+   require(assignmentWire||u.role!=Rules.TEACHER||teacher==d.teacherForUser(u.id)?.id)
    if(historical)require(v.has("logicalId")&&v.getString("logicalId").isNotBlank()&&v.getString("room").length<=100)
-   val lecture=Lecture(v.getString("id"),s.id,sub.id,teacher,date.toString(),start,end,v.getString("room").take(100),status,v.optString("logicalId",v.getString("id")),subjectLabelSnapshot=if(historical)EnrollmentHistory.nullableString(v,"subjectLabelSnapshot")else null)
+   val lecture=Lecture(v.getString("id"),s.id,sub.id,teacher,date.toString(),start,end,v.getString("room").take(100),status,v.optString("logicalId",v.getString("id")),eventType=if(assignmentWire)v.getString("eventType")else "LECTURE",title=if(assignmentWire)EnrollmentHistory.nullableString(v,"title")else null,subjectLabelSnapshot=if(historical)EnrollmentHistory.nullableString(v,"subjectLabelSnapshot")else null)
    d.lecture(lecture)
    if(historical)d.updateLecture(lecture) // compatibility trigger may fill a genuinely unknown label
   }
@@ -157,13 +183,14 @@ internal object EnrollmentCatalog {
     val s=requireNotNull(d.schedule(v.getString("id")))
     s.baseScheduleId?.let{base->d.schedule(base)?.let{prior->require(prior.termId==s.termId&&prior.weekStart==s.weekStart&&prior.revision<s.revision)}}
    }
-   EnrollmentHistory.installAssignments(d,g,j,lectures.map{it.getString("id")}.toSet())
+   if(assignmentWire)installRelationships(d,g,u,j,fullRoster,scoped,at,historical,true)
+   EnrollmentHistory.installAssignments(d,g,j,lectures.map{it.getString("id")}.toSet(),if(assignmentWire)u else null,at)
   }
-  if(advanced)installRelationships(d,g,u,j,fullRoster,scoped,at,historical)
-  else require(!j.has("relationshipVersion")){"نسخة علاقات غير مدعومة"}
+  if(advanced&&!assignmentWire)installRelationships(d,g,u,j,fullRoster,scoped,at,historical,false)
+  else if(!advanced)require(!j.has("relationshipVersion")){"نسخة علاقات غير مدعومة"}
  }
- private fun installRelationships(d:HaderDao,g:String,u:User,j:JSONObject,fullRoster:Boolean,scoped:Boolean,at:Long,historical:Boolean){
-  require(j.getInt("relationshipVersion")==if(historical)5 else if(scoped)4 else 3)
+ private fun installRelationships(d:HaderDao,g:String,u:User,j:JSONObject,fullRoster:Boolean,scoped:Boolean,at:Long,historical:Boolean,assignmentWire:Boolean){
+  require(j.getInt("relationshipVersion")==if(assignmentWire)6 else if(historical)5 else if(scoped)4 else 3)
   val allowedStudents=if(u.role==Rules.DEPUTY&&fullRoster)d.students(g).map{it.id}.toSet()else setOfNotNull(d.studentForUser(u.id)?.id)
   fun subject(id:String)=requireNotNull(d.subject(id)).also{require(d.term(it.termId)?.groupId==g)}
   val modes=rows(j,"subjectModes")
@@ -185,12 +212,12 @@ internal object EnrollmentCatalog {
    }else d.subjectTeacher(SubjectTeacher(s.id,teacher,from,null,origin))
   }
   val groups=rows(j,"subgroups")
-  require((u.role!=Rules.TEACHER&&!scoped)||groups.isEmpty())
-  if(scoped)require(rows(j,"subgroupMembers").isEmpty())
+  require(assignmentWire||(u.role!=Rules.TEACHER&&!scoped)||groups.isEmpty())
+  if(scoped&&!assignmentWire)require(rows(j,"subgroupMembers").isEmpty())
   groups.forEach{v->
    val tid=v.getString("termId");require(d.term(tid)?.groupId==g)
    val label=Rules.name(v.getString("label"));require(label==v.getString("labelKey")&&v.getLong("createdAt")>=0)
-   d.subgroup(Subgroup(v.getString("id"),tid,label,label,true,v.getLong("createdAt")))
+   d.subgroup(Subgroup(v.getString("id"),tid,label,label,if(assignmentWire)v.getBoolean("active")else true,v.getLong("createdAt")))
   }
   rows(j,"subgroupMembers").forEach{v->
    val st=v.getString("studentId");val sub=v.getString("subgroupId");val from=v.getLong("validFrom")
@@ -213,6 +240,9 @@ internal object EnrollmentCatalog {
    val st=requireNotNull(d.studentForUser(u.id))
    require(expected.all{sid->val sub=subject(sid);StudentEligibility.eligible(st,u,sub,requireNotNull(d.term(sub.termId)),at,d.membershipHistory(sid))}){"عضوية التسجيل غير صالحة"}
   }
-  if(!(u.role==Rules.DEPUTY&&fullRoster))require(groups.all{d.subgroupHistory(it.getString("id")).isNotEmpty()})
+  if(!(u.role==Rules.DEPUTY&&fullRoster)){
+   val referenced=if(assignmentWire)rows(j,"assignments").mapNotNull{EnrollmentHistory.nullableString(it,"subgroupId")}.toSet()else emptySet()
+   require(groups.all{d.subgroupHistory(it.getString("id")).isNotEmpty()||it.getString("id") in referenced})
+  }
  }
 }

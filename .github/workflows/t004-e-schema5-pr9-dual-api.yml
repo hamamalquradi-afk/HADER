@@ -143,6 +143,7 @@ jobs:
               (p2, "historicalEnrollmentV5DirectoryAndSnapshots"),
               (p2, "historicalEnrollmentV5UnknownAndScopedProjection"),
               (p2, "academicSplitAssignmentsApproveCopyAndRejectLegacyWire"),
+              (p2, "v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering"),
               (p2, "groupConfigurationOwnerOnlyAndRetained"),
               (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
           }
@@ -152,7 +153,7 @@ jobs:
               for case in ET.parse(path).iter("testcase")
           }
           missing = required - observed
-          if missing or result["tests"] < 89:
+          if missing or result["tests"] < 90:
               raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
           print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
           PY
