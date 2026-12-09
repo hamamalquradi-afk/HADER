@@ -33,6 +33,8 @@ class MainActivity:Activity(){
  private var pendingMappedCatalog:CatalogTarget?=null
  private var pendingStudents:ImportPickerScope?=null
  private var pendingMappedStudents:ImportPickerScope?=null
+ private data class SubjectCandidatePicker(val scope:ImportPickerScope,val subject:Subject,val type:String)
+ private var pendingSubjectCandidates:SubjectCandidatePicker?=null
  private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
  private var pendingStudentCsvTemplate:StudentCsvTemplateRequest?=null
  private var activeImportErrorPreview:ImportErrorPreview?=null
@@ -442,6 +444,22 @@ class MainActivity:Activity(){
    }){Toast.makeText(this,"تم حفظ تقرير أخطاء الاستيراد المنقح",Toast.LENGTH_LONG).show()}
    return
   }
+  if(requestCode==64){
+   val pending=pendingSubjectCandidates
+   pendingSubjectCandidates=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,pending?.scope,ImportPickerScope(navigation.current.route,actorId))){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغير الحساب أو المادة؛ اختر الكشف مجددًا",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val target=requireNotNull(pending);val selected=requireNotNull(uri)
+   work({
+    val file=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
+    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareSubjectCandidateReview(target.subject.id,target.type,it,file.substringAfterLast('.',""))}
+   }){preview->if(preview.subject==target.subject)confirmSubjectCandidateRows(preview)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
+   return
+  }
   if(requestCode==CATALOG_MAPPING_REQUEST){
    val pending=pendingMappedCatalog
    pendingMappedCatalog=null
@@ -798,12 +816,16 @@ class MainActivity:Activity(){
   if(s.membershipMode=="EXPLICIT"){
    button("استيراد مرشحي المادة"){choose("نوع كشف المادة",listOf("منتظم","مادة محمولة")){k->
     val type=if(k==0)"REGULAR" else "CARRYOVER"
-    form("لصق كشف CSV للمادة",listOf("الاسم,الرقم الجامعي" to "")){v->
-     work({service.prepareSubjectCandidateReview(sid,type,v[0].byteInputStream(),"csv")}){preview->
-      chooseCandidateRows(CandidateRules.eligible(preview.review)){chosen->
-       confirm("حفظ "+chosen.size+" مرشحًا للمادة "+s.name+" واستبعاد "+(preview.review.rows.size-chosen.size)+" صفًا؟ لا يتم إنشاء طالب أو حساب."){
-        work({service.saveSubjectCandidates(preview,chosen)}){subjectMembers(tid,sid)}
-       }
+    choose("مصدر كشف المادة",listOf("ملف CSV / XLSX","لصق CSV")){source->
+     if(source==0){
+      if(pendingSubjectCandidates==null){
+       pendingSubjectCandidates=SubjectCandidatePicker(ImportPickerScope(navigation.current.route,actorId),s,type)
+       try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{this.type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},64)}
+       catch(e:Exception){pendingSubjectCandidates=null;error(e)}
+      }
+     }else form("لصق كشف CSV للمادة",listOf("الاسم,الرقم الجامعي" to "")){v->
+      work({service.prepareSubjectCandidateReview(sid,type,v[0].byteInputStream(),"csv")}){preview->
+       if(preview.subject==s)confirmSubjectCandidateRows(preview)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))
       }
      }
     }
@@ -817,6 +839,17 @@ class MainActivity:Activity(){
    confirm("حفظ التسجيل المحدد؟"){work({service.setSubjectMember(sid,ss[i].id,if(k==0)"REGULAR" else "CARRYOVER")}){subjectMembers(tid,sid)}}
   }}}}
   listRows(items.map{it.first.name+" • "+it.first.universityId+" • "+if(it.second=="CARRYOVER")"محمولة" else "منتظم"}){i->confirm("إنهاء تسجيل الطالب مع حفظ التاريخ؟"){work({service.setSubjectMember(sid,items[i].first.id,null)}){subjectMembers(tid,sid)}}}
+ }
+ private fun confirmSubjectCandidateRows(preview:SubjectCandidateReview){
+  val s=preview.subject
+  val route=Route(Page.SUBJECT_MEMBERS,term=s.termId,id=s.id)
+  if(navigation.current.route!=route||actorId!=preview.review.scope.actorId)return
+  chooseCandidateRows(CandidateRules.eligible(preview.review)){chosen->
+   confirm("حفظ "+chosen.size+" مرشحًا للمادة "+s.name+" ("+(if(preview.type=="CARRYOVER")"محمولة" else "منتظم")+") واستبعاد "+(preview.review.rows.size-chosen.size)+" صفًا؟ لا يتم إنشاء طالب أو حساب."){
+    if(navigation.current.route==route&&actorId==preview.review.scope.actorId)
+     work({service.saveSubjectCandidates(preview,chosen)}){subjectMembers(s.termId,s.id)}
+   }
+  }
  }
  private fun showSubjectCandidates(tid:String,sid:String,query:String=""):Unit=work({service.subjectCandidates(sid,query)}){items->
   val labels=items.map{c->c.item.candidateName.orEmpty()+" • "+c.item.candidateNumber.orEmpty()+"\n"+(if(c.type=="CARRYOVER")"محمولة" else "منتظم")+" • "+CandidateRules.label(c.item.reasonCode)}
