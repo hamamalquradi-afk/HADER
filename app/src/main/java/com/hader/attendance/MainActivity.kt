@@ -449,6 +449,11 @@ class MainActivity:Activity(){
    }
   }
  }
+ private fun <T> withStructuredSource(uri:android.net.Uri,consume:(java.io.InputStream,String)->T):T{
+  require(uri.scheme==android.content.ContentResolver.SCHEME_CONTENT){"مصدر ملف غير مدعوم"}
+  val name=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}
+  return ImportSourceGuard.read(requireNotNull(contentResolver.openInputStream(uri)){"تعذر فتح الملف"},name,contentResolver.getType(uri),consume)
+ }
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
@@ -538,15 +543,12 @@ class MainActivity:Activity(){
     ImportPickerDecision.OPEN->Unit
    }
    val target=requireNotNull(pending);val selected=requireNotNull(uri)
-   fun format()=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty().substringAfterLast('.',"")
    if(target.mapped){
     work({
-     val extension=format()
-     requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareSubjectMapping(target.subject.id,target.type,it,extension)}
+     withStructuredSource(selected){input,format->service.prepareSubjectMapping(target.subject.id,target.type,input,format)}
     }){mapped->if(mapped.subject==target.subject)chooseSubjectMapping(mapped)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
    }else work({
-    val extension=format()
-    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareSubjectCandidateReview(target.subject.id,target.type,it,extension)}
+    withStructuredSource(selected){input,format->service.prepareSubjectCandidateReview(target.subject.id,target.type,input,format)}
    }){preview->if(preview.subject==target.subject)confirmSubjectCandidateRows(preview)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
    return
   }
@@ -561,9 +563,7 @@ class MainActivity:Activity(){
    }
    val target=requireNotNull(pending);val selected=requireNotNull(uri)
    work({
-    val file=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareCatalogMapping(it,file.substringAfterLast('.',""),
-     target.kind,target.termId,target.scheduleId)}
+    withStructuredSource(selected){input,format->service.prepareCatalogMapping(input,format,target.kind,target.termId,target.scheduleId)}
    }){chooseCatalogMapping(it,target)}
    return
   }
@@ -578,8 +578,7 @@ class MainActivity:Activity(){
    }
    val selected=requireNotNull(uri);val route=requireNotNull(pending).route
    work({
-    val file=contentResolver.query(selected,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-    requireNotNull(contentResolver.openInputStream(selected)).use{service.prepareStudentMapping(it,file.substringAfterLast('.',""))}
+    withStructuredSource(selected){input,format->service.prepareStudentMapping(input,format)}
    }){chooseStudentMapping(it,route)}
    return
   }
@@ -587,7 +586,7 @@ class MainActivity:Activity(){
    val target=if(requestCode==58)pendingCatalog else null
    val scope=if(requestCode==55)pendingStudents else target?.scope
    if(requestCode==55)pendingStudents=null else pendingCatalog=null
-   val uri=data?.data
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
    val current=ImportPickerScope(navigation.current.route,actorId)
    when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,scope,current)){
     ImportPickerDecision.IGNORE->return
@@ -601,13 +600,11 @@ class MainActivity:Activity(){
    if(requestCode==58){
     val catalog=requireNotNull(target)
     work({
-     val file=contentResolver.query(selectedUri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-     requireNotNull(contentResolver.openInputStream(selectedUri)).use{service.prepareCatalogReview(it,file.substringAfterLast('.',""),catalog.kind,catalog.termId,catalog.scheduleId)}
+     withStructuredSource(selectedUri){input,format->service.prepareCatalogReview(input,format,catalog.kind,catalog.termId,catalog.scheduleId)}
     }){renderCatalogReview(it)}
    }else{
     work({
-     val file=contentResolver.query(selectedUri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-     requireNotNull(contentResolver.openInputStream(selectedUri)).use{service.prepareStudentReview(it,file.substringAfterLast('.', ""))}
+     withStructuredSource(selectedUri){input,format->service.prepareStudentReview(input,format)}
     }){renderStudentReview(it)}
    }
    return

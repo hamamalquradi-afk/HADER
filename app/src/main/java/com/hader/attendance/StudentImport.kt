@@ -15,17 +15,17 @@ object StudentImport {
  private const val MAX=8*1024*1024
  internal fun bytes(input:InputStream,limit:Int=MAX):ByteArray {
   val out=ByteArrayOutputStream();val buf=ByteArray(8192)
-  while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=limit){"الملف أكبر من الحد المسموح"};out.write(buf,0,n)}
+  while(true){val n=input.read(buf);if(n<0)break;require(n>0){"تعذر قراءة الملف"};require(out.size()+n<=limit){"الملف أكبر من الحد المسموح"};out.write(buf,0,n)}
   return out.toByteArray()
  }
  internal fun readTable(input:InputStream,format:String):List<List<String>>{
-  val raw=bytes(input)
+  val raw=bytes(input);ImportSourceGuard.verify(raw,format)
   val table=when(format.lowercase()){ "csv"->csv(Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(raw)).toString().removePrefix("\uFEFF")); "xlsx"->xlsx(raw);else->error("الصيغ المدعومة CSV وXLSX فقط") }
   require(table.isNotEmpty()){"الملف فارغ"}
   return table
  }
  internal fun readMappedCatalogTable(input:InputStream,format:String,columns:(List<String>)->Set<Int>):List<List<String>>{
-  val raw=bytes(input)
+  val raw=bytes(input);ImportSourceGuard.verify(raw,format)
   return when(format.lowercase(java.util.Locale.ROOT)){
    "xlsx"->xlsx(raw,catalogProject=columns).also{require(it.isNotEmpty()){"الملف فارغ"}}
    "csv"->readTable(raw.inputStream(),"csv").also{columns(it.first())}
@@ -40,6 +40,7 @@ object StudentImport {
   return names.single() to ids.single()
  }
  internal fun mappingHeaders(raw:ByteArray,format:String):List<String>{
+  ImportSourceGuard.verify(raw,format)
   val table=when(format.lowercase(java.util.Locale.ROOT)){
    "csv"->readTable(raw.inputStream(),"csv")
    "xlsx"->xlsx(raw,headerOnly=true)
@@ -158,6 +159,7 @@ object StudentImport {
   }
  }
  private fun xlsx(raw:ByteArray,headerOnly:Boolean=false,catalogProject:((List<String>)->Set<Int>)?=null,project:((List<String>)->Pair<Int,Int>)?=null):List<List<String>>{
+  ImportSourceGuard.verify(raw,"xlsx")
   require(raw.size>=22&&raw[0]==80.toByte()&&raw[1]==75.toByte()){"ملف XLSX تالف"}
   val end=(raw.size-22 downTo maxOf(0,raw.size-65557)).firstOrNull{i->raw[i]==80.toByte()&&raw[i+1]==75.toByte()&&raw[i+2]==5.toByte()&&raw[i+3]==6.toByte()&&i+22+(raw[i+20].toInt() and 255)+256*(raw[i+21].toInt() and 255)==raw.size}
   require(end!=null){"أرشيف XLSX ناقص"}
