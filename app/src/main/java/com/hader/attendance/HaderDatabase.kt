@@ -12,7 +12,7 @@ data class Permission(@PrimaryKey val id:String)
 @Entity(tableName="Users", foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"]),ForeignKey(entity=Role::class,parentColumns=["id"],childColumns=["role"])], indices=[Index("groupId"),Index("role"),Index(value=["groupId","publicKey"],unique=true)])
 data class User(@PrimaryKey val id:String,val groupId:String,val name:String,val role:String,val publicKey:String?,val active:Boolean,val createdAt:Long)
 @Entity(tableName="Students",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("userId",unique=true),Index(value=["groupId","universityId"],unique=true),Index(value=["groupId","name"])])
-data class Student(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val universityId:String,val active:Boolean)
+data class Student(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val universityId:String,val active:Boolean,@ColumnInfo(defaultValue="'GROUP_REGULAR'") val enrollmentScope:String="GROUP_REGULAR")
 @Entity(tableName="Teachers",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("userId",unique=true),Index(value=["groupId","name"])])
 data class Teacher(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val active:Boolean)
 @Entity(tableName="AcademicTerms",foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("groupId")])
@@ -57,6 +57,7 @@ interface HaderDao {
  @Update fun updateStudent(v:Student)
  @Query("SELECT * FROM Students WHERE groupId=:g ORDER BY name COLLATE NOCASE, universityId") fun students(g:String):List<Student>
  @Query("SELECT COUNT(*) FROM Students WHERE groupId=:g") fun studentCount(g:String):Int
+ @Query("SELECT * FROM Students WHERE groupId=:g AND enrollmentScope='GROUP_REGULAR' ORDER BY name COLLATE NOCASE, universityId") fun regularStudents(g:String):List<Student>
  @Query("SELECT DeviceBindings.userId FROM DeviceBindings JOIN Users ON Users.id=DeviceBindings.userId WHERE Users.groupId=:g AND Users.active=1 AND DeviceBindings.active=1") fun activeBindingUsers(g:String):List<String>
  @Query("SELECT * FROM Students WHERE id=:id") fun student(id:String):Student?
  @Query("SELECT * FROM Students WHERE userId=:id") fun studentForUser(id:String):Student?
@@ -137,7 +138,7 @@ interface HaderDao {
  @Insert fun revocation(v:DeviceRevocation)
  @Query("SELECT * FROM DeviceRevocations WHERE userId=:u ORDER BY revision DESC") fun revocations(u:String):List<DeviceRevocation>
 }
-@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class,Subgroup::class,StudentSubgroup::class,SubjectMembership::class,SubjectTeacher::class,RoomRecord::class,LectureAssignment::class,ImportBatch::class,ImportItem::class],version=4,exportSchema=true)
+@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class,Subgroup::class,StudentSubgroup::class,SubjectMembership::class,SubjectTeacher::class,RoomRecord::class,LectureAssignment::class,ImportBatch::class,ImportItem::class],version=5,exportSchema=true)
 abstract class HaderDatabase:RoomDatabase(){
  abstract fun dao():HaderDao
  companion object {
@@ -158,6 +159,12 @@ abstract class HaderDatabase:RoomDatabase(){
   val MIGRATION_3_4=object:androidx.room.migration.Migration(3,4){
    override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase)=SchemaFour.migrate(db)
   }
-  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4).addCallback(SchemaFour.CALLBACK).build()
+  val MIGRATION_4_5=object:androidx.room.migration.Migration(4,5){
+   override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
+    db.execSQL("ALTER TABLE Students ADD COLUMN enrollmentScope TEXT NOT NULL DEFAULT 'GROUP_REGULAR'")
+    SchemaFive.install(db)
+   }
+  }
+  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
  }
 }

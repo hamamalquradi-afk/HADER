@@ -13,6 +13,9 @@ internal object EnrollmentCatalog {
  }
  fun export(d:HaderDao,groupId:String,u:User,advanced:Boolean=false):JSONObject{
   val grants=d.delegations(u.id)
+  // v2/v3 receivers cannot represent SUBJECT_ONLY; fail closed rather than widen access.
+  require(d.studentForUser(u.id)?.enrollmentScope.let{it==null||it==StudentEligibility.GROUP_REGULAR}){"تسجيل جهاز الطالب المقيد بمادة يحتاج بروتوكولًا متوافقًا"}
+  if(u.role==Rules.DEPUTY&&grants.any{it.permissionId=="STUDENTS"&&it.subjectId==null})require(d.students(groupId).all{it.enrollmentScope==StudentEligibility.GROUP_REGULAR}){"تفويض دليل الطلاب يتطلب صيغة تحفظ نطاق التسجيل"}
   val teacherId=d.teacherForUser(u.id)?.id
   val week=Rules.week(LocalDate.now())
   // Include current active term and any scoped term, not arbitrary student data for student/teacher.
@@ -77,7 +80,7 @@ internal object EnrollmentCatalog {
   teachers.forEach{v->val uid=v.getString("userId");require(d.user(uid)?.role==Rules.TEACHER)
    if(d.teacherForUser(uid)==null)d.teacher(Teacher(v.getString("id"),uid,g,Rules.name(v.getString("name")),v.getBoolean("active")))
   }
-  students.forEach{v->val uid=v.getString("userId");require(d.user(uid)?.role==Rules.STUDENT)
+  students.forEach{v->val uid=v.getString("userId");require(d.user(uid)?.role==Rules.STUDENT&&!v.has("enrollmentScope")){"صيغة التسجيل لا تدعم نطاق الهوية"}
    d.student(Student(v.getString("id"),uid,g,Rules.name(v.getString("name")),Rules.universityId(v.getString("number")),v.getBoolean("active")))
   }
   require(terms.count{it.getString("status")=="ACTIVE"}<=1)

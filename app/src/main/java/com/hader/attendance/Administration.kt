@@ -45,12 +45,36 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun canApproveSchedule():Boolean=scope(current(),"SCHEDULES")
  fun groupName():String=d.group(current().groupId)?.name.orEmpty()
+ fun regularStudents():List<Student>{val a=requireAccess("STUDENTS");return d.regularStudents(a.groupId)}
+ internal fun regularStudentCount():Int=regularStudents().size
+ internal fun eligibleStudentsForLecture(lectureId:String,at:Long):List<Student> =tx{
+  val a=owner()
+  val lecture=requireNotNull(d.lecture(lectureId));val schedule=requireNotNull(d.schedule(lecture.scheduleId))
+  val subject=ownedSubject(a,lecture.subjectId);val term=termFor(a,schedule.termId)
+  require(subject.termId==term.id)
+  if(schedule.status!="APPROVED"||lecture.status=="CANCELLED"||lecture.eventType!="LECTURE")return@tx emptyList()
+  val assignments=d.lectureAssignments(lectureId)
+  if(assignments.isEmpty()||assignments.any{it.subgroupId==null}&&assignments.any{it.subgroupId!=null})return@tx emptyList()
+  val groups=assignments.mapNotNull{it.subgroupId}.distinct().map{requireNotNull(d.subgroup(it))}
+  val membership=d.membershipHistory(subject.id).groupBy{it.studentId}
+  val subgroupMembership=groups.flatMap{d.subgroupHistory(it.id)}.groupBy{it.studentId}
+  d.students(a.groupId).filter{student->
+   StudentEligibility.eligible(student,d.user(student.userId),subject,term,at,membership[student.id].orEmpty(),groups,subgroupMembership[student.id].orEmpty())
+  }
+ }
+ internal fun activeStudentSubjects(studentId:String):List<Subject> =tx{
+  val a=requireAccess("STUDENTS");val student=ownedStudent(a,studentId);val time=now()
+  d.terms(a.groupId).filter{it.status=="ACTIVE"}.flatMap{d.subjects(it.id)}.filter{subject->
+   val term=requireNotNull(d.term(subject.termId))
+   StudentEligibility.eligible(student,d.user(student.userId),subject,term,time,d.membershipHistory(subject.id))
+  }
+ }
  fun students(q:String=""):List<Student>{val a=requireAccess("STUDENTS");return Rules.sortedNames(d.students(a.groupId).filter{Rules.matches(it.name,it.universityId,q)},{it.name},{it.universityId})}
  fun myStudent():Student?{val a=current();require(a.role==Rules.STUDENT);return d.studentForUser(a.id)}
  fun bindingStatus(userId:String):Boolean{val a=current();require(a.id==userId||a.role==Rules.OWNER||a.role==Rules.DEPUTY&&Rules.allowed(a.role,"STUDENTS",d.delegations(a.id).map{it.permissionId to it.subjectId}));require(d.user(userId)?.groupId==a.groupId);return d.binding(userId)?.active==true&&d.user(userId)?.active==true}
  private fun addStudent(a:User,name:String,number:String,checkDuplicate:Boolean=true):Student {
   val n=Rules.name(name);val no=Rules.universityId(number)
-  require(!checkDuplicate||d.students(a.groupId).none{it.universityId==no}){"رقم جامعي مكرر"}
+  require(!checkDuplicate||d.students(a.groupId).none{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}){"رقم جامعي مكرر"}
   val u=User(id(),a.groupId,n,Rules.STUDENT,null,true,now());d.user(u)
   return Student(id(),u.id,a.groupId,n,no,true).also{d.student(it);audit(a,"CREATE_STUDENT",it.id)}
  }
@@ -58,7 +82,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun updateStudent(sid:String,name:String,number:String,active:Boolean)=tx{
   val a=requireAccess("STUDENTS");val s=requireNotNull(d.student(sid));require(s.groupId==a.groupId)
   val n=Rules.name(name);val no=Rules.universityId(number)
-  require(d.students(a.groupId).none{it.id!=sid&&it.universityId==no}){"رقم جامعي مكرر"}
+  require(d.students(a.groupId).none{it.id!=sid&&StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}){"رقم جامعي مكرر"}
   d.updateStudent(s.copy(name=n,universityId=no,active=active))
   val u=requireNotNull(d.user(s.userId));d.updateUser(u.copy(name=n,active=active))
   // Only the owner may invalidate a device; disabling a bound account requires owner approval.
@@ -157,12 +181,23 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val no=requireNotNull(CandidateRules.proposedId(number)){"أدخل رقمًا جامعيًا متحققًا منه"}
   d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
  }
+ internal fun promoteSubjectCandidate(expected:SubjectCandidate,name:String,number:String,confirmed:Boolean):Student=tx{
+  val a=owner();val item=checkedSubjectCandidate(a,expected)
+  require(confirmed){"يلزم تأكيد الهوية والعضوية"}
+  val row=CandidateRules.verified(name,number)
+  require(d.students(a.groupId).none{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(row.number)}){"رقم موجود أو ملتبس؛ استخدم الربط بهوية موجودة"}
+  val st=insertReviewedStudents(a,expected.scope,listOf(row),StudentEligibility.SUBJECT_ONLY).single()
+  setSubjectMember(expected.subject.id,st.id,expected.type)
+  require(d.updateCandidateItem(item.copy(resolution="PROMOTED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=st.id))==1)
+  audit(a,"SUBJECT_CANDIDATE_PROMOTE",item.id)
+  st
+ }
  internal fun resolveSubjectCandidate(expected:SubjectCandidate,studentId:String,number:String,confirmed:Boolean)=tx{
   val a=owner();val item=checkedSubjectCandidate(a,expected)
   require(confirmed){"تأكيد الهوية والعضوية مطلوب"}
   val no=requireNotNull(CandidateRules.proposedId(number))
   val matches=d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
-  val st=requireNotNull(matches.singleOrNull()){"الرقم غير موجود أو ملتبس؛ لا يمكن إنشاء طالب مجموعة من كشف مادة"}
+  val st=requireNotNull(matches.singleOrNull()){"الرقم غير موجود أو ملتبس؛ استخدم الاعتماد الصريح لهوية مقيدة بمادة عند التحقق"}
   require(st.id==studentId&&st.active){"السجل غير صالح للربط"}
   val sid=expected.subject.id
   val open=d.membershipHistory(sid).filter{it.studentId==st.id&&it.validUntil==null}
@@ -310,7 +345,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   insertReviewedStudents(requireAccess("STUDENTS"),scope,rows).size
  }
  // Caller owns the enclosing transaction, including batch history and its audit if applicable.
- private fun insertReviewedStudents(a:User,scope:ImportScope,rows:List<ImportRow>):List<Student>{
+ private fun insertReviewedStudents(a:User,scope:ImportScope,rows:List<ImportRow>,enrollmentScope:String=StudentEligibility.GROUP_REGULAR):List<Student>{
+  require(enrollmentScope in setOf(StudentEligibility.GROUP_REGULAR,StudentEligibility.SUBJECT_ONLY))
   require(a.id==scope.actorId&&a.groupId==scope.groupId){"تغير الحساب أو المجموعة؛ أعد المعاينة"}
   require(rows.size in 1..5000)
   val existing=d.students(a.groupId).map{it.universityId}.toSet()
@@ -322,7 +358,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   rows.forEach{ row->
    val name=Rules.name(row.name);val number=Rules.universityId(row.number)
    val user=User(id(),a.groupId,name,Rules.STUDENT,null,true,now())
-   val student=Student(id(),user.id,a.groupId,name,number,true)
+   val student=Student(id(),user.id,a.groupId,name,number,true,enrollmentScope)
    users.add(user);students.add(student);audits.add(AuditLog(id(),a.id,"CREATE_STUDENT",student.id,"",now()))
   }
   d.bulkStudentUsers(users)
@@ -332,8 +368,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun importStudents(rows:List<ImportRow>)=tx{
   val a=requireAccess("STUDENTS");require(rows.size in 1..5000)
-  val used=d.students(a.groupId).map{it.universityId}.toMutableSet()
-  rows.forEach{Rules.name(it.name);require(used.add(Rules.universityId(it.number))){"رقم جامعي مكرر"}}
+  val used=d.students(a.groupId).map{StudentReviewRules.idKey(it.universityId)}.toMutableSet()
+  rows.forEach{Rules.name(it.name);require(used.add(StudentReviewRules.idKey(Rules.universityId(it.number)))){"رقم جامعي مكرر"}}
   rows.forEach{addStudent(a,it.name,it.number,false)};rows.size
  }
  private fun catalogPermission(kind:DraftKind)=when(kind){
@@ -472,7 +508,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun setSubgroupMember(gid:String,sid:String,include:Boolean)=tx{
   val a=owner();val g=ownedSubgroup(a,gid,true);val s=ownedStudent(a,sid)
-  require(g.active&&(!include||s.active))
+  require(g.active&&(!include||s.active&&s.enrollmentScope==StudentEligibility.GROUP_REGULAR)){"المجموعة الفرعية مخصصة للطلاب المنتظمين"}
   val history=d.subgroupHistory(gid).filter{it.studentId==sid}
   val open=history.singleOrNull{it.validUntil==null}
   if(include){require(open==null){"الطالب مسجل بالفعل"};d.studentSubgroup(StudentSubgroup(sid,gid,nextBoundary(history.map{it.validUntil?:it.validFrom}),null))}
@@ -640,6 +676,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val j=org.json.JSONObject(identity.decryptGrant(key,parts[2],parts[3],parts[4],parts[0]))
   require(j.getString("kind")==parts[0]&&j.getString("ownerKey")==key&&j.getString("key")==identity.publicKey&&j.getString("challenge")==expectedChallenge&&expectedChallenge.isNotBlank()&&now()<j.getLong("expires")){"التفويض غير صالح لهذا الجهاز"}
   val role=j.getString("role");require(role in listOf(Rules.STUDENT,Rules.TEACHER,Rules.DEPUTY))
+  require(!j.has("enrollmentScope")){"صيغة التسجيل الحالية لا تدعم نطاق الهوية"}
   val g=StudyGroup(j.getString("group"),Rules.name(j.getString("groupName")),key,now())
   d.roles(Rules.roles.map(::Role));d.permissions(Rules.permissions.map(::Permission));d.group(g)
   val u=User(j.getString("user"),g.id,Rules.name(j.getString("name")),role,identity.publicKey,true,now());d.user(u)

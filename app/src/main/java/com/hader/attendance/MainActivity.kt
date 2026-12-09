@@ -304,11 +304,12 @@ class MainActivity:Activity(){
   button("حفظ قالب PDF للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.PDF)}
   button("تعيين أعمدة كشف الطلاب"){chooseStudentMappingSource()}
   button("المرشحون غير المعتمدين"){candidateDrafts()}
-  listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
-   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
+  listRows(items.map{it.name+" • "+it.universityId+(if(it.enrollmentScope==StudentEligibility.SUBJECT_ONLY)" • مقيد بمواد" else "")+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
+   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز","المواد المؤهل لها")else listOf("تعديل البيانات","تغيير حالة الحساب","المواد المؤهل لها")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
     1->confirm("تغيير حالة الحساب دون حذف السجلات؟"){work({service.updateStudent(s.id,s.name,s.universityId,!s.active)}){students(query)}}
-    2->enroll(s.userId)
+    2->if(role==Rules.OWNER)enroll(s.userId)else work({service.activeStudentSubjects(s.id)}){showText("المواد المؤهل لها",it.joinToString("\n"){sub->sub.name}.ifEmpty{"لا توجد مواد مؤكدة"})}
+    4->work({service.activeStudentSubjects(s.id)}){showText("المواد المؤهل لها",it.joinToString("\n"){sub->sub.name}.ifEmpty{"لا توجد مواد مؤكدة"})}
     3->work({service.signedRevocations(s.userId)}){showText("سجلات الإلغاء الموقعة",it.joinToString("\n\n").ifEmpty{"لا يوجد إلغاء"})}
    }}
   }
@@ -804,7 +805,7 @@ class MainActivity:Activity(){
  private fun subgroupMembers(tid:String,gid:String):Unit=work({service.subgroupMembers(gid)}){items->
   screen("طلاب المجموعة الفرعية",Route(Page.SUBGROUP_MEMBERS,term=tid,id=gid))
   note("عدد المسجلين: "+items.size)
-  button("إضافة طالب للمجموعة"){work({service.students().filter{it.active&&items.none{m->m.id==it.id}}}){ss->choose("اختر الطالب",ss.map{it.name+" • "+it.universityId}){i->
+  button("إضافة طالب للمجموعة"){work({service.regularStudents().filter{it.active&&items.none{m->m.id==it.id}}}){ss->choose("اختر الطالب",ss.map{it.name+" • "+it.universityId}){i->
    confirm("إضافة الطالب المحدد؟"){work({service.setSubgroupMember(gid,ss[i].id,true)}){subgroupMembers(tid,gid)}}
   }}}
   listRows(items.map{it.name+" • "+it.universityId}){i->confirm("إنهاء العضوية مع حفظ التاريخ؟"){work({service.setSubgroupMember(gid,items[i].id,false)}){subgroupMembers(tid,gid)}}}
@@ -857,7 +858,7 @@ class MainActivity:Activity(){
    if(i==0)form("بحث",listOf("الاسم أو الرقم أو الصف" to query)){showSubjectCandidates(tid,sid,it[0])}
    else{
     val candidate=items[i-1];val item=candidate.item
-    choose("مراجعة هوية مرشح المادة",listOf("تصحيح البيانات","ربط بطالب موجود","رفض المرشح")){action->
+    choose("مراجعة هوية مرشح المادة",listOf("تصحيح البيانات","ربط بطالب موجود","رفض المرشح","اعتماد هوية مقيدة بمادة")){action->
      when(action){
       0->form("تصحيح الهوية",listOf("الاسم" to item.candidateName.orEmpty(),"الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
        work({service.editSubjectCandidate(candidate,v[0],v[1])}){showSubjectCandidates(tid,sid,query)}
@@ -873,6 +874,11 @@ class MainActivity:Activity(){
        }
       }
       2->confirm("رفض المرشح ومسح بيانات هويته؟"){work({service.rejectSubjectCandidate(candidate,true)}){showSubjectCandidates(tid,sid,query)}}
+      3->form("هوية مقيدة بمادة",listOf("الاسم المتحقق منه" to item.candidateName.orEmpty(),"الرقم الجامعي المتحقق منه" to item.candidateNumber.orEmpty())){v->
+       confirm("هل تحققت من الهوية؟ اعتماد طالب مقيد بهذه المادة فقط دون تسجيل مجموعة أو جهاز. تسجيل جهازه معلق إلى حين توفر صيغة متوافقة."){
+        work({service.promoteSubjectCandidate(candidate,v[0],v[1],true)}){showSubjectCandidates(tid,sid,query)}
+       }
+      }
      }
     }
    }
