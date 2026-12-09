@@ -2,21 +2,22 @@ name: HADER T004-E Schema5 and PR9 isolated integration
 
 on:
   push:
-    branches: ['qa/t004-e-schema5-pr9-dual-api-20261209']
+    branches: ['qa/t004-e-schema5-pr9-dual-api-20261209', 'integration/t004-schema5-owner-size-20261209']
 
 permissions:
   contents: read
 
 concurrency:
-  group: hader-t004-e-schema5-pr9-dual-api
-  cancel-in-progress: true
+  group: hader-t004-e-schema5-pr9-dual-api-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   regression:
     if: >-
       github.repository == 'hamamalquradi-afk/HADER' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/qa/t004-e-schema5-pr9-dual-api-20261209'
+      (github.ref == 'refs/heads/qa/t004-e-schema5-pr9-dual-api-20261209' ||
+       github.ref == 'refs/heads/integration/t004-schema5-owner-size-20261209')
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -128,6 +129,13 @@ jobs:
               (roster, "mappedRoster500Third"),
               (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
               (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
+              (p2, "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              (p2, "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              (p2, "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              (p2, "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              (roster, "mappedXlsxRoster500First"),
+              (roster, "mappedXlsxRoster500Second"),
+              (roster, "mappedXlsxRoster500Third"),
               (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
               (p2, "migrationPreservesVersionOne"),
               (p2, "scopedEnrollmentV4RoundTripAndProjection"),
@@ -161,7 +169,7 @@ jobs:
           if any(r["db_bytes"] <= 0 or r["journal"].lower() in {"memory", "off"} for r in rows):
               raise SystemExit("Missing durable file-backed evidence")
           commits = [r["commit_ms"] for r in rows]
-          print(json.dumps({"environment": "hosted emulator", "samples": rows, "target_ms": 5000, "median_commit_ms": median(commits), "all_samples_under_target": max(commits) < 5000}, indent=2))
+          print(json.dumps({"environment": "hosted emulator", "samples": rows, "target_ms": 5000, "median_commit_ms": median(commits), "all_samples_under_target": max(commits) <= 5000, "measurement_status": "WITHIN_PROPOSED_TARGET" if max(commits) <= 5000 else "PROPOSED_TARGET_MISSED", "performance_acceptance": "NOT_ESTABLISHED: synthetic service timing only; end-to-end and physical-device evidence required"}, indent=2))
           PY
       - name: Archive only synthetic test reports and metadata
         if: ${{ always() }}

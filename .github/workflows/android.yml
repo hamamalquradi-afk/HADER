@@ -214,8 +214,8 @@ jobs:
           (cd dist && sha256sum HADER-V0.2.1-debug.apk | tee SHA256SUMS)
           apk_size=$(stat -c '%s' "$out")
           printf 'APK size: %s bytes\n' "$apk_size" | tee dist/apk-size.txt
-          if (( apk_size < 1 || apk_size > 8000000 )); then
-            echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
+          if (( apk_size < 1 )); then
+            echo "::error::APK is empty"
             exit 1
           fi
       - name: Upload TEST-ONLY APK
@@ -472,8 +472,8 @@ jobs:
           (cd delivery && sha256sum HADER-V0.2.1-stable-test.apk | tee SHA256SUMS)
           apk_size=$(stat -c '%s' delivery/HADER-V0.2.1-stable-test.apk)
           printf 'APK size: %s bytes\n' "$apk_size" | tee delivery/apk-size.txt
-          if (( apk_size < 1 || apk_size > 8000000 )); then
-            echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
+          if (( apk_size < 1 )); then
+            echo "::error::APK is empty"
             exit 1
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -57,7 +57,7 @@ apk=app/build/outputs/apk/debug/app-debug.apk
 testapk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 test -s "$apk"
 test -s "$testapk"
-test "$(stat -c '%s' "$apk")" -le 8000000
+
 tools="$ANDROID_HOME/build-tools/35.0.0"
 "$tools/aapt" dump badging "$apk" > draft-qa/apk-badging.txt
 grep -F "package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" draft-qa/apk-badging.txt

@@ -67,7 +67,7 @@ jobs:
           new_metadata=$("$bt/aapt" dump badging "$new")
           grep -Fq "package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" <<< "$old_metadata"
           grep -Fq "package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" <<< "$new_metadata"
-          test "$(wc -c < "$new")" -le 8000000
+          test -s "$new"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm

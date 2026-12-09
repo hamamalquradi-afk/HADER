@@ -119,7 +119,7 @@ jobs:
           Path("schedule-qa/roster-disk-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           PY
           apk=app/build/outputs/apk/debug/app-debug.apk
-          test "$(wc -c < "$apk")" -le 8000000
+          test -s "$apk"
           sha256sum "$apk" > schedule-qa/apk-sha256.txt
           wc -c "$apk" > schedule-qa/apk-bytes.txt
       - name: Archive reports, not APKs

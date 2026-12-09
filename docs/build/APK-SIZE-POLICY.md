@@ -13,8 +13,8 @@ Adopted by HADER-P01-T002 (2026-12-04). Applies to all remaining approved work i
 - Preserve approved functionality, security and stability. Do not remove essential features to hit a size target.
 - Avoid premature optimizations that jeopardize the current debug build.
 
-## Engineering targets (estimates, not guarantees)
-Final Release APK: 3–8 MB; installed app: 8–20 MB. Seek the smallest feasible footprint without compromising requirements. Debug and release sizes are not directly comparable.
+## Owner amendment — 2026-12-09 (effective immediately)
+The owner explicitly removes the 8,000,000-byte APK acceptance ceiling and authorizes additional necessary, maintained dependencies when they improve delivery, quality or stability. No replacement numerical APK ceiling is imposed. Historical size targets and caps below describe past decisions only, not current gates. Continue byte/MB/MiB measurement, variant/signature distinction, dependency/ABI impact review, and installed-size reporting on real devices. Preserve nonempty APK, integrity, signing, functional, security, accuracy, offline, data, input-file and memory/resource limits. Size review remains a reporting and engineering-review requirement; size alone does not block acceptance. Debug and release sizes are not directly comparable.
 
 ## Baseline measurement
 | Phase | Version | Variant | APK bytes | MB | Installed size | Evidence |
