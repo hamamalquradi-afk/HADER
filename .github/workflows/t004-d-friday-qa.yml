@@ -1,0 +1,67 @@
+name: HADER T004-D Friday reminder permission QA
+on:
+  push:
+    branches: ['qa/t004-d-friday-reminder-20261209']
+permissions:
+  contents: read
+concurrency:
+  group: hader-t004d-friday-reminder
+  cancel-in-progress: false
+jobs:
+  friday-reminder:
+    if: >-
+      github.repository == 'hamamalquradi-afk/HADER' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/qa/t004-d-friday-reminder-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - name: Build DEBUG synthetic QA and verify clock math
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p friday-qa
+          git rev-parse HEAD 'HEAD^{tree}' > friday-qa/git-revision.txt
+          bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain -PhaderFridayQa=true :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests com.hader.attendance.FridayClockQaTest
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Exercise real notification manager in synthetic app
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: true
+          script: bash .github/scripts/t004-d-friday-qa.sh ${{ matrix.api }}
+      - name: Archive synthetic result text and JVM XML
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-T004D-friday-API${{ matrix.api }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            friday-qa/*.txt
+            app/build/test-results/testDebugUnitTest/TEST-com.hader.attendance.FridayClockQaTest.xml

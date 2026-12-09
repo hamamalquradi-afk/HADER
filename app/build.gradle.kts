@@ -13,6 +13,9 @@ android {
     if (providers.gradleProperty("haderStableUpdateQa").orNull == "true") {
         sourceSets.getByName("androidTest").java.srcDir("src/stableUpdateTest/java")
     }
+    if (providers.gradleProperty("haderFridayQa").orNull == "true") {
+        sourceSets.getByName("androidTest").java.srcDir("src/fridayQaTest/java")
+    }
 }
 kapt { arguments { arg("room.schemaLocation", "$projectDir/schemas") } }
 dependencies {
