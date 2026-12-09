@@ -307,6 +307,47 @@ class PhaseTwoAndroidTest {
   assertEquals("00001",regularDevice.myStudent()!!.universityId)
   sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
  }
+ @Test fun historicalEnrollmentV5DirectoryAndSnapshots(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Historical teacher")
+  val subject=svc.addSubject(term.id,teacher.id,"Historical subject")
+  svc.setMembershipMode(subject.id,"EXPLICIT")
+  val draft=svc.prepareSubjectCandidateReview(subject.id,"CARRYOVER","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2))
+  val st=svc.promoteSubjectCandidate(svc.subjectCandidates(subject.id).single(),"Synthetic","00042",true)
+  val regular=svc.addStudent("Regular","00001")
+  val week=Rules.week(LocalDate.now());val s=svc.newSchedule(term.id,week,false)
+  val l=svc.putLecture(s.id,null,subject.id,week,480,540,"Historical room","SCHEDULED")
+  svc.approve(s.id)
+  val source=db.dao();val original=source.schedule(s.id)!!;val originalLecture=source.lecture(l.id)!!;val assignment=source.lectureAssignments(l.id).single()
+  svc.updateTeacher(teacher.id,"Renamed teacher");svc.updateSubject(subject.id,teacher.id,"Renamed subject",true)
+  val deputy=svc.createDeputy("Directory",setOf("STUDENTS","SCHEDULES"))
+  val (remote,device)=other();val target=extraDbs.last().dao()
+  val ctx=svc.challengeText(deputy.id,historical=true);val p=remote.proof(ctx).split("|")
+  assertTrue(p[3].startsWith("v5:"))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],p[3].replace("v5:","v3:"),false)}
+  val token=svc.approveDevice(p[0],p[1],p[2],p[3],false);val parts=token.split("|")
+  val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
+  fun malformed(change:(org.json.JSONObject)->Unit):String{
+   val j=org.json.JSONObject(plain);change(j)
+   val encrypted=DeviceIdentity.encryptGrant(key.publicKey,device.publicKey,device.encryptionKey,j.toString(),"HADER-GRANT-v5")
+   return encrypted+"|"+key.sign(encrypted)
+  }
+  fun reject(value:String){assertThrows(Exception::class.java){remote.acceptGrant(value,p[0],svc.ownerFingerprint(),ctx)};assertNull(remote.actor());assertNull(target.group(st.groupId))}
+  reject(token+"x")
+  reject(malformed{it.getJSONObject("catalog").getJSONArray("students").getJSONObject(0).put("enrollmentScope","INVALID")})
+  reject(malformed{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).remove("teacherLabelSnapshot")})
+  reject(malformed{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).put("roomId","foreign")})
+  remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)
+  assertEquals(original,target.schedule(s.id));assertEquals(originalLecture,target.lecture(l.id));assertEquals(assignment,target.lectureAssignments(l.id).single())
+  assertEquals(source.room(assignment.roomId!!),target.room(assignment.roomId!!))
+  assertEquals(StudentEligibility.SUBJECT_ONLY,target.student(st.id)!!.enrollmentScope)
+  assertEquals(StudentEligibility.GROUP_REGULAR,target.student(regular.id)!!.enrollmentScope)
+  assertEquals(source.membershipHistory(subject.id),target.membershipHistory(subject.id))
+  assertFalse(remote.canManage("TEACHERS"))
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)}
+  val (legacy,_)=other();val lp=legacy.proof(svc.challengeText(deputy.id,true)).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(lp[0],lp[1],lp[2],lp[3],true)}
+ }
  @Test fun scopedEnrollmentV4RoundTripAndProjection(){
   val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
   val first=svc.addSubject(term.id,teacher.id,"First");val second=svc.addSubject(term.id,teacher.id,"Second")

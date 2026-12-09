@@ -704,31 +704,34 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun approveDevice(challengeId:String,key:String,encryptionKey:String,proof:String,allowReplacement:Boolean,expectedUser:String?=null)=tx{
   val a=owner();val c=requireNotNull(d.challenge(challengeId));val u=requireNotNull(d.user(c.userId))
   require((expectedUser==null||expectedUser==u.id)&&u.groupId==a.groupId&&u.active&&u.role!=Rules.OWNER&&!c.consumed&&now()<c.expiresAt)
-  val scoped=proof.startsWith("v4:")
-  val advanced=scoped||proof.startsWith("v3:")
+  val historical=proof.startsWith("v5:")
   val student=d.studentForUser(u.id)
+  val scoped=proof.startsWith("v4:")||historical&&student?.enrollmentScope==StudentEligibility.SUBJECT_ONLY
+  val advanced=historical||scoped||proof.startsWith("v3:")
   require(if(scoped)u.role==Rules.STUDENT&&student?.enrollmentScope==StudentEligibility.SUBJECT_ONLY&&student.active&&student.groupId==a.groupId else student?.enrollmentScope!=StudentEligibility.SUBJECT_ONLY){"نطاق التسجيل يحتاج بروتوكولًا متوافقًا"}
   val message=when{
+   historical->"HADER-ENROLL-v5|"+a.groupId+"|"+u.id+"|"+c.id+"|"+c.nonce+"|"+c.expiresAt+"|"+key+"|"+encryptionKey
    scoped->"HADER-ENROLL-v4|"+a.groupId+"|"+u.id+"|"+c.id+"|"+c.nonce+"|"+c.expiresAt+"|"+key+"|"+encryptionKey
    else->(if(advanced)"HADER-ENROLL-v3|" else "HADER-ENROLL-v1|")+a.groupId+"|"+u.id+"|"+c.id+"|"+c.nonce+"|"+key+"|"+encryptionKey
   }
-  require(DeviceIdentity.verify(key,message,when{scoped->proof.removePrefix("v4:");advanced->proof.removePrefix("v3:");else->proof})){"إثبات الجهاز غير صالح"}
-  val grantVersion=when{scoped->"HADER-GRANT-v4";advanced->"HADER-GRANT-v3";else->"HADER-GRANT-v2"}
+  require(DeviceIdentity.verify(key,message,when{historical->proof.removePrefix("v5:");scoped->proof.removePrefix("v4:");advanced->proof.removePrefix("v3:");else->proof})){"إثبات الجهاز غير صالح"}
+  val grantVersion=when{historical->"HADER-GRANT-v5";scoped->"HADER-GRANT-v4";advanced->"HADER-GRANT-v3";else->"HADER-GRANT-v2"}
   val issuedAt=now()
   val old=d.binding(u.id);require(old==null||allowReplacement){"يلزم اعتماد تغيير الجهاز"}
   val revision=(old?.revision?:0)+1
   val payload=org.json.JSONObject().apply{
    put("kind",grantVersion);put("group",a.groupId);put("groupName",requireNotNull(d.group(a.groupId)).name)
    put("ownerKey",identity.publicKey);put("user",u.id);put("name",u.name);put("role",u.role);put("key",key)
-   put("revision",revision);put("challenge",c.id);put("expires",if(scoped)minOf(c.expiresAt,issuedAt+600000)else issuedAt+600000)
-   if(scoped){
-    put("enrollmentScope",StudentEligibility.SUBJECT_ONLY);put("ownerUser",a.id)
+   put("revision",revision);put("challenge",c.id);put("expires",if(scoped||historical)minOf(c.expiresAt,issuedAt+600000)else issuedAt+600000)
+   if(scoped||historical){
+    if(u.role==Rules.STUDENT)put("enrollmentScope",requireNotNull(student).enrollmentScope)
+    put("ownerUser",a.id)
     put("challengeNonce",c.nonce);put("challengeExpires",c.expiresAt);put("recipientEncryptionKey",encryptionKey)
    }
    d.studentForUser(u.id)?.let{put("profileId",it.id);put("number",it.universityId)}
    d.teacherForUser(u.id)?.let{put("profileId",it.id)}
    put("permissions",org.json.JSONArray(d.delegations(u.id).map{g->org.json.JSONObject().apply{put("permission",g.permissionId);put("subject",g.subjectId?:org.json.JSONObject.NULL)}}))
-   put("catalog",EnrollmentCatalog.export(d,a.groupId,u,advanced,scoped,issuedAt))
+   put("catalog",EnrollmentCatalog.export(d,a.groupId,u,advanced,scoped,issuedAt,historical))
   }
   val grant=DeviceIdentity.encryptGrant(identity.publicKey,key,encryptionKey,payload.toString(),grantVersion)
   require(grant.length<2_000_000){"ملف التسجيل كبير جدًا"}
@@ -741,38 +744,41 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   grant+"|"+signed
  }
  fun ownerFingerprint():String {owner();return fingerprint(identity.publicKey)}
- fun challengeText(userId:String,advanced:Boolean=false,scoped:Boolean=false):String=tx{
+ fun challengeText(userId:String,advanced:Boolean=false,scoped:Boolean=false,historical:Boolean=false):String=tx{
   val a=owner()
   if(scoped)require(d.studentForUser(userId)?.let{it.groupId==a.groupId&&it.active&&it.enrollmentScope==StudentEligibility.SUBJECT_ONLY}==true){"V4 مخصص للطالب المقيد بمادة"}
   val c=challenge(userId)
-  (listOf(a.groupId,c.userId,c.id,c.nonce)+when{scoped->listOf("CATALOG-v4",c.expiresAt.toString());advanced->listOf("CATALOG-v3");else->emptyList()}).joinToString("|")
+  (listOf(a.groupId,c.userId,c.id,c.nonce)+when{historical->listOf("CATALOG-v5",c.expiresAt.toString());scoped->listOf("CATALOG-v4",c.expiresAt.toString());advanced->listOf("CATALOG-v3");else->emptyList()}).joinToString("|")
  }
  fun proof(challenge:String):String {
   require(actor()==null&&challenge.length<1000);val p=challenge.trim().split("|")
+  val historical=p.size==6&&p[4]=="CATALOG-v5"
   val scoped=p.size==6&&p[4]=="CATALOG-v4"
-  require((p.size==4||p.size==5&&p[4]=="CATALOG-v3"||scoped)&&p.all{it.isNotBlank()}){"صيغة تحدي غير مدعومة"}
-  if(scoped)require(now()<(p[5].toLongOrNull()?:0L)){"انتهت صلاحية التحدي"}
+  require((p.size==4||p.size==5&&p[4]=="CATALOG-v3"||scoped||historical)&&p.all{it.isNotBlank()}){"صيغة تحدي غير مدعومة"}
+  if(scoped||historical)require(now()<(p[5].toLongOrNull()?:0L)){"انتهت صلاحية التحدي"}
   val advanced=p.size==5
-  val msg=when{scoped->"HADER-ENROLL-v4|"+p.take(4).joinToString("|")+"|"+p[5];advanced->"HADER-ENROLL-v3|"+p.take(4).joinToString("|");else->"HADER-ENROLL-v1|"+p.take(4).joinToString("|")}+"|"+identity.publicKey+"|"+identity.encryptionKey
-  return p[2]+"|"+identity.publicKey+"|"+identity.encryptionKey+"|"+(when{scoped->"v4:";advanced->"v3:";else->""})+identity.sign(msg)
+  val msg=when{historical->"HADER-ENROLL-v5|"+p.take(4).joinToString("|")+"|"+p[5];scoped->"HADER-ENROLL-v4|"+p.take(4).joinToString("|")+"|"+p[5];advanced->"HADER-ENROLL-v3|"+p.take(4).joinToString("|");else->"HADER-ENROLL-v1|"+p.take(4).joinToString("|")}+"|"+identity.publicKey+"|"+identity.encryptionKey
+  return p[2]+"|"+identity.publicKey+"|"+identity.encryptionKey+"|"+(when{historical->"v5:";scoped->"v4:";advanced->"v3:";else->""})+identity.sign(msg)
  }
  fun acceptGrant(token:String,expectedChallenge:String,expectedFingerprint:String,expectedContext:String?=null)=tx{
   require(actor()==null&&token.length<2_000_000)
-  val parts=token.trim().split("|");require(parts.size==6&&parts[0] in setOf("HADER-GRANT-v2","HADER-GRANT-v3","HADER-GRANT-v4")){"إصدار تسجيل غير مدعوم"}
-  val scoped=parts[0]=="HADER-GRANT-v4"
-  val advanced=scoped||parts[0]=="HADER-GRANT-v3"
+  val parts=token.trim().split("|");require(parts.size==6&&parts[0] in setOf("HADER-GRANT-v2","HADER-GRANT-v3","HADER-GRANT-v4","HADER-GRANT-v5")){"إصدار تسجيل غير مدعوم"}
+  val historical=parts[0]=="HADER-GRANT-v5"
+  val legacyScoped=parts[0]=="HADER-GRANT-v4"
+  val advanced=historical||legacyScoped||parts[0]=="HADER-GRANT-v3"
   val context=expectedContext?.trim()?.split("|")
-  require(scoped==(context?.getOrNull(4)=="CATALOG-v4")){"إصدار التفويض لا يطابق التحدي"}
+  require(legacyScoped==(context?.getOrNull(4)=="CATALOG-v4")&&historical==(context?.getOrNull(4)=="CATALOG-v5")){"إصدار التفويض لا يطابق التحدي"}
   val key=parts[1]
   require(key.length<=512&&fingerprint(key).equals(expectedFingerprint.replace(" ","").trim(),true)&&DeviceIdentity.verify(key,parts.take(5).joinToString("|"),parts[5])){"توقيع المندوب أو بصمته غير صحيح"}
   val j=org.json.JSONObject(identity.decryptGrant(key,parts[2],parts[3],parts[4],parts[0]))
   require(j.getString("kind")==parts[0]&&j.getString("ownerKey")==key&&j.getString("key")==identity.publicKey&&j.getString("challenge")==expectedChallenge&&expectedChallenge.isNotBlank()&&now()<j.getLong("expires")){"التفويض غير صالح لهذا الجهاز"}
   val role=j.getString("role");require(role in listOf(Rules.STUDENT,Rules.TEACHER,Rules.DEPUTY))
   val acceptedAt=now()
-  if(scoped){
+  val scoped=legacyScoped||historical&&role==Rules.STUDENT&&j.optString("enrollmentScope")==StudentEligibility.SUBJECT_ONLY
+  if(scoped||historical){
    val ctx=requireNotNull(context)
    require(ctx.size==6&&ctx.all{it.isNotBlank()}&&ctx[2]==expectedChallenge&&ctx[0]==j.getString("group")&&ctx[1]==j.getString("user")&&ctx[3]==j.getString("challengeNonce")&&ctx[5].toLongOrNull()==j.getLong("challengeExpires")&&acceptedAt<j.getLong("challengeExpires")&&j.getLong("expires")<=j.getLong("challengeExpires")){"سياق التسجيل غير مطابق"}
-   require(role==Rules.STUDENT&&j.getString("enrollmentScope")==StudentEligibility.SUBJECT_ONLY&&j.getString("ownerUser").isNotBlank()&&j.getString("ownerUser")!=j.getString("user")&&j.getString("recipientEncryptionKey")==identity.encryptionKey&&j.getLong("revision")>0){"نطاق هوية غير مصرح به"}
+   require((if(legacyScoped)role==Rules.STUDENT&&j.getString("enrollmentScope")==StudentEligibility.SUBJECT_ONLY else if(role==Rules.STUDENT)j.getString("enrollmentScope") in setOf(StudentEligibility.SUBJECT_ONLY,StudentEligibility.GROUP_REGULAR) else !j.has("enrollmentScope"))&&j.getString("ownerUser").isNotBlank()&&j.getString("ownerUser")!=j.getString("user")&&j.getString("recipientEncryptionKey")==identity.encryptionKey&&j.getLong("revision")>0){"نطاق هوية غير مصرح به"}
   }else require(!j.has("enrollmentScope")){"صيغة التسجيل الحالية لا تدعم نطاق الهوية"}
   val g=StudyGroup(j.getString("group"),Rules.name(j.getString("groupName")),key,now())
   d.roles(Rules.roles.map(::Role));d.permissions(Rules.permissions.map(::Permission));d.group(g)
@@ -787,7 +793,9 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(u.role==Rules.DEPUTY||perms.length()==0)
   require(perms.length()<=5000)
   val fullRoster=(0 until perms.length()).any{i->val x=perms.getJSONObject(i);x.getString("permission")=="STUDENTS"&&x.isNull("subject")}
-  EnrollmentCatalog.install(d,g.id,u,j.getJSONObject("catalog"),advanced,fullRoster,scoped,acceptedAt)
+  val permissionPairs=(0 until perms.length()).map{i->val x=perms.getJSONObject(i);x.getString("permission") to if(x.isNull("subject"))null else x.getString("subject")}
+  if(historical)require(permissionPairs.distinct().size==permissionPairs.size&&permissionPairs.all{(p,s)->p in Rules.permissions&&(s==null||p in listOf("SUBJECTS","SCHEDULES"))})
+  EnrollmentCatalog.install(d,g.id,u,j.getJSONObject("catalog"),advanced,fullRoster,scoped,acceptedAt,historical,permissionPairs)
   for(i in 0 until perms.length()){
    val grant=perms.getJSONObject(i);val perm=grant.getString("permission")
    val sub=if(grant.isNull("subject"))null else grant.getString("subject")
