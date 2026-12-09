@@ -9,3 +9,5 @@ dependencyResolutionManagement {
 }
 rootProject.name="HaderImportSpike"
 include(":probe")
+
+include(":paddle")
