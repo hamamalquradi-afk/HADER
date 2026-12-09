@@ -208,7 +208,14 @@ class NativeUiAcceptanceTest {
    text("الانضمام إلى مجموعة موجودة")
    click("إنشاء مجموعة دراسية جديدة")
    enter(0,"QA Group");enter(1,"QA Owner");click("حفظ")
-   click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"00007");click("حفظ")
+   click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"");click("حفظ")
+   text("تعذر التنفيذ");click("حسنًا")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="طالب اصطناعي"}
+   activity=recreate(activity)
+   text("طالب جديد")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="طالب اصطناعي"}
+   enter(1,"00007");click("حفظ")
+   text("عدد النتائج: 1")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("بحث بالاسم أو الرقم");enter(0,"00007");click("حفظ")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}

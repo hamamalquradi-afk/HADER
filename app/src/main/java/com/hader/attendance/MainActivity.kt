@@ -55,11 +55,27 @@ class MainActivity:Activity(){
  private var actorId:String?=null
  private var restoring=false
  private var platformBack:Any?=null
- private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean)
+ private data class StudentFormDraft(val route:Route,val actorId:String,val values:List<String>)
+ private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean,val studentDraft:StudentFormDraft?)
+ private var pendingStudentDraft:StudentFormDraft?=null
+ private var studentDraftReader:(()->StudentFormDraft?)?=null
+ private var activeFormDialog:AlertDialog?=null
+ private class FormSubmission(val dialog:AlertDialog,val edits:List<EditText>){
+  var started=false
+  fun pending(value:Boolean){
+   edits.forEach{it.isEnabled=!value}
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=!value
+   dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=!value
+   dialog.setCancelable(!value)
+   dialog.setCanceledOnTouchOutside(!value)
+  }
+ }
+ private var formSubmission:FormSubmission?=null
  @Suppress("DEPRECATION")
  override fun onRetainNonConfigurationInstance():Any{
   capturePosition()
-  return RetainedNav(actorId,navigation.retainedEntries(),navigation.current.route.page==Page.IMPORT_PREVIEW)
+  return RetainedNav(actorId,navigation.retainedEntries(),navigation.current.route.page==Page.IMPORT_PREVIEW,
+    if(busy)null else studentDraftReader?.invoke())
  }
  private fun capturePosition(){
   if(displayed!=navigation.current.route)return
@@ -169,10 +185,12 @@ class MainActivity:Activity(){
    if(entries.isEmpty())home()
    else{
     try{
-     navigation.restore(entries,inMemory=retained!=null);displayed=null;restoring=true;renderRoute(navigation.current.route)
+     navigation.restore(entries,inMemory=retained!=null);displayed=null;restoring=true
+      pendingStudentDraft=retained?.studentDraft?.takeIf{it.actorId==u?.id&&it.route==navigation.current.route&&it.route.page==Page.STUDENTS}
+      renderRoute(navigation.current.route)
      if(retained?.discardedPreview==true)Toast.makeText(this,"لم تُحفظ معاينة الاستيراد؛ اختر الملف مجددًا",Toast.LENGTH_LONG).show()
     }
-    catch(_:Exception){restoring=false;home()}
+    catch(_:Exception){pendingStudentDraft=null;restoring=false;home()}
    }
   }
  }
@@ -187,7 +205,7 @@ class MainActivity:Activity(){
   val t=LocalDate.now().toString()+"|"+java.time.ZoneId.systemDefault().id
   if(lastTemporal!=t){lastTemporal=t;if(!busy)temporalRefresh?.invoke()}
  }
- override fun onDestroy(){worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
+ override fun onDestroy(){activeFormDialog?.dismiss();studentDraftReader=null;pendingStudentDraft=null;worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,route:Route){
   activeImportErrorPreview=null
@@ -219,23 +237,52 @@ class MainActivity:Activity(){
  private fun error(e:Throwable){if(!isFinishing)AlertDialog.Builder(this).setTitle("تعذر التنفيذ").setMessage(if(e is IllegalArgumentException||e is IllegalStateException)e.message?:"بيانات غير صالحة" else "تحقق من البيانات أو الملف ثم أعد المحاولة").setPositiveButton("حسنًا",null).show()}
  private fun <T> work(task:()->T,done:(T)->Unit){
   if(busy)return;busy=true
-  worker.execute{try{val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed)done(result)}}catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){if(restoring){restoring=false;home()}else error(e)}}}}
+  // Only work started directly by this submit owns the form's dismissal.
+  val submission=formSubmission
+  if(submission!=null){submission.started=true;submission.pending(true);formSubmission=null}
+  worker.execute{try{
+   val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){submission?.dialog?.dismiss();done(result)}}
+  }catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){
+   submission?.takeIf{it.dialog.isShowing}?.let{it.started=false;it.pending(false)}
+   if(restoring){pendingStudentDraft=null;restoring=false;home()}else error(e)
+  }}}}
  }
- private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},done:(List<String>)->Unit){
+ private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},retainStudent:Boolean=false,done:(List<String>)->Unit){
   val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))}
-  val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL}.also{layout.addView(it)}}
+  val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL;isSaveEnabled=false}.also{layout.addView(it)}}
   val scroll=ScrollView(this).apply{addView(layout)}
-  val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ"){_,_->if(!busy)done(edits.map{it.text.toString()})}.setNegativeButton("إلغاء",null).create()
+  val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ",null).setNegativeButton("إلغاء",null).create()
+  val route=navigation.current.route
+  val actor=actorId
+  val submission=FormSubmission(dialog,edits)
   fun abandon(){
    val draft=edits.map{it.text.toString()}
    if(draft==original)return
    AlertDialog.Builder(this).setMessage("تجاهل التعديلات غير المحفوظة؟")
-    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,done)}
-    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,done)}.show()
+    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,done)}
+    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,done)}.show()
   }
+  activeFormDialog=dialog
+  studentDraftReader=if(retainStudent&&actor!=null&&route.page==Page.STUDENTS){
+   {if(dialog.isShowing&&navigation.current.route==route&&actorId==actor)StudentFormDraft(route,actor,edits.map{it.text.toString()})else null}
+  }else null
+  dialog.setOnDismissListener{if(activeFormDialog===dialog){activeFormDialog=null;studentDraftReader=null}}
   dialog.setOnCancelListener{abandon()}
   dialog.show()
-  dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{dialog.dismiss();abandon()}
+  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+   if(!busy&&!submission.started){
+    formSubmission=submission
+    try{done(edits.map{it.text.toString()});if(!submission.started)dialog.dismiss()}
+    catch(e:Exception){if(dialog.isShowing)submission.pending(false);error(e)}
+    finally{formSubmission=null}
+   }
+  }
+  dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{if(!busy){dialog.dismiss();abandon()}}
+ }
+ private fun addStudentForm(values:List<String> = listOf("","")){
+  form("طالب جديد",listOf("الاسم الكامل" to values[0],"الرقم الجامعي" to values[1]),original=listOf("",""),retainStudent=true){v->
+   work({service.addStudent(v[0],v[1])}){students()}
+  }
  }
  private fun confirm(message:String,done:()->Unit){AlertDialog.Builder(this).setMessage(message).setPositiveButton("تأكيد"){_,_->done()}.setNegativeButton("إلغاء",null).show()}
  private fun choose(title:String,labels:List<String>,done:(Int)->Unit){if(labels.isEmpty()){Toast.makeText(this,"لا توجد بيانات",Toast.LENGTH_SHORT).show();return};AlertDialog.Builder(this).setTitle(title).setItems(labels.toTypedArray()){_,i->done(i)}.setNegativeButton("إلغاء",null).show()}
@@ -304,7 +351,7 @@ class MainActivity:Activity(){
  private fun students(query:String=""):Unit=work({Triple(service.students(query),service.boundUsers(),service.actor()?.role)}){(items,bound,role)->
   screen("إدارة الطلاب",Route(Page.STUDENTS,query=query));note("عدد النتائج: "+items.size)
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
-  button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
+  button("إضافة طالب"){addStudentForm()}
   button("استيراد CSV / XLSX"){pendingStudents=ImportPickerScope(navigation.current.route,actorId);startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
   button("لصق كشف CSV"){form("كشف الطلاب (CSV)",listOf("الاسم,الرقم الجامعي" to "")){v->
    work({service.prepareStudentReview(v[0].byteInputStream(),"csv")}){renderStudentReview(it)}
@@ -323,6 +370,9 @@ class MainActivity:Activity(){
     3->work({service.signedRevocations(s.userId)}){showText("سجلات الإلغاء الموقعة",it.joinToString("\n\n").ifEmpty{"لا يوجد إلغاء"})}
    }}
   }
+  val draft=pendingStudentDraft
+  pendingStudentDraft=null
+  if(draft!=null&&draft.actorId==actorId&&draft.route==navigation.current.route)addStudentForm(draft.values)
  }
  private fun chooseStudentMappingSource(){
   val route=navigation.current.route
