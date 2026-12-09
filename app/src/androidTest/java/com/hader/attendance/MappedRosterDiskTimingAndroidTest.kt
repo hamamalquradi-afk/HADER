@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
 import java.security.KeyStore
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,7 +21,36 @@ class MappedRosterDiskTimingAndroidTest {
     @Test fun mappedRoster500Second() = measure(2)
     @Test fun mappedRoster500Third() = measure(3)
 
-    private fun measure(iteration: Int) {
+    @Test fun mappedXlsxRoster500First() = measure(1, "xlsx")
+    @Test fun mappedXlsxRoster500Second() = measure(2, "xlsx")
+    @Test fun mappedXlsxRoster500Third() = measure(3, "xlsx")
+
+    private fun syntheticWorkbook(): ByteArray {
+        val rows = buildString {
+            fun row(position: Int, name: String, identifier: String) {
+                append("""<row r="$position"><c r="A$position" t="inlineStr"><is><t>$name</t></is></c>""")
+                append("""<c r="B$position" t="inlineStr"><is><t>$identifier</t></is></c></row>""")
+            }
+            row(1, "اسم مسجل", "رمز التسجيل")
+            for (i in 1..500) row(i + 1, "طالب اصطناعي $i", i.toString().padStart(6, '0'))
+        }
+        val files = mapOf(
+            "xl/workbook.xml" to """<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Synthetic" r:id="rId1"/></sheets></workbook>""",
+            "xl/_rels/workbook.xml.rels" to """<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>""",
+            "xl/worksheets/sheet1.xml" to "<worksheet><sheetData>$rows</sheetData></worksheet>"
+        )
+        return ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                files.forEach { (name, xml) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(xml.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+    }
+
+    private fun measure(iteration: Int, format: String = "csv") {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val tag = "hader.qa.mapped.disk." + UUID.randomUUID()
         val dbName = "$tag.db"
@@ -29,6 +61,7 @@ class MappedRosterDiskTimingAndroidTest {
             append("اسم مسجل,رمز التسجيل\n")
             for (i in 1..500) append("طالب اصطناعي $i,${i.toString().padStart(6, '0')}\n")
         }
+        val input = if (format == "xlsx") syntheticWorkbook() else csv.toByteArray(Charsets.UTF_8)
         try {
             val first = open()
             val batchId: String
@@ -43,7 +76,7 @@ class MappedRosterDiskTimingAndroidTest {
                 }
                 assertFalse("Must exercise a file-backed database", journalMode.equals("memory", true))
                 val start = SystemClock.elapsedRealtime()
-                val draft = service.prepareStudentMapping(csv.byteInputStream(), "csv")
+                val draft = service.prepareStudentMapping(input.inputStream(), format)
                 val preview = service.projectStudentMapping(draft, StudentColumnMapping(0, 1))
                 previewMs = SystemClock.elapsedRealtime() - start
                 assertEquals(500, preview.rows.size)
@@ -85,7 +118,8 @@ class MappedRosterDiskTimingAndroidTest {
                 }
                 foreignKeysMs = SystemClock.elapsedRealtime() - foreignKeysStart
             } finally { reopened.close() }
-            Log.i("HADER-QA-DISK", "mapped500 iteration=$iteration previewMs=$previewMs atomicCommitMs=$commitMs openMs=$openMs readMs=$readMs foreignKeysMs=$foreignKeysMs dbBytes=$bytes journal=$journalMode")
+            val marker = if (format == "xlsx") "mappedXlsx500" else "mapped500"
+            Log.i("HADER-QA-DISK", "$marker iteration=$iteration previewMs=$previewMs atomicCommitMs=$commitMs openMs=$openMs readMs=$readMs foreignKeysMs=$foreignKeysMs dbBytes=$bytes journal=$journalMode")
         } finally {
             context.deleteDatabase(dbName)
             KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(tag); deleteEntry("$tag.encryption") }
