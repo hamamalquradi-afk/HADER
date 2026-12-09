@@ -621,6 +621,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   copied.forEach{d.lecture(it.copy(id=id(),scheduleId=draft.id))}
   audit(a,"REVISE_SCHEDULE",draft.id,old.id);draft
  }
+ internal fun scheduleRevisionPreview(draftId:String):ScheduleRevisionDiff.Preview=tx{
+  val a=requireAccess("SCHEDULES")
+  val draft=requireNotNull(d.schedule(draftId))
+  termFor(a,draft.termId,true)
+  require(draft.status=="DRAFT"&&draft.baseScheduleId!=null){"المقارنة تتطلب مسودة مراجعة لنفس الأسبوع"}
+  val base=d.approvedForGroup(a.groupId,draft.weekStart).singleOrNull()
+  require(base!=null&&base.id==draft.baseScheduleId&&base.termId==draft.termId){"المسودة قديمة؛ انسخ الجدول الحالي"}
+  fun rows(id:String)=d.lectures(id).map{ScheduleRevisionDiff.Row(it,d.lectureAssignments(it.id))}
+  ScheduleRevisionDiff.compare(base.id,draft.id,rows(base.id),rows(draft.id))
+ }
  fun lectures(scheduleId:String):List<Lecture>{
   val a=current();val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId)
   require(s.status=="APPROVED"||a.role==Rules.OWNER||a.role==Rules.DEPUTY&&canManage("SCHEDULES"))

@@ -959,6 +959,12 @@ class MainActivity:Activity(){
   if(s.status!="DRAFT")note(scheduleApprovalNote(s))
   if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("استيراد محاضرات المسودة"){catalogImport(DraftKind.TIMETABLE,s.termId,s.id)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
+  if(s.status=="DRAFT"&&s.baseScheduleId!=null&&approve)button(getString(R.string.schedule_diff_title)){
+   work({service.scheduleRevisionPreview(s.id)}){preview->
+    if(navigation.current.route==Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id))
+     ScheduleRevisionPreviewDialog.show(this,preview)
+   }
+  }
   listRows(ls.map{l->scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
  }
  private fun scheduleSubjectLabel(s:WeeklySchedule?,l:Lecture,ss:List<Subject>):String =
