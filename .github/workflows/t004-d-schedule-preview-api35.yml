@@ -58,8 +58,8 @@ jobs:
           script: |
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = ${{ matrix.api }}
             adb shell getprop ro.build.fingerprint | tr -d '\r' > schedule-qa/emulator.txt
-            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain '-Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.PhaseTwoAndroidTest#sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess,com.hader.attendance.PhaseTwoAndroidTest#previewClassifiesRoomAndAudienceWithoutChangingApproval,com.hader.attendance.NativeUiAcceptanceTest#firstLaunchCreateGroupAndStudent' :app:connectedDebugAndroidTest
-      - name: Require all three exact cases and enforce size budget
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain '-Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.PhaseTwoAndroidTest#sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess,com.hader.attendance.PhaseTwoAndroidTest#approvalRechecksInactiveSubjectTeacherAndRoomAtomically,com.hader.attendance.PhaseTwoAndroidTest#cancelledLectureMayRetainArchivedResourcesAtApproval,com.hader.attendance.PhaseTwoAndroidTest#approvalRollbackWhenSecondAssignmentIsInvalid,com.hader.attendance.PhaseTwoAndroidTest#previewClassifiesRoomAndAudienceWithoutChangingApproval,com.hader.attendance.NativeUiAcceptanceTest#firstLaunchCreateGroupAndStudent' :app:connectedDebugAndroidTest
+      - name: Require all six exact cases and enforce size budget
         shell: bash
         run: |
           set -euo pipefail
@@ -68,6 +68,9 @@ jobs:
           from xml.etree import ElementTree as et
           expected = {
               ("com.hader.attendance.PhaseTwoAndroidTest", "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "approvalRollbackWhenSecondAssignmentIsInvalid"),
               ("com.hader.attendance.PhaseTwoAndroidTest", "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
               ("com.hader.attendance.NativeUiAcceptanceTest", "firstLaunchCreateGroupAndStudent"),
           }

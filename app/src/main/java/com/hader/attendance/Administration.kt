@@ -680,6 +680,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    require(subject.termId==s.termId&&teacher.groupId==a.groupId){"علاقة المحاضرة خارج النطاق"}
    // The current editor is single-assignment only; never flatten advanced assignments.
    val assignment=requireLegacyAssignment(l)
+   // Revalidate the current catalog in this transaction. A cancelled row is historical.
+   if(l.status!="CANCELLED"){
+    require(subject.active){"المادة مؤرشفة"}
+    require(teacher.active){"الدكتور غير صالح"}
+    assignment.roomId?.let{roomId->
+     val room=requireNotNull(d.room(roomId))
+     require(room.groupId==a.groupId){"علاقة المحاضرة خارج النطاق"}
+     require(room.active){"القاعة مؤرشفة"}
+    }
+   }
    require(d.freezeLectureSubject(l.id,s.id,subject.name)==1)
    require(d.freezeAssignmentLabels(assignment.id,l.id,teacher.name,l.room)==1)
   }

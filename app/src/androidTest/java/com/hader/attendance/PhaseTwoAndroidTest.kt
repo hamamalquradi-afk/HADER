@@ -769,6 +769,62 @@ class PhaseTwoAndroidTest {
   assertEquals(listOf(oldSchedule),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
   assertEquals(auditBefore,svc.auditLogs())
  }
+ @Test fun approvalRechecksInactiveSubjectTeacherAndRoomAtomically(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val retained=svc.addSubject(term.id,teacher.id,"Retained course")
+  val archived=svc.addSubject(term.id,teacher.id,"Course to archive")
+  val room=svc.addRoom("Room B");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  svc.putLecture(original.id,null,retained.id,week,480,540,"Room A","SCHEDULED")
+  svc.putLecture(original.id,null,archived.id,week,540,600,"Room B","SCHEDULED")
+  svc.approve(original.id)
+  val draft=svc.reviseApproved(original.id)
+  svc.updateSubject(retained.id,teacher.id,"New live label",true)
+  fun rejects(message:String){
+   val previous=d.schedule(original.id)!!;val pending=d.schedule(draft.id)!!
+   val originalRows=d.lectures(original.id);val pendingRows=d.lectures(draft.id)
+   val assignments=(originalRows+pendingRows).associate{it.id to d.lectureAssignments(it.id)}
+   val audit=svc.auditLogs()
+   assertEquals(message,assertThrows(IllegalArgumentException::class.java){svc.approve(draft.id)}.message)
+   assertEquals(previous,d.schedule(original.id));assertEquals("APPROVED",previous.status)
+   assertEquals(pending,d.schedule(draft.id));assertNull(pending.approvedAt)
+   assertEquals(originalRows,d.lectures(original.id));assertEquals(pendingRows,d.lectures(draft.id))
+   assertEquals(assignments,(originalRows+pendingRows).associate{it.id to d.lectureAssignments(it.id)})
+   assertEquals(listOf(previous),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
+   assertEquals(audit,svc.auditLogs())
+  }
+  svc.updateSubject(archived.id,teacher.id,archived.name,false)
+  rejects("المادة مؤرشفة")
+  svc.updateSubject(archived.id,teacher.id,archived.name,true)
+  d.updateTeacher(teacher.copy(active=false));rejects("الدكتور غير صالح")
+  d.updateTeacher(teacher)
+  // Simulate an inactive catalog row introduced outside the current room editor.
+  // The editor already refuses to archive a room in use; approval must still recheck.
+  d.updateRoom(room.copy(active=false));rejects("القاعة مؤرشفة")
+  d.updateRoom(room)
+  svc.approve(draft.id)
+  assertEquals("APPROVED",d.schedule(draft.id)!!.status)
+  assertEquals("SUPERSEDED",d.schedule(original.id)!!.status)
+ }
+ @Test fun cancelledLectureMayRetainArchivedResourcesAtApproval(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val subject=svc.addSubject(term.id,teacher.id,"Cancelled course")
+  val room=svc.addRoom("Archived room");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  val originalLecture=svc.putLecture(original.id,null,subject.id,week,480,540,room.label,"SCHEDULED")
+  svc.approve(original.id)
+  val draft=svc.reviseApproved(original.id)
+  val copied=d.lectures(draft.id).single()
+  svc.putLecture(draft.id,copied.id,subject.id,week,480,540,room.label,"CANCELLED")
+  svc.updateSubject(subject.id,teacher.id,subject.name,false)
+  d.updateTeacher(teacher.copy(active=false));d.updateRoom(room.copy(active=false))
+  svc.approve(draft.id)
+  assertEquals("APPROVED",d.schedule(draft.id)!!.status)
+  assertEquals("CANCELLED",d.lecture(copied.id)!!.status)
+  assertEquals("SCHEDULED",d.lecture(originalLecture.id)!!.status)
+  assertEquals(subject.name,d.lecture(copied.id)!!.subjectLabelSnapshot)
+  assertEquals(room.label,d.lectureAssignments(copied.id).single().roomLabelSnapshot)
+ }
  @Test fun approvalFreezesSubjectLabelsAndTimeAcrossRevisions(){
   val t=svc.createTerm("Term");val teacher=svc.addTeacher("Original teacher")
   val sub=svc.addSubject(t.id,teacher.id,"Original label");val week=LocalDate.of(2026,12,5)
