@@ -361,9 +361,40 @@ class NativeUiAcceptanceTest {
    click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("تأكيد")
    text("مرشحو المادة • 0");click("إلغاء")
    click("الرئيسية");text("إدارة الجداول")
+   activity=lectureFormRecoveryFromScheduleDetail(activity)
    scheduleRevisionPreviewFromScheduleDetail()
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
+ }
+ private fun lectureFormRecoveryFromScheduleDetail(initial:MainActivity):MainActivity{
+  var activity=initial
+  val c=inst.targetContext
+  val db=HaderDatabase.open(c)
+  try{
+   val svc=Administration(db,DeviceIdentity());val term=svc.activeTerm()!!
+   val teacher=svc.addTeacher("دكتور استعادة النموذج");val subject=svc.addSubject(term.id,teacher.id,"مادة استعادة النموذج")
+   val room=svc.addRoom("قاعة مؤرشفة للاختبار");svc.setRoomActive(room.id,false)
+   val week=Rules.week(java.time.LocalDate.now()).minusWeeks(3)
+   val draft=svc.newSchedule(term.id,week,false)
+   click("إدارة الجداول");clickMatching("editor draft"){it.text?.toString()=="$week • v1 • DRAFT"}
+   click("إضافة محاضرة");click(subject.name)
+   enter(1,"10:00");enter(2,"09:00");enter(3,room.label);click("حفظ")
+   text("تاريخ أو وقت غير صالح");click("حسنًا")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()==room.label}
+   enter(2,"11:00");click("حفظ");text("الحالة")
+   activity=recreate(activity)
+   text("المحاضرة");waitNode{it.className=="android.widget.EditText"&&it.text?.toString()==room.label}
+   click("حفظ");click("عادية");click(teacher.name)
+   text("القاعة مؤرشفة");click("حسنًا")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()==room.label}
+   assertTrue(svc.lectures(draft.id).isEmpty())
+   enter(3,"قاعة تصحيح");click("حفظ");click("عادية");click(teacher.name)
+   text("مسودة غير معتمدة")
+   waitNode{it.text?.toString()?.contains("قاعة تصحيح")==true}
+   assertEquals(1,svc.lectures(draft.id).size);assertEquals("قاعة تصحيح",svc.lectures(draft.id).single().room)
+   click("الرئيسية");text("إدارة الجداول")
+   return activity
+  }finally{db.close()}
  }
  private fun scheduleRevisionPreviewFromScheduleDetail(){
   val c=inst.targetContext

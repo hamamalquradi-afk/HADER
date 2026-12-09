@@ -652,8 +652,14 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    (st==null||d.subject(it.subjectId)?.let{sub->scopedEligible(a,st,sub,term,time,it)}==true)
   }
  }
- fun putLecture(scheduleId:String,lectureId:String?,subjectId:String,date:LocalDate,start:Int,end:Int,room:String,status:String,teacherId:String?=null)=tx{
-  val a=requireAccess("SCHEDULES",subjectId);val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
+ internal fun validateLectureEditor(expectedActor:String,scheduleId:String,lectureId:String?,subjectId:String)=tx{
+  val a=requireAccess("SCHEDULES",subjectId);require(a.id==expectedActor)
+  val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
+  val sub=requireNotNull(d.subject(subjectId));require(sub.termId==s.termId&&sub.active)
+  lectureId?.let{val old=requireNotNull(d.lecture(it));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);requireLegacyAssignment(old)}
+ }
+ fun putLecture(scheduleId:String,lectureId:String?,subjectId:String,date:LocalDate,start:Int,end:Int,room:String,status:String,teacherId:String?=null,expectedActor:String?=null)=tx{
+  val a=requireAccess("SCHEDULES",subjectId);require(expectedActor==null||a.id==expectedActor);val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
   val sub=requireNotNull(d.subject(subjectId));require(sub.termId==s.termId&&sub.active)
   require(Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&end>start){"تاريخ أو وقت غير صالح"}
   require(status in listOf("SCHEDULED","CANCELLED","MAKEUP"))

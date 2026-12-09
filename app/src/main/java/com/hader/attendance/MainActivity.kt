@@ -56,7 +56,14 @@ class MainActivity:Activity(){
  private var restoring=false
  private var platformBack:Any?=null
  private data class StudentFormDraft(val route:Route,val actorId:String,val values:List<String>)
- private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean,val studentDraft:StudentFormDraft?)
+ private data class LectureFormDraft(val route:Route,val actor:String,val subjectId:String,val lectureId:String?,val original:List<String>,val values:List<String>,val weekStart:String,val status:Int=-1,val teacherId:String?=null)
+ private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean,val studentDraft:StudentFormDraft?,val lectureDraft:LectureFormDraft?)
+ private var pendingLectureDraft:LectureFormDraft?=null
+ private var activeLectureDraft:LectureFormDraft?=null
+ private var lectureDraftReader:(()->LectureFormDraft?)?=null
+ private var lectureStepDialog:AlertDialog?=null
+ private var lectureSavePending=false
+ private fun sameLectureRoute(d:LectureFormDraft)=actorId==d.actor&&navigation.current.route==d.route&&d.route.page==Page.SCHEDULE_DETAIL
  private var pendingStudentDraft:StudentFormDraft?=null
  private var studentDraftReader:(()->StudentFormDraft?)?=null
  private var activeFormDialog:AlertDialog?=null
@@ -75,7 +82,8 @@ class MainActivity:Activity(){
  override fun onRetainNonConfigurationInstance():Any{
   capturePosition()
   return RetainedNav(actorId,navigation.retainedEntries(),navigation.current.route.page==Page.IMPORT_PREVIEW,
-    if(busy)null else studentDraftReader?.invoke())
+    if(busy)null else studentDraftReader?.invoke(),
+    if(lectureSavePending)null else (lectureDraftReader?.invoke()?:activeLectureDraft)?.takeIf{sameLectureRoute(it)})
  }
  private fun capturePosition(){
   if(displayed!=navigation.current.route)return
@@ -187,10 +195,11 @@ class MainActivity:Activity(){
     try{
      navigation.restore(entries,inMemory=retained!=null);displayed=null;restoring=true
       pendingStudentDraft=retained?.studentDraft?.takeIf{it.actorId==u?.id&&it.route==navigation.current.route&&it.route.page==Page.STUDENTS}
+      pendingLectureDraft=retained?.lectureDraft?.takeIf{it.actor==u?.id&&sameLectureRoute(it)}
       renderRoute(navigation.current.route)
      if(retained?.discardedPreview==true)Toast.makeText(this,"لم تُحفظ معاينة الاستيراد؛ اختر الملف مجددًا",Toast.LENGTH_LONG).show()
     }
-    catch(_:Exception){pendingStudentDraft=null;restoring=false;home()}
+    catch(_:Exception){pendingStudentDraft=null;pendingLectureDraft=null;restoring=false;home()}
    }
   }
  }
@@ -205,9 +214,10 @@ class MainActivity:Activity(){
   val t=LocalDate.now().toString()+"|"+java.time.ZoneId.systemDefault().id
   if(lastTemporal!=t){lastTemporal=t;if(!busy)temporalRefresh?.invoke()}
  }
- override fun onDestroy(){activeFormDialog?.dismiss();studentDraftReader=null;pendingStudentDraft=null;worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
+ override fun onDestroy(){activeFormDialog?.dismiss();lectureStepDialog?.dismiss();studentDraftReader=null;pendingStudentDraft=null;lectureDraftReader=null;activeLectureDraft=null;pendingLectureDraft=null;worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,route:Route){
+  activeLectureDraft=null;lectureDraftReader=null
   activeImportErrorPreview=null
   subjectReviewControl=null
   capturePosition()
@@ -244,10 +254,10 @@ class MainActivity:Activity(){
    val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){submission?.dialog?.dismiss();done(result)}}
   }catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){
    submission?.takeIf{it.dialog.isShowing}?.let{it.started=false;it.pending(false)}
-   if(restoring){pendingStudentDraft=null;restoring=false;home()}else error(e)
+   if(restoring){pendingStudentDraft=null;pendingLectureDraft=null;restoring=false;home()}else error(e)
   }}}}
  }
- private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},retainStudent:Boolean=false,done:(List<String>)->Unit){
+ private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},retainStudent:Boolean=false,captureLecture:((List<String>)->LectureFormDraft)?=null,done:(List<String>)->Unit){
   val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))}
   val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL;isSaveEnabled=false}.also{layout.addView(it)}}
   val scroll=ScrollView(this).apply{addView(layout)}
@@ -259,14 +269,15 @@ class MainActivity:Activity(){
    val draft=edits.map{it.text.toString()}
    if(draft==original)return
    AlertDialog.Builder(this).setMessage("تجاهل التعديلات غير المحفوظة؟")
-    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,done)}
-    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,done)}.show()
+    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,captureLecture,done)}
+    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,captureLecture,done)}.show()
   }
   activeFormDialog=dialog
   studentDraftReader=if(retainStudent&&actor!=null&&route.page==Page.STUDENTS){
    {if(dialog.isShowing&&navigation.current.route==route&&actorId==actor)StudentFormDraft(route,actor,edits.map{it.text.toString()})else null}
   }else null
-  dialog.setOnDismissListener{if(activeFormDialog===dialog){activeFormDialog=null;studentDraftReader=null}}
+  lectureDraftReader=captureLecture?.let{capture->{if(dialog.isShowing)capture(edits.map{it.text.toString()}).takeIf{sameLectureRoute(it)}else null}}
+  dialog.setOnDismissListener{if(activeFormDialog===dialog){activeFormDialog=null;studentDraftReader=null;lectureDraftReader=null}}
   dialog.setOnCancelListener{abandon()}
   dialog.show()
   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
@@ -1026,6 +1037,9 @@ class MainActivity:Activity(){
    }
   }
   listRows(ls.map{l->scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
+  val retained=pendingLectureDraft
+  pendingLectureDraft=null
+  if(retained!=null&&s.status=="DRAFT"&&sameLectureRoute(retained))openLectureEditor(retained)
  }
  private fun scheduleSubjectLabel(s:WeeklySchedule?,l:Lecture,ss:List<Subject>):String =
   ScheduleHistory.subjectLabel(s?.status=="DRAFT",l.subjectLabelSnapshot,ss.find{it.id==l.subjectId}?.name)
@@ -1035,18 +1049,80 @@ class MainActivity:Activity(){
  private fun time(m:Int)=String.format(java.util.Locale.ROOT,"%02d:%02d",m/60,m%60)
  private fun lectureText(l:Lecture)=l.date+" "+time(l.startMinute)+"–"+time(l.endMinute)+" "+l.room+" "+l.status
  private fun editLecture(s:WeeklySchedule,l:Lecture?,ss:List<Subject>){
-  val active=ss.filter{it.active};choose("المادة",active.map{it.name}){i->
-   val sub=active[i];form("المحاضرة",listOf("التاريخ YYYY-MM-DD" to (l?.date?:s.weekStart),"البداية HH:mm" to (l?.let{time(it.startMinute)}?:"08:00"),"النهاية HH:mm" to (l?.let{time(it.endMinute)}?:"09:00"),"القاعة" to (l?.room?:""))){v->
-    val date=try{LocalDate.parse(v[0])}catch(_:java.time.format.DateTimeParseException){throw IllegalArgumentException("تاريخ غير صالح")}
-     val start=Rules.minute(v[1]);val end=Rules.minute(v[2])
-     require(Rules.validDay(LocalDate.parse(s.weekStart),date)&&start<end){"تاريخ أو وقت غير صالح"}
-     choose("الحالة",listOf("عادية","تعويضية","ملغاة")){a->
-     work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->
-      work({service.putLecture(s.id,l?.id,sub.id,date,start,end,v[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[a],ts[k].id)}){scheduleDetail(s)}
-     }}
+  val actor=actorId?:return
+  val route=navigation.current.route
+  val active=ss.filter{it.active}
+  choose("المادة",active.map{it.name}){i->
+   val original=listOf(l?.date?:s.weekStart,l?.let{time(it.startMinute)}?:"08:00",l?.let{time(it.endMinute)}?:"09:00",l?.room?:"")
+   val status=listOf("SCHEDULED","MAKEUP","CANCELLED").indexOf(l?.status)
+   openLectureEditor(LectureFormDraft(route,actor,active[i].id,l?.id,original,original,s.weekStart,status,l?.teacherId))
+  }
+ }
+ private fun checkLectureEditor(d:LectureFormDraft){
+  service.validateLectureEditor(d.actor,requireNotNull(d.route.id),d.lectureId,d.subjectId)
+ }
+ private fun openLectureEditor(d:LectureFormDraft){
+  if(!sameLectureRoute(d)||busy)return
+  activeLectureDraft=d
+  work({try{checkLectureEditor(d);true}catch(_:Exception){false}}){allowed->
+   activeLectureDraft=null
+   if(sameLectureRoute(d)){
+    if(allowed)renderLectureEditor(d)
+    else error(IllegalArgumentException("لم تعد مسودة المحاضرة متاحة لهذا الحساب"))
+   }
+  }
+ }
+ private fun renderLectureEditor(d:LectureFormDraft){
+  if(!sameLectureRoute(d))return
+  activeLectureDraft=null
+  val hints=listOf("التاريخ YYYY-MM-DD","البداية HH:mm","النهاية HH:mm","القاعة")
+  form("المحاضرة",hints.zip(d.values),original=d.original,captureLecture={d.copy(values=it)}){v->
+   val date=try{LocalDate.parse(v[0])}catch(_:java.time.format.DateTimeParseException){throw IllegalArgumentException("تاريخ غير صالح")}
+   val start=Rules.minute(v[1]);val end=Rules.minute(v[2]);require(Rules.validDay(LocalDate.parse(d.weekStart),date)&&start<end){"تاريخ أو وقت غير صالح"}
+   val edited=d.copy(values=v)
+   chooseLectureStep(edited,"الحالة",listOf("عادية","تعويضية","ملغاة"),edited.status){status->
+    val selected=edited.copy(status=status)
+    activeLectureDraft=selected
+    work({try{checkLectureEditor(selected);service.teacherChoices()}catch(_:Exception){null}}){teachers->
+     if(!sameLectureRoute(selected)){activeLectureDraft=null;return@work}
+     if(teachers==null){activeLectureDraft=null;error(IllegalArgumentException("لم تعد مسودة المحاضرة متاحة لهذا الحساب"));return@work}
+     chooseLectureStep(selected,"الدكتور",teachers.map{it.name},teachers.indexOfFirst{it.id==selected.teacherId}){index->
+      val ready=selected.copy(teacherId=teachers[index].id)
+      activeLectureDraft=null
+      lectureSavePending=true
+      work({
+       try{
+        service.putLecture(requireNotNull(ready.route.id),ready.lectureId,ready.subjectId,date,start,end,ready.values[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[status],ready.teacherId,ready.actor)
+        null to false
+       }catch(e:Exception){
+        val allowed=try{checkLectureEditor(ready);true}catch(_:Exception){false}
+        e to allowed
+       }
+      }){(failure,allowed)->
+       lectureSavePending=false
+       if(sameLectureRoute(ready)){
+        if(failure==null)scheduleDetail(requireNotNull(ready.route.term),requireNotNull(ready.route.id))
+        else{
+         if(allowed)renderLectureEditor(ready)
+         error(failure)
+        }
+       }
+      }
+     }
     }
    }
   }
+ }
+ private fun chooseLectureStep(d:LectureFormDraft,title:String,labels:List<String>,selected:Int,done:(Int)->Unit){
+  if(!sameLectureRoute(d)){activeLectureDraft=null;return}
+  if(labels.isEmpty()){renderLectureEditor(d);error(IllegalArgumentException("لا توجد بيانات"));return}
+  activeLectureDraft=d
+  val dialog=AlertDialog.Builder(this).setTitle(title)
+   .setSingleChoiceItems(labels.toTypedArray(),selected){win,i->win.dismiss();lectureStepDialog=null;if(!busy&&sameLectureRoute(d))done(i)}
+   .setNegativeButton("رجوع للتعديل"){_,_->lectureStepDialog=null;openLectureEditor(d)}
+   .setOnCancelListener{lectureStepDialog=null;activeLectureDraft=null}
+   .create()
+  lectureStepDialog=dialog;dialog.show()
  }
  private fun viewSchedule(today:Boolean):Unit=work({
   val t=service.activeTerm()?.id
