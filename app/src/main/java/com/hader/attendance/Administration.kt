@@ -698,7 +698,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val linked=d.subjectTeachers(subject.id).filter{it.validUntil==null}.map{it.teacherId}.toSet()
   AcademicEditorState(a.id,l,s.weekStart,d.teachers(a.groupId).filter{it.active&&it.id in linked},d.rooms(a.groupId).filter{it.active},d.subgroups(s.termId).filter{it.active},d.lectureAssignments(l.id))
  }
- internal fun academicDisplayRows(scheduleId:String):Map<String,List<LectureAssignment>>=tx{
+ internal fun academicDisplayRows(scheduleId:String):Map<String,List<LectureAssignment>> =tx{
   owner();lectures(scheduleId).associate{it.id to d.lectureAssignments(it.id)}
  }
  internal fun configureAcademicAssignments(expectedActor:String,lectureId:String,choices:List<AcademicAssignmentChoice>,eventType:String,date:LocalDate?=null,start:Int?=null,end:Int?=null,status:String?=null)=tx{
