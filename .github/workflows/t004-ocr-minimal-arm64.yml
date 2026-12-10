@@ -1,0 +1,73 @@
+name: HADER Arabic OCR minimal ARM64 runtime sizing
+on:
+  push:
+    branches: ['qa/t004-ocr-minimal-arm64-20261210']
+permissions:
+  contents: read
+concurrency:
+  group: hader-t004-ocr-minimal-arm64-20261210
+  cancel-in-progress: false
+jobs:
+  native-core:
+    if: github.repository == 'hamamalquradi-afk/HADER' && github.ref == 'refs/heads/qa/t004-ocr-minimal-arm64-20261210'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and measure pinned Android API26 native core
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          evidence="$PWD/evidence"
+          git rev-parse HEAD 'HEAD^{tree}' | tee "$evidence/revision.txt"
+          git diff --name-only HEAD^ HEAD | tee "$evidence/scope.txt"
+          work="$(mktemp -d)"
+          export PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1
+          python3 -m venv "$work/venv"
+          source "$work/venv/bin/activate"
+          python -m pip install --only-binary=:all: --no-deps cmake==3.31.10 ninja==1.11.1.4 packaging==24.2 flatbuffers==25.2.10 numpy==2.2.6
+          { python --version; cmake --version; ninja --version; } | tee "$evidence/tools.txt"
+          ndk="${ANDROID_SDK_ROOT:?}/ndk/27.3.13750724"
+          if [[ ! -s "$ndk/source.properties" ]]; then
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -o "$work/ndk.zip"
+            test "$(stat -c '%s' "$work/ndk.zip")" = 663956036
+            printf '%s  %s\n' 22105e410cf29afcf163760cc95522b9fb981121 "$work/ndk.zip" | sha1sum -c -
+            unzip -q "$work/ndk.zip" -d "$work"
+            rm "$work/ndk.zip"
+            ndk="$work/android-ndk-r27d"
+          fi
+          grep -Fx 'Pkg.Revision = 27.3.13750724' "$ndk/source.properties" | tee "$evidence/ndk.txt"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 150 https://codeload.github.com/microsoft/onnxruntime/tar.gz/refs/tags/v1.23.2 -o "$work/ort.tgz"
+          printf '%s  %s\n' 99bcf964ce4e869d823c99b2294562a9050cbfa8e76ec81c8683cb3c7e19c2b4 "$work/ort.tgz" | sha256sum -c -
+          cfg="$PWD/engineering/import-spike/ocr-minimal-arm64.config"
+          printf '%s  %s\n' 615c37c61367a560a81ca0956678866ff0bf5e7963df7a3b30fd5ae8de4c8883 "$cfg" | sha256sum -c -
+          sha256sum "$cfg" | tee "$evidence/operator-config.txt"
+          tar -xzf "$work/ort.tgz" -C "$work"
+          rm "$work/ort.tgz"
+          cd "$work/onnxruntime-1.23.2"
+          python tools/ci_build/build.py --build_dir "$work/out" --config MinSizeRel --update --build --skip_submodule_sync --cmake_generator Ninja \
+            --android --android_abi arm64-v8a --android_api 26 --android_sdk_path "$ANDROID_SDK_ROOT" --android_ndk_path "$ndk" \
+            --build_shared_lib --minimal_build --disable_ml_ops --disable_exceptions --disable_rtti \
+            --include_ops_by_config "$cfg" --enable_reduced_operator_type_support --skip_tests --parallel 3 \
+            --cmake_extra_defines ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON |& tee "$evidence/build.txt"
+          source_lib="$work/out/MinSizeRel/libonnxruntime.so"
+          test -s "$source_lib"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          lib="$evidence/libonnxruntime-arm64-QA.so"
+          "$bin/llvm-strip" --strip-unneeded -o "$lib" "$source_lib"
+          "$bin/llvm-readelf" -h -l -d --wide "$lib" > "$evidence/readelf.txt"
+          grep -E 'Machine:.*AArch64' "$evidence/readelf.txt"
+          python -c 'import pathlib,sys; a=[int(r.split()[-1],16) for r in pathlib.Path(sys.argv[1]).read_text().splitlines() if r.split()[:1]==["LOAD"]]; assert a and min(a)>=16384, a' "$evidence/readelf.txt"
+          "$bin/llvm-readelf" -n "$lib" > "$evidence/notes.txt"
+          sha256sum "$lib" | tee "$evidence/sha256.txt"
+          { wc -c "$lib"; printf 'gzip_probe_bytes '; gzip -n -c "$lib" | wc -c; } | tee "$evidence/size.txt"
+          echo 'Native core sizing only: no JNI, APK, OCR accuracy, phone test or acceptance.' | tee "$evidence/limits.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: HADER-OCR-minimal-ARM64-native-evidence
+          path: evidence/
+          if-no-files-found: error
