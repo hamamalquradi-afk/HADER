@@ -1,6 +1,6 @@
 # HADER-P02-T004 — Smart Offline Import & Navigation
 Specification v1.0 | owner scope approval in conversation | 2026-12-05
-Status: SPECIFICATION_READY / IMPLEMENTATION_NOT_STARTED. Phase 02 only. Phase 03/04 and FINAL-RELEASE locked. This specification adds approved T004 scope; it does not approve Phase 02 acceptance, claim implementation, or supersede earlier verified evidence.
+Status: SPECIFICATION_READY / IMPLEMENTED CORE / FINAL ACCEPTANCE PENDING. Phase 02 only. Phase 03/04 and FINAL-RELEASE locked. Owner amendment 2026-12-10 (SIMPLE FIRST, HADER-P02-SIMPLE-FIRST-FINAL-CLOSURE-20261210) controls the current acceptance scope; earlier requirements below are retained for traceability, not all mandatory for V1.0.0. See section 8 for the controlling gate matrix.
 
 ## 1. Verified baseline and source review
 Repository hamamalquradi-afk/HADER, main, documentation head cb102e9a358d7f7a199aa02b867cfe57e336c90a; verified T003 application source 1de248cfcf3a4b48a7f8a086e67e8d865e028b2e, [run 47547314544](https://github.com/hamamalquradi-afk/HADER/actions/runs/47547314544), stable delivery artifact 15944003399 (observed unexpired at review; expiry 2027-03-05T17:20:59Z). APK HADER-V0.2.0-stable-test.apk, 2,095,700 bytes, SHA256 523dc5d1bd34fba9817b03518ef0a1a151cfabd07506f6151ac80f98eb694f05, cert SHA256 1a8351538a37c0907d512c793e66d8d86df5fa92bdd5e29b4079615e9845b5a3, package com.hader.attendance, versionName 0.2.0/code 2, schema 3/18 tables. 22 JVM + 18 API26 + 18 API35 + 4 upgrade executions = 62/62; 42 distinct test methods. Lint 0 errors/6 warnings. T003 upgrade used same-source internal code1 -> code2, not a historical schema migration.
@@ -46,3 +46,33 @@ BUILD: review dependencies and pin versions/hashes/licenses, keep CI isolated si
 ## 7. Execution order and release gates
 A navigation regression tests + local route design; B extraction spike and generic preview; C/OCR feasibility and licensed offline engine/data pack; D schema/migration + timetable domain; E roster/catalog/preview/audit/templates; F full regression, historical upgrade, stable signed delivery and physical acceptance. A-F are subtasks of Phase02 T004, not new project phases. Independent changes may be staged in dependency order (schema before dependent commit paths); do not begin live implementation without resolving spike decisions and reviewing exact plan; keep docs-only commit [skip ci]. Each checkpoint records changed files, actual tests and blockers. No claims of build PASS until evidence exists. No automatic final release.
 Mandatory statuses: SPECIFICATION_READY; PASS_NAVIGATION; PASS_OFFLINE_TEXT_IMPORT; PASS_OFFLINE_OCR_REVIEW; PASS_SCHEDULE_IMPORT; PASS_ROLE_AND_IMPORT_SECURITY; PASS_SCHEMA_MIGRATION; PASS_STABLE_HISTORICAL_UPDATE; PASS_SIZE_REVIEW; PASS_DEVICE_ACCEPTANCE. Any failed/unexecuted mandatory test blocks closure, with specific remediation/owner decision. Prior T003 successful build stays available. After T004 plus remaining Phase02 physical acceptance, ask owner for separate explicit Phase02 acceptance and Phase03 authorization. No phase advancement automatically.
+
+## 8. Controlling owner amendment — SIMPLE FIRST (2026-12-10)
+The owner authorizes a reduction in functional scope, not in security, integrity, signing, migration, necessary testing or physical acceptance. Keep all working features, schema5, V6, existing tests, historical records and four phases. No unnecessary new engine, protocol, schema, UI rewrite or dependency. Preserve experimental branches; no PDF/OCR library in production.
+
+| Requirement | Current scope |
+|---|---|
+| Manual student/teacher/subject administration, terms, groups, roles, enrollment, revocation, audit | REQUIRED |
+| CSV/XLSX roster and supported structured catalog/timetable templates, explicit mapping, correction, atomic commit, limits, leading zeros and permission checks | REQUIRED |
+| Manual weekly timetable; retain existing exams, assignments, audiences, conflicts, historical revisions and group settings | REQUIRED |
+| Existing PDF export/template and redacted exports | REQUIRED (not PDF import) |
+| Text PDF import, scanned PDF import, JPEG/PNG and camera input | DEFERRED BY OWNER — after V1.0.0 |
+| Arabic/English OCR and positional extraction of timetables from images/documents | DEFERRED BY OWNER — after V1.0.0 |
+| Unimplemented nonacademic advanced events and further program/level/group expansion | DEFERRED BY OWNER — after V1.0.0 |
+| Other additional import conveniences beyond approved manual and CSV/XLSX core, including new pasted-text UI | Not a new Phase02 delivery obligation under the owner-defined minimum; retain working paths if present |
+
+Sections 3–7 remain historical design/test detail where they describe deferred functions. Do not remove or weaken existing tests; production source guards must still reject unsupported PDF/images safely. PDF export tests remain mandatory. The original OCR probe failures are retained as failed experiments, never PASS; OCR accuracy, native engine/model acquisition, PDF positioning, camera and nonacademic event implementation are not closure blockers under this amendment. Keep 8 MiB/5000 rows/128 columns and all existing input limits and safety constraints. No INTERNET permission; retain all account/device, V6, data/migration, navigation and import safety gates.
+
+### Current mandatory acceptance gates (supersedes section 7 list only where explicitly stated)
+- SPECIFICATION_READY: this amendment plus existing core requirements.
+- PASS_NAVIGATION: existing core UI/navigation, form rejection/recreation, picker cancellation, RTL/night and physical basic flow; do not claim untested lifecycle cases.
+- PASS_OFFLINE_TEXT_IMPORT: CSV/XLSX only, including supported mappings, preview and atomic commit; PDF extraction deferred by owner, not PASS.
+- PASS_OFFLINE_OCR_REVIEW: DEFERRED BY OWNER (not PASS, not blocking Phase02).
+- PASS_SCHEDULE_IMPORT: manual and supported structured CSV/XLSX timetable draft, explicit approval, conflict and history checks. PDF/image extraction deferred by owner.
+- PASS_ROLE_AND_IMPORT_SECURITY: all existing role, binding, V6, replay/tamper, stale scope, atomicity, offline/security checks.
+- PASS_SCHEMA_MIGRATION: all historical schema paths to actual schema5, integrity/FK and preserved data; signed historical upgrade independently required.
+- PASS_STABLE_HISTORICAL_UPDATE: real original V0.2.0 -> V0.2.1 same-cert install -r on API26 and35, both seed/verify PASS; no data clear, uninstall or key change.
+- PASS_SIZE_REVIEW: measured APK and dependency review, installed size on device; no numerical cap.
+- PASS_DEVICE_ACCEPTANCE: physical synthetic-data stable update, basic workflows/offline/performance, enrollment and notifications per retained T001–T004 requirements.
+
+The latest approved scope does not itself approve Phase02 acceptance or Phase03 start. Main remains protected by existing owner-only STABLE-TEST workflow. A staged pre-acceptance integration into main for signing requires explicit owner decision if final acceptance-before-merge rules would otherwise block signing. Such staging is not phase acceptance; retain final release lock.

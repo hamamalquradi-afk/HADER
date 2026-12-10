@@ -52,3 +52,6 @@ Actual signed APK 2,181,716 bytes, original artifact15990528741, SHA256 3cd77355
 
 ## T004 Build #25 — verified prior baseline
 Run47658170188 (source cc9628b0a912db2bd0ceee68ab1af2bcad205102), TEST-ONLY APK actual 2,216,118 bytes per build log, artifact15991302717. Below 8,000,000 bytes by 5,783,882. Not the new schedule-history branch; its measured APK size is pending. No comparison of installed size or stable signing to TEST-ONLY; installed size still pending.
+
+## SIMPLE FIRST verified V6 candidate — 2026-12-10
+Run 48403326315, source 170f6c89b68955d080215897787016ac8f937ece: TEST-ONLY debug 2,422,338 bytes (2.422338 MB; 2.3101 MiB), SHA256 e4dd82e7a1f410e01b048a025d43e1d807d488c1d07d7f42f7faaa1ee5cb0a2e. +8,560 bytes versus prior verified 2,413,778-byte TEST-ONLY candidate (+0.3546%). Direct production dependency remains Room runtime 2.7.2; compiler and test dependencies not runtime. No PDF/OCR dependency or model in production. No numerical size cap. Signed candidate, actual APK component measurements and installed app/data/cache remain pending; do not equate the debug measurement to stable delivery.
