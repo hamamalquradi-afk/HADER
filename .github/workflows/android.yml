@@ -149,10 +149,12 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
             adb shell svc wifi disable
             adb shell svc data disable
-            adb shell settings get global wifi_on | tr -d '\r' | tee draft-qa/offline-wifi-api35.txt
+            # The global mobile_data key does not prove subscription connectivity.
+            # Require the framework's actual default network to disappear before testing.
+            for i in $(seq 1 30); do adb shell settings get global wifi_on | tr -d '\r' > draft-qa/offline-wifi-api35.txt; adb shell dumpsys connectivity | tr -d '\r' | grep -F 'Active default network:' > draft-qa/offline-default-network-api35.txt; if grep -Fxq 0 draft-qa/offline-wifi-api35.txt && grep -Eq '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api35.txt; then break; fi; sleep 1; done
             adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api35.txt
             grep -Fx 0 draft-qa/offline-wifi-api35.txt
-            grep -Fx 0 draft-qa/offline-mobile-api35.txt
+            grep -E '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api35.txt
             bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
             bash .github/scripts/check-t004-e-performance.sh
             for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api35.txt"; done
@@ -225,10 +227,12 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
             adb shell svc wifi disable
             adb shell svc data disable
-            adb shell settings get global wifi_on | tr -d '\r' | tee draft-qa/offline-wifi-api26.txt
+            # The global mobile_data key does not prove subscription connectivity.
+            # Require the framework's actual default network to disappear before testing.
+            for i in $(seq 1 30); do adb shell settings get global wifi_on | tr -d '\r' > draft-qa/offline-wifi-api26.txt; adb shell dumpsys connectivity | tr -d '\r' | grep -F 'Active default network:' > draft-qa/offline-default-network-api26.txt; if grep -Fxq 0 draft-qa/offline-wifi-api26.txt && grep -Eq '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api26.txt; then break; fi; sleep 1; done
             adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api26.txt
             grep -Fx 0 draft-qa/offline-wifi-api26.txt
-            grep -Fx 0 draft-qa/offline-mobile-api26.txt
+            grep -E '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api26.txt
             bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
             bash .github/scripts/check-t004-e-performance.sh
             for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api26.txt"; done
