@@ -1,7 +1,7 @@
 name: Android build
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/phase02-offline-evidence']
     paths-ignore:
       - 'engineering/import-spike/**'
       - '.github/workflows/import-feasibility.yml'
@@ -32,10 +32,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = hamamalquradi-afk/HADER
-          test "$GITHUB_REF" = refs/heads/main
           case "$MODE" in
-            TEST-ONLY) ;;
+            TEST-ONLY)
+              if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+                test "$GITHUB_REF" = refs/heads/fix/phase02-offline-evidence
+                test "$GITHUB_EVENT_NAME" = push
+              fi
+              ;;
             STABLE-TEST)
+              test "$GITHUB_REF" = refs/heads/main
               test "$GITHUB_EVENT_NAME" = workflow_dispatch
               test "$GITHUB_ACTOR" = "$OWNER"
               test "$TRIGGERING_ACTOR" = "$OWNER"
@@ -71,7 +76,16 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -127,44 +141,41 @@ jobs:
           test -x "$sdk/build-tools/35.0.0/apksigner"
           "$sdk/build-tools/35.0.0/aapt" version
           "$sdk/build-tools/35.0.0/apksigner" version
+      - name: Verify exact source and record runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p draft-qa
+          git rev-parse HEAD 'HEAD^{tree}' | tee draft-qa/git-revision.txt
+          free -m | tee draft-qa/host-memory-before.txt
+          if [[ -r /sys/fs/cgroup/memory.events ]]; then cat /sys/fs/cgroup/memory.events | tee draft-qa/cgroup-memory-before.txt; fi
       - name: Full verified Phase02 debug build, JVM, lint and manifest
+        if: matrix.api == 26
         run: |
           bash .github/scripts/test-gradle-retry-429.sh
           bash .github/scripts/check-t004-e-full-regression.sh
+      - name: Prepare Android 15 APKs before starting the emulator
+        if: matrix.api == 35
+        run: bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Android instrumentation tests
+      - name: Android instrumentation and verified offline evidence
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 35
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
-          script: |
-            set -e
-            mkdir -p app/build/ui-evidence draft-qa
-            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
-            adb shell svc wifi disable
-            adb shell svc data disable
-            adb shell settings get global wifi_on | tr -d '\r' | tee draft-qa/offline-wifi-api35.txt
-            adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api35.txt
-            grep -Fx 0 draft-qa/offline-wifi-api35.txt
-            grep -Fx 0 draft-qa/offline-mobile-api35.txt
-            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
-            bash .github/scripts/check-t004-e-performance.sh
-            for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api35.txt"; done
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb shell am start -W -n com.hader.attendance/.MainActivity
-            sleep 3
-            adb exec-out screencap -p > app/build/ui-evidence/api35.png
-      - name: Require complete Phase02 regression API35
+          script: bash .github/scripts/phase02-offline-regression.sh ${{ matrix.api }}
+      - name: Require complete Phase02 regression
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY' | tee draft-qa/integration-gate-api35.json
+          python3 - <<'PY' | tee draft-qa/integration-gate.json
           import json, runpy
           from pathlib import Path
           from xml.etree import ElementTree as ET
@@ -208,83 +219,15 @@ jobs:
               raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
           print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
           PY
-      - name: Save API 35 instrumentation reports
-        run: |
-          mkdir -p app/build/qa-api35
-          cp -a app/build/outputs/androidTest-results/connected/. app/build/qa-api35/
-      - name: Android API 26 instrumentation tests
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 26
-          target: default
-          arch: x86_64
-          disable-animations: true
-          script: |
-            set -e
-            mkdir -p app/build/ui-evidence draft-qa
-            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
-            adb shell svc wifi disable
-            adb shell svc data disable
-            adb shell settings get global wifi_on | tr -d '\r' | tee draft-qa/offline-wifi-api26.txt
-            adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api26.txt
-            grep -Fx 0 draft-qa/offline-wifi-api26.txt
-            grep -Fx 0 draft-qa/offline-mobile-api26.txt
-            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
-            bash .github/scripts/check-t004-e-performance.sh
-            for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api26.txt"; done
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb shell am start -W -n com.hader.attendance/.MainActivity
-            sleep 3
-            adb exec-out screencap -p > app/build/ui-evidence/api26.png
-      - name: Require complete Phase02 regression API26
+      - name: Record runner capacity after emulator
+        if: always()
         shell: bash
         run: |
-          set -euo pipefail
-          python3 - <<'PY' | tee draft-qa/integration-gate-api26.json
-          import json, runpy
-          from pathlib import Path
-          from xml.etree import ElementTree as ET
-          data = runpy.run_path(".github/scripts/verify-t004-e-draft-results.py")
-          target = "app/build/outputs/androidTest-results/connected"
-          result = data["verify"](target)
-          p2 = "com.hader.attendance.PhaseTwoAndroidTest"
-          schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
-          roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
-          required = {
-              (roster, "mappedRoster500First"),
-              (roster, "mappedRoster500Second"),
-              (roster, "mappedRoster500Third"),
-              (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
-              (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
-              (p2, "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
-              (p2, "cancelledLectureMayRetainArchivedResourcesAtApproval"),
-              (p2, "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
-              (p2, "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
-              (roster, "mappedXlsxRoster500First"),
-              (roster, "mappedXlsxRoster500Second"),
-              (roster, "mappedXlsxRoster500Third"),
-              (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
-              (p2, "migrationPreservesVersionOne"),
-              (p2, "scopedEnrollmentV4RoundTripAndProjection"),
-              (p2, "scopedEnrollmentV4RejectsTamperingAndRollsBack"),
-              (p2, "historicalEnrollmentV5DirectoryAndSnapshots"),
-              (p2, "historicalEnrollmentV5UnknownAndScopedProjection"),
-              (p2, "academicSplitAssignmentsApproveCopyAndRejectLegacyWire"),
-              (p2, "v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering"),
-              (p2, "groupConfigurationOwnerOnlyAndRetained"),
-              (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
-          }
-          observed = {
-              (case.get("classname"), case.get("name"))
-              for path in Path(target).rglob("TEST-*.xml")
-              for case in ET.parse(path).iter("testcase")
-          }
-          missing = required - observed
-          if missing or result["tests"] < 90:
-              raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
-          print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
-          PY
+          mkdir -p draft-qa
+          free -m | tee draft-qa/host-memory-after.txt
+          if [[ -r /sys/fs/cgroup/memory.events ]]; then cat /sys/fs/cgroup/memory.events | tee draft-qa/cgroup-memory-after.txt; fi
       - name: APK metadata and temporary signature verification
+        if: matrix.api == 26
         shell: bash
         run: |
           set -euo pipefail
@@ -324,14 +267,14 @@ jobs:
             exit 1
           fi
       - name: Upload TEST-ONLY APK
-        if: ${{ inputs.mode != 'STABLE-TEST' }}
+        if: ${{ matrix.api == 26 && inputs.mode != 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: HADER-V0.2.1-TEST-ONLY
           path: dist/
           if-no-files-found: error
       - name: Fetch exact original STABLE-TEST delivery
-        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: HADER-V0.2.0-stable-test
@@ -339,14 +282,14 @@ jobs:
           run-id: 47547314544
           path: historical-apk
       - name: Check out historical seed test source
-        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 1de248cfcf3a4b48a7f8a086e67e8d865e028b2e
           path: historical-seed
           persist-credentials: false
       - name: Prepare original baseline and candidate verification (no signing secrets)
-        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         run: |
           set -euo pipefail
           mkdir -p signing-input
@@ -366,7 +309,7 @@ jobs:
           grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
           (cd signing-input && sha256sum baseline.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
       - name: Upload code-only signing inputs
-        if: ${{ inputs.mode == 'STABLE-TEST' }}
+        if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: HADER-signing-input
@@ -377,16 +320,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-QA-reports
+          name: HADER-QA-reports-api${{ matrix.api }}
           path: |
             app/build/test-results/testDebugUnitTest/
             app/build/reports/lint-results-debug.*
             app/build/outputs/androidTest-results/connected/
             app/schemas/
-            app/build/qa-api35/
             app/build/ui-evidence/
             draft-qa/*.txt
             draft-qa/*.json
+            draft-qa/*.pdf
+            draft-qa/*.csv
             dist/apk-components.json
           if-no-files-found: warn
 
