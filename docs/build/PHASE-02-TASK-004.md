@@ -76,3 +76,7 @@ Sections 3–7 remain historical design/test detail where they describe deferred
 - PASS_DEVICE_ACCEPTANCE: physical synthetic-data stable update, basic workflows/offline/performance, enrollment and notifications per retained T001–T004 requirements.
 
 The latest approved scope does not itself approve Phase02 acceptance or Phase03 start. Main remains protected by existing owner-only STABLE-TEST workflow. A staged pre-acceptance integration into main for signing requires explicit owner decision if final acceptance-before-merge rules would otherwise block signing. Such staging is not phase acceptance; retain final release lock.
+
+
+## Owner staged integration authorization — 2026-12-10
+Task HADER-P02-FINAL-STABLE-CLOSURE-20261210: owner explicitly authorizes PR11 integration into main after required successful checks, solely to enable existing owner-only main STABLE-TEST and final historical update/device acceptance. This is not Phase02 acceptance or Phase03 authorization. Preserve all previous security, isolation, exact historical certificate, data integrity and physical gates. SIMPLE FIRST deferrals remain DEFERRED BY OWNER. No new key, bypass, force push, or PR7 wholesale merge.
