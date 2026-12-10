@@ -13,8 +13,8 @@ Adopted by HADER-P01-T002 (2026-12-04). Applies to all remaining approved work i
 - Preserve approved functionality, security and stability. Do not remove essential features to hit a size target.
 - Avoid premature optimizations that jeopardize the current debug build.
 
-## Engineering targets (estimates, not guarantees)
-Final Release APK: 3–8 MB; installed app: 8–20 MB. Seek the smallest feasible footprint without compromising requirements. Debug and release sizes are not directly comparable.
+## Owner amendment — 2026-12-09 (effective immediately)
+The owner explicitly removes the 8,000,000-byte APK acceptance ceiling and authorizes additional necessary, maintained dependencies when they improve delivery, quality or stability. No replacement numerical APK ceiling is imposed. Historical size targets and caps below describe past decisions only, not current gates. Continue byte/MB/MiB measurement, variant/signature distinction, dependency/ABI impact review, and installed-size reporting on real devices. Preserve nonempty APK, integrity, signing, functional, security, accuracy, offline, data, input-file and memory/resource limits. Size review remains a reporting and engineering-review requirement; size alone does not block acceptance. Debug and release sizes are not directly comparable.
 
 ## Baseline measurement
 | Phase | Version | Variant | APK bytes | MB | Installed size | Evidence |
@@ -49,3 +49,9 @@ Actual TEST-ONLY APK 2,169,262 bytes, run47650644960, artifact15988562019. +26,9
 
 ## V0.2.1 signed field candidate — Build21
 Actual signed APK 2,181,716 bytes, original artifact15990528741, SHA256 3cd773556b9d8543e0e2c04e986f1dd8f561e93925f80df8f652fe5a76c503dc. Within 8,000,000-byte cap. Original historical update API26/35 successful, physical QA pending. Later source builds22/23 failed, 24/25 pending; no measured new APK. No new engine dependency.
+
+## T004 Build #25 — verified prior baseline
+Run47658170188 (source cc9628b0a912db2bd0ceee68ab1af2bcad205102), TEST-ONLY APK actual 2,216,118 bytes per build log, artifact15991302717. Below 8,000,000 bytes by 5,783,882. Not the new schedule-history branch; its measured APK size is pending. No comparison of installed size or stable signing to TEST-ONLY; installed size still pending.
+
+## SIMPLE FIRST verified V6 candidate — 2026-12-10
+Run 48403326315, source 170f6c89b68955d080215897787016ac8f937ece: TEST-ONLY debug 2,422,338 bytes (2.422338 MB; 2.3101 MiB), SHA256 e4dd82e7a1f410e01b048a025d43e1d807d488c1d07d7f42f7faaa1ee5cb0a2e. +8,560 bytes versus prior verified 2,413,778-byte TEST-ONLY candidate (+0.3546%). Direct production dependency remains Room runtime 2.7.2; compiler and test dependencies not runtime. No PDF/OCR dependency or model in production. No numerical size cap. Signed candidate, actual APK component measurements and installed app/data/cache remain pending; do not equate the debug measurement to stable delivery.

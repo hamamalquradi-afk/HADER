@@ -12,7 +12,7 @@ data class Permission(@PrimaryKey val id:String)
 @Entity(tableName="Users", foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"]),ForeignKey(entity=Role::class,parentColumns=["id"],childColumns=["role"])], indices=[Index("groupId"),Index("role"),Index(value=["groupId","publicKey"],unique=true)])
 data class User(@PrimaryKey val id:String,val groupId:String,val name:String,val role:String,val publicKey:String?,val active:Boolean,val createdAt:Long)
 @Entity(tableName="Students",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("userId",unique=true),Index(value=["groupId","universityId"],unique=true),Index(value=["groupId","name"])])
-data class Student(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val universityId:String,val active:Boolean)
+data class Student(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val universityId:String,val active:Boolean,@ColumnInfo(defaultValue="'GROUP_REGULAR'") val enrollmentScope:String="GROUP_REGULAR")
 @Entity(tableName="Teachers",foreignKeys=[ForeignKey(entity=User::class,parentColumns=["id"],childColumns=["userId"]),ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("userId",unique=true),Index(value=["groupId","name"])])
 data class Teacher(@PrimaryKey val id:String,val userId:String,val groupId:String,val name:String,val active:Boolean)
 @Entity(tableName="AcademicTerms",foreignKeys=[ForeignKey(entity=StudyGroup::class,parentColumns=["id"],childColumns=["groupId"])],indices=[Index("groupId")])
@@ -46,15 +46,18 @@ interface HaderDao {
  @Insert(onConflict=OnConflictStrategy.IGNORE) fun roles(v:List<Role>)
  @Insert(onConflict=OnConflictStrategy.IGNORE) fun permissions(v:List<Permission>)
  @Insert fun user(v:User)
+ @Insert fun bulkStudentUsers(v:List<User>)
  @Update fun updateUser(v:User)
  @Query("SELECT * FROM Users WHERE publicKey=:key AND active=1") fun localUser(key:String):User?
  @Query("SELECT * FROM Users WHERE id=:id") fun user(id:String):User?
  @Query("SELECT * FROM StudyGroups WHERE id=:id") fun group(id:String):StudyGroup?
  @Query("SELECT * FROM Users WHERE groupId=:g ORDER BY name") fun users(g:String):List<User>
  @Insert fun student(v:Student)
+ @Insert fun bulkStudents(v:List<Student>)
  @Update fun updateStudent(v:Student)
  @Query("SELECT * FROM Students WHERE groupId=:g ORDER BY name COLLATE NOCASE, universityId") fun students(g:String):List<Student>
  @Query("SELECT COUNT(*) FROM Students WHERE groupId=:g") fun studentCount(g:String):Int
+ @Query("SELECT * FROM Students WHERE groupId=:g AND enrollmentScope='GROUP_REGULAR' ORDER BY name COLLATE NOCASE, universityId") fun regularStudents(g:String):List<Student>
  @Query("SELECT DeviceBindings.userId FROM DeviceBindings JOIN Users ON Users.id=DeviceBindings.userId WHERE Users.groupId=:g AND Users.active=1 AND DeviceBindings.active=1") fun activeBindingUsers(g:String):List<String>
  @Query("SELECT * FROM Students WHERE id=:id") fun student(id:String):Student?
  @Query("SELECT * FROM Students WHERE userId=:id") fun studentForUser(id:String):Student?
@@ -87,6 +90,7 @@ interface HaderDao {
  @Query("SELECT * FROM Lectures WHERE scheduleId=:s ORDER BY date,startMinute") fun lectures(s:String):List<Lecture>
  @Query("SELECT * FROM Lectures WHERE id=:id") fun lecture(id:String):Lecture?
  @Insert fun audit(v:AuditLog)
+ @Insert fun bulkStudentAudits(v:List<AuditLog>)
  @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC, AuditLogs.id DESC LIMIT 100 OFFSET :offset") fun audit(g:String,offset:Int):List<AuditLog>
  @Insert fun challenge(v:EnrollmentChallenge)
  @Update fun updateChallenge(v:EnrollmentChallenge)
@@ -112,17 +116,39 @@ interface HaderDao {
  @Query("SELECT COUNT(*) FROM LectureAssignments WHERE subgroupId=:id") fun subgroupInUse(id:String):Int
  @Insert fun importBatch(v:ImportBatch)
  @Insert fun importItem(v:ImportItem)
- @Query("SELECT * FROM ImportBatches WHERE groupId=:g ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>
+ @Insert fun bulkStudentImportItems(v:List<ImportItem>)
+ @Update fun updateCandidateItem(v:ImportItem):Int
+ @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind IN ('SUBJECT_REGULAR_CANDIDATES','SUBJECT_CARRYOVER_CANDIDATES') AND b.status='DRAFT' AND b.targetKey=:sid AND i.subjectId=:sid ORDER BY b.createdAt DESC,i.sourceRow,i.id")
+ fun subjectCandidateItems(g:String,sid:String):List<ImportItem>
+ @Query("SELECT * FROM ImportBatches WHERE id=:id AND groupId=:g AND kind IN ('SUBJECT_REGULAR_CANDIDATES','SUBJECT_CARRYOVER_CANDIDATES') AND status='DRAFT'")
+ fun subjectCandidateBatch(g:String,id:String):ImportBatch?
+ @Query("SELECT i.sourceRow FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind IN ('SUBJECT_REGULAR_CANDIDATES','SUBJECT_CARRYOVER_CANDIDATES') AND b.targetKey=:sid AND b.sourceSha256=:digest AND i.sourceRow IS NOT NULL")
+ fun savedSubjectCandidateRows(g:String,sid:String,digest:String):List<Int>
+ @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.status='DRAFT' AND i.resolution='UNRESOLVED' ORDER BY b.createdAt DESC,i.sourceRow,i.id") fun unresolvedCandidates(g:String):List<ImportItem>
+ @Query("SELECT i.* FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.status='DRAFT' AND i.resolution='UNRESOLVED' AND i.id=:id") fun unresolvedCandidate(g:String,id:String):ImportItem?
+ @Query("SELECT i.sourceRow FROM ImportItems i JOIN ImportBatches b ON b.id=i.batchId WHERE b.groupId=:g AND b.kind='STUDENT_CANDIDATES' AND b.sourceSha256=:digest AND i.sourceRow IS NOT NULL") fun savedCandidateRows(g:String,digest:String):List<Int>
+ @Query("SELECT * FROM ImportBatches WHERE id=:id AND groupId=:g AND kind='STUDENT_CANDIDATES' AND status='DRAFT'") fun candidateBatch(g:String,id:String):ImportBatch?
+ @Query("SELECT * FROM ImportBatches WHERE groupId=:g AND status='COMMITTED' ORDER BY createdAt DESC,id DESC LIMIT 100") fun importBatches(g:String):List<ImportBatch>
  @Query("SELECT * FROM ImportItems WHERE batchId=:b ORDER BY sourceRow,id") fun importItems(b:String):List<ImportItem>
  @Insert fun subjectTeacher(v:SubjectTeacher)
  @Update fun updateSubjectTeacher(v:SubjectTeacher)
  @Delete fun deleteSubjectTeacher(v:SubjectTeacher)
  @Query("SELECT * FROM SubjectTeachers WHERE subjectId=:s ORDER BY validFrom,teacherId") fun subjectTeachers(s:String):List<SubjectTeacher>
+ @Update fun updateGroup(v:StudyGroup)
+ @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacher,roomLabelSnapshot=:room,subgroupLabelSnapshot=:subgroup WHERE id=:id AND lectureId=:lecture AND EXISTS(SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lecture AND w.status='DRAFT')")
+ fun freezeAdvancedAssignment(id:String,lecture:String,teacher:String?,room:String?,subgroup:String?):Int
+ @Insert fun enrollmentAssignment(v:LectureAssignment)
+ @Delete fun deleteEnrollmentAssignment(v:LectureAssignment)
+ @Query("DELETE FROM Rooms WHERE id=:id AND NOT EXISTS(SELECT 1 FROM LectureAssignments WHERE roomId=:id)") fun deleteUnusedEnrollmentRoom(id:String):Int
  @Query("SELECT * FROM LectureAssignments WHERE lectureId=:l ORDER BY id") fun lectureAssignments(l:String):List<LectureAssignment>
+ @Query("UPDATE Lectures SET subjectLabelSnapshot=:label WHERE id=:id AND scheduleId=:scheduleId AND EXISTS (SELECT 1 FROM WeeklySchedules WHERE id=:scheduleId AND status='DRAFT')")
+ fun freezeLectureSubject(id:String,scheduleId:String,label:String):Int
+ @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacherLabel, roomLabelSnapshot=:roomLabel WHERE id=:id AND lectureId=:lectureId AND EXISTS (SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lectureId AND w.status='DRAFT')")
+ fun freezeAssignmentLabels(id:String,lectureId:String,teacherLabel:String,roomLabel:String):Int
  @Insert fun revocation(v:DeviceRevocation)
  @Query("SELECT * FROM DeviceRevocations WHERE userId=:u ORDER BY revision DESC") fun revocations(u:String):List<DeviceRevocation>
 }
-@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class,Subgroup::class,StudentSubgroup::class,SubjectMembership::class,SubjectTeacher::class,RoomRecord::class,LectureAssignment::class,ImportBatch::class,ImportItem::class],version=4,exportSchema=true)
+@Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class,Subgroup::class,StudentSubgroup::class,SubjectMembership::class,SubjectTeacher::class,RoomRecord::class,LectureAssignment::class,ImportBatch::class,ImportItem::class],version=5,exportSchema=true)
 abstract class HaderDatabase:RoomDatabase(){
  abstract fun dao():HaderDao
  companion object {
@@ -143,6 +169,12 @@ abstract class HaderDatabase:RoomDatabase(){
   val MIGRATION_3_4=object:androidx.room.migration.Migration(3,4){
    override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase)=SchemaFour.migrate(db)
   }
-  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4).addCallback(SchemaFour.CALLBACK).build()
+  val MIGRATION_4_5=object:androidx.room.migration.Migration(4,5){
+   override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
+    db.execSQL("ALTER TABLE Students ADD COLUMN enrollmentScope TEXT NOT NULL DEFAULT 'GROUP_REGULAR'")
+    SchemaFive.install(db)
+   }
+  }
+  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
  }
 }

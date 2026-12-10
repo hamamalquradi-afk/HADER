@@ -28,11 +28,25 @@ class MainActivity:Activity(){
  private var temporalRefresh:(()->Unit)?=null
  private var lastTemporal=""
  private var pendingGrant:String?=null
- private data class CatalogTarget(val kind:DraftKind,val route:Route,val termId:String?,val scheduleId:String?)
+ private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
+ private var pendingMappedCatalog:CatalogTarget?=null
+ private var pendingStudents:ImportPickerScope?=null
+ private var pendingMappedStudents:ImportPickerScope?=null
+ private data class SubjectCandidatePicker(val scope:ImportPickerScope,val subject:Subject,val type:String,val mapped:Boolean=false)
+ private var pendingSubjectCandidates:SubjectCandidatePicker?=null
+ private var pendingImportSummaryExport:ImportSummaryExportRequest?=null
+ private var pendingStudentCsvTemplate:StudentCsvTemplateRequest?=null
+ private var activeImportErrorPreview:ImportErrorPreview?=null
+ private var pendingImportErrorExport:ImportErrorExportRequest?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
  private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
+ private var subjectReviewControl:Button?=null
  private var busy=false
+  set(value){
+   field=value
+   subjectReviewControl?.isEnabled=!value
+  }
  private val navigation=NavigationState()
  private var displayed:Route?=null
  private var currentScroll:ScrollView?=null
@@ -41,11 +55,35 @@ class MainActivity:Activity(){
  private var actorId:String?=null
  private var restoring=false
  private var platformBack:Any?=null
- private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean)
+ private data class StudentFormDraft(val route:Route,val actorId:String,val values:List<String>)
+ private data class LectureFormDraft(val route:Route,val actor:String,val subjectId:String,val lectureId:String?,val original:List<String>,val values:List<String>,val weekStart:String,val status:Int=-1,val teacherId:String?=null)
+ private data class RetainedNav(val actorId:String?,val routes:List<RouteEntry>,val discardedPreview:Boolean,val studentDraft:StudentFormDraft?,val lectureDraft:LectureFormDraft?)
+ private var pendingLectureDraft:LectureFormDraft?=null
+ private var activeLectureDraft:LectureFormDraft?=null
+ private var lectureDraftReader:(()->LectureFormDraft?)?=null
+ private var lectureStepDialog:AlertDialog?=null
+ private var lectureSavePending=false
+ private fun sameLectureRoute(d:LectureFormDraft)=actorId==d.actor&&navigation.current.route==d.route&&d.route.page==Page.SCHEDULE_DETAIL
+ private var pendingStudentDraft:StudentFormDraft?=null
+ private var studentDraftReader:(()->StudentFormDraft?)?=null
+ private var activeFormDialog:AlertDialog?=null
+ private class FormSubmission(val dialog:AlertDialog,val edits:List<EditText>){
+  var started=false
+  fun pending(value:Boolean){
+   edits.forEach{it.isEnabled=!value}
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=!value
+   dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=!value
+   dialog.setCancelable(!value)
+   dialog.setCanceledOnTouchOutside(!value)
+  }
+ }
+ private var formSubmission:FormSubmission?=null
  @Suppress("DEPRECATION")
  override fun onRetainNonConfigurationInstance():Any{
   capturePosition()
-  return RetainedNav(actorId,navigation.retainedEntries(),navigation.current.route.page==Page.IMPORT_PREVIEW)
+  return RetainedNav(actorId,navigation.retainedEntries(),navigation.current.route.page==Page.IMPORT_PREVIEW,
+    if(busy)null else studentDraftReader?.invoke(),
+    if(lectureSavePending)null else (lectureDraftReader?.invoke()?:activeLectureDraft)?.takeIf{sameLectureRoute(it)})
  }
  private fun capturePosition(){
   if(displayed!=navigation.current.route)return
@@ -104,6 +142,7 @@ class MainActivity:Activity(){
    Page.HOME->home()
    Page.JOIN->join()
    Page.STUDENTS->students(r.query)
+   Page.CANDIDATES->candidateDrafts(r.query)
    Page.TEACHERS->teachers(r.query)
    Page.TERMS->terms()
    Page.SUBJECTS->subjects(r.term,r.query)
@@ -129,7 +168,7 @@ class MainActivity:Activity(){
    Page.HOME,Page.TODAY,Page.WEEK->true
    Page.JOIN,Page.IMPORT_PREVIEW->false
    Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.SUBJECT_TEACHERS,Page.ROOMS->u.role==Rules.OWNER
-   Page.STUDENTS->service.canManage("STUDENTS")
+   Page.STUDENTS,Page.CANDIDATES->service.canManage("STUDENTS")
    Page.TEACHERS->service.canManage("TEACHERS")
    Page.SUBJECTS->u.role==Rules.TEACHER||service.canManage("SUBJECTS")
    Page.SCHEDULES->service.canManage("SCHEDULES")
@@ -154,10 +193,13 @@ class MainActivity:Activity(){
    if(entries.isEmpty())home()
    else{
     try{
-     navigation.restore(entries,inMemory=retained!=null);displayed=null;restoring=true;renderRoute(navigation.current.route)
+     navigation.restore(entries,inMemory=retained!=null);displayed=null;restoring=true
+      pendingStudentDraft=retained?.studentDraft?.takeIf{it.actorId==u?.id&&it.route==navigation.current.route&&it.route.page==Page.STUDENTS}
+      pendingLectureDraft=retained?.lectureDraft?.takeIf{it.actor==u?.id&&sameLectureRoute(it)}
+      renderRoute(navigation.current.route)
      if(retained?.discardedPreview==true)Toast.makeText(this,"لم تُحفظ معاينة الاستيراد؛ اختر الملف مجددًا",Toast.LENGTH_LONG).show()
     }
-    catch(_:Exception){restoring=false;home()}
+    catch(_:Exception){pendingStudentDraft=null;pendingLectureDraft=null;restoring=false;home()}
    }
   }
  }
@@ -172,9 +214,12 @@ class MainActivity:Activity(){
   val t=LocalDate.now().toString()+"|"+java.time.ZoneId.systemDefault().id
   if(lastTemporal!=t){lastTemporal=t;if(!busy)temporalRefresh?.invoke()}
  }
- override fun onDestroy(){worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
+ override fun onDestroy(){activeFormDialog?.dismiss();lectureStepDialog?.dismiss();studentDraftReader=null;pendingStudentDraft=null;lectureDraftReader=null;activeLectureDraft=null;pendingLectureDraft=null;worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,route:Route){
+  activeLectureDraft=null;lectureDraftReader=null
+  activeImportErrorPreview=null
+  subjectReviewControl=null
   capturePosition()
   val entry=navigation.visit(route);displayed=route;restoredPosition=entry.position;restoring=false
   currentList=null
@@ -194,27 +239,61 @@ class MainActivity:Activity(){
   scroll.post{if(currentScroll===scroll)scroll.scrollTo(0,y)}
  }
  private fun note(s:String){body.addView(TextView(this).apply{text=s;textSize=16f;setPadding(dp(4),dp(8),dp(4),dp(8));setTextIsSelectable(true)})}
- private fun button(text:String,click:()->Unit){body.addView(Button(this).apply{this.text=text;isAllCaps=false;setOnClickListener{if(!busy)click()}})}
+ private fun button(text:String,reflectSubjectReviewBusy:Boolean=false,click:()->Unit){body.addView(Button(this).apply{
+  this.text=text;isAllCaps=false
+  if(reflectSubjectReviewBusy){subjectReviewControl=this;isEnabled=!busy}
+  setOnClickListener{if(!busy)click()}
+ })}
  private fun error(e:Throwable){if(!isFinishing)AlertDialog.Builder(this).setTitle("تعذر التنفيذ").setMessage(if(e is IllegalArgumentException||e is IllegalStateException)e.message?:"بيانات غير صالحة" else "تحقق من البيانات أو الملف ثم أعد المحاولة").setPositiveButton("حسنًا",null).show()}
  private fun <T> work(task:()->T,done:(T)->Unit){
   if(busy)return;busy=true
-  worker.execute{try{val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed)done(result)}}catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){if(restoring){restoring=false;home()}else error(e)}}}}
+  // Only work started directly by this submit owns the form's dismissal.
+  val submission=formSubmission
+  if(submission!=null){submission.started=true;submission.pending(true);formSubmission=null}
+  worker.execute{try{
+   val result=task();runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){submission?.dialog?.dismiss();done(result)}}
+  }catch(e:Exception){runOnUiThread{busy=false;if(!isFinishing&&!isDestroyed){
+   submission?.takeIf{it.dialog.isShowing}?.let{it.started=false;it.pending(false)}
+   if(restoring){pendingStudentDraft=null;pendingLectureDraft=null;restoring=false;home()}else error(e)
+  }}}}
  }
- private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},done:(List<String>)->Unit){
+ private fun form(title:String,fields:List<Pair<String,String>>,original:List<String> = fields.map{it.second},retainStudent:Boolean=false,captureLecture:((List<String>)->LectureFormDraft)?=null,done:(List<String>)->Unit){
   val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(8),dp(20),dp(8))}
-  val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL}.also{layout.addView(it)}}
+  val edits=fields.map{(hint,value)->EditText(this).apply{this.hint=hint;setText(value);maxLines=3;layoutDirection=View.LAYOUT_DIRECTION_RTL;isSaveEnabled=false}.also{layout.addView(it)}}
   val scroll=ScrollView(this).apply{addView(layout)}
-  val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ"){_,_->if(!busy)done(edits.map{it.text.toString()})}.setNegativeButton("إلغاء",null).create()
+  val dialog=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("حفظ",null).setNegativeButton("إلغاء",null).create()
+  val route=navigation.current.route
+  val actor=actorId
+  val submission=FormSubmission(dialog,edits)
   fun abandon(){
    val draft=edits.map{it.text.toString()}
    if(draft==original)return
    AlertDialog.Builder(this).setMessage("تجاهل التعديلات غير المحفوظة؟")
-    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,done)}
-    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,done)}.show()
+    .setPositiveButton("تجاهل",null).setNegativeButton("متابعة التحرير"){_,_->form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,captureLecture,done)}
+    .setOnCancelListener{form(title,fields.mapIndexed{i,f->f.first to draft[i]},original,retainStudent,captureLecture,done)}.show()
   }
+  activeFormDialog=dialog
+  studentDraftReader=if(retainStudent&&actor!=null&&route.page==Page.STUDENTS){
+   {if(dialog.isShowing&&navigation.current.route==route&&actorId==actor)StudentFormDraft(route,actor,edits.map{it.text.toString()})else null}
+  }else null
+  lectureDraftReader=captureLecture?.let{capture->{if(dialog.isShowing)capture(edits.map{it.text.toString()}).takeIf{sameLectureRoute(it)}else null}}
+  dialog.setOnDismissListener{if(activeFormDialog===dialog){activeFormDialog=null;studentDraftReader=null;lectureDraftReader=null}}
   dialog.setOnCancelListener{abandon()}
   dialog.show()
-  dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{dialog.dismiss();abandon()}
+  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+   if(!busy&&!submission.started){
+    formSubmission=submission
+    try{done(edits.map{it.text.toString()});if(!submission.started)dialog.dismiss()}
+    catch(e:Exception){if(dialog.isShowing)submission.pending(false);error(e)}
+    finally{formSubmission=null}
+   }
+  }
+  dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{if(!busy){dialog.dismiss();abandon()}}
+ }
+ private fun addStudentForm(values:List<String> = listOf("","")){
+  form("طالب جديد",listOf("الاسم الكامل" to values[0],"الرقم الجامعي" to values[1]),original=listOf("",""),retainStudent=true){v->
+   work({service.addStudent(v[0],v[1])}){students()}
+  }
  }
  private fun confirm(message:String,done:()->Unit){AlertDialog.Builder(this).setMessage(message).setPositiveButton("تأكيد"){_,_->done()}.setNegativeButton("إلغاء",null).show()}
  private fun choose(title:String,labels:List<String>,done:(Int)->Unit){if(labels.isEmpty()){Toast.makeText(this,"لا توجد بيانات",Toast.LENGTH_SHORT).show();return};AlertDialog.Builder(this).setTitle(title).setItems(labels.toTypedArray()){_,i->done(i)}.setNegativeButton("إلغاء",null).show()}
@@ -243,6 +322,9 @@ class MainActivity:Activity(){
    if(u.role==Rules.DEPUTY)button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->work({service.signTransferAcceptance(v[0])}){showText("إثبات القبول — أرسله للمندوب",it)}}}
    if(u.role==Rules.OWNER){
     button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()};button("إدارة القاعات"){rooms()}
+    button("إعدادات البرنامج والمستوى"){work({service.groupConfiguration()}){g->
+     form("إعدادات المجموعة",listOf("البرنامج" to g.program.orEmpty(),"المستوى" to g.level.orEmpty())){v->work({service.setGroupConfiguration(v[0],v[1])}){home()}}
+    }}
     button("الإعدادات وبصمة المندوب"){work({service.ownerFingerprint()}){showText("بصمة المندوب — تحقق منها مباشرة",it)}}
     FridayReminder.schedule(this)
     if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("asked",false)){
@@ -258,12 +340,12 @@ class MainActivity:Activity(){
  private fun join(){
   screen("الانضمام إلى مجموعة",Route(Page.JOIN))
   note("اطلب تحديًا من المندوب. تحقق من بصمة مفتاحه عبر لقاء مباشر أو قناة موثوقة مستقلة. لا تختَر دورك بنفسك.")
-  button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).apply();showText("أرسل الإثبات للمندوب",proof)}}}
+  button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).putString("challengeContext",v[0].trim()).apply();showText("أرسل الإثبات للمندوب",proof)}}}
   button("فتح ملف التفويض المشفر"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},56)}
   button("قبول نص التفويض الموقّع"){form("تفويض التسجيل",listOf("نص التفويض" to "","بصمة المندوب الموثوقة SHA-256" to "")){v->acceptToken(v[0],v[1])}}
  }
  private fun acceptToken(token:String,fingerprint:String){
-  work({service.acceptGrant(token,prefs.getString("challenge","")!!,fingerprint)}){prefs.edit().remove("challenge").apply();home()}
+  work({service.acceptGrant(token,prefs.getString("challenge","")!!,fingerprint,prefs.getString("challengeContext",null))}){prefs.edit().remove("challenge").remove("challengeContext").apply();home()}
  }
  private fun showGrant(token:String){
   val labels=if(token.length<32000)listOf("حفظ ملف التسجيل المشفر","نسخ التفويض")else listOf("حفظ ملف التسجيل المشفر")
@@ -273,8 +355,8 @@ class MainActivity:Activity(){
   }
  }
  private fun enroll(uid:String){
-  choose("اعتماد جهاز",listOf("إنشاء تحدي متوافق (10 دقائق)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","إنشاء تحدي للعلاقات الجديدة (V3)")){i->
-   if(i==0||i==3)work({service.challengeText(uid,i==3)}){showText("أرسل التحدي",it)}
+  choose("اعتماد جهاز",listOf("إنشاء تحدي للتعيينات المتقدمة (V6)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","تحدي قديم (V3 — دون لقطات تاريخية)","تحدي قديم للطالب المقيد (V4)","تحدي قديم (V2)","تحدي يحفظ التاريخ والنطاق (V5)")){i->
+   if(i==0||i==3||i==4||i==5||i==6)work({service.challengeText(uid,i==3,i==4,historical=i==6,assignmentWire=i==0)}){showText("أرسل التحدي",it)}
    else form("إثبات الجهاز",listOf("النص الموقّع" to "")){v->confirm(if(i==2)"تغيير الجهاز يلغي الاعتماد السابق محليًا؛ يلزم إيصال الإلغاء للأجهزة الأخرى." else "اعتماد الجهاز لهذا الحساب؟"){
     work({val p=v[0].trim().split("|");require(p.size==4);service.approveDevice(p[0],p[1],p[2],p[3],i==2,uid)}){showGrant(it)}
    }}
@@ -283,51 +365,376 @@ class MainActivity:Activity(){
  private fun students(query:String=""):Unit=work({Triple(service.students(query),service.boundUsers(),service.actor()?.role)}){(items,bound,role)->
   screen("إدارة الطلاب",Route(Page.STUDENTS,query=query));note("عدد النتائج: "+items.size)
   button("بحث بالاسم أو الرقم"){form("بحث",listOf("بحث" to query)){students(it[0])}}
-  button("إضافة طالب"){form("طالب جديد",listOf("الاسم الكامل" to "","الرقم الجامعي" to "")){v->work({service.addStudent(v[0],v[1])}){students()}}}
-  button("استيراد CSV / XLSX"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
+  button("إضافة طالب"){addStudentForm()}
+  button("استيراد CSV / XLSX"){pendingStudents=ImportPickerScope(navigation.current.route,actorId);startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},55)}
   button("لصق كشف CSV"){form("كشف الطلاب (CSV)",listOf("الاسم,الرقم الجامعي" to "")){v->
    work({service.prepareStudentReview(v[0].byteInputStream(),"csv")}){renderStudentReview(it)}
   }}
-  listRows(items.map{it.name+" • "+it.universityId+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
-   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز")else listOf("تعديل البيانات","تغيير حالة الحساب")){action->when(action){
+  button("حفظ قالب CSV للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.CSV)}
+  button("حفظ قالب Excel للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.XLSX)}
+  button("حفظ قالب PDF للطلاب"){chooseStudentTemplateDestination(StudentTemplateFormat.PDF)}
+  button("تعيين أعمدة كشف الطلاب"){chooseStudentMappingSource()}
+  button("المرشحون غير المعتمدين"){candidateDrafts()}
+  listRows(items.map{it.name+" • "+it.universityId+(if(it.enrollmentScope==StudentEligibility.SUBJECT_ONLY)" • مقيد بمواد" else "")+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
+   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز","المواد المؤهل لها")else listOf("تعديل البيانات","تغيير حالة الحساب","المواد المؤهل لها")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
     1->confirm("تغيير حالة الحساب دون حذف السجلات؟"){work({service.updateStudent(s.id,s.name,s.universityId,!s.active)}){students(query)}}
-    2->enroll(s.userId)
+    2->if(role==Rules.OWNER)enroll(s.userId)else work({service.activeStudentSubjects(s.id)}){showText("المواد المؤهل لها",it.joinToString("\n"){sub->sub.name}.ifEmpty{"لا توجد مواد مؤكدة"})}
+    4->work({service.activeStudentSubjects(s.id)}){showText("المواد المؤهل لها",it.joinToString("\n"){sub->sub.name}.ifEmpty{"لا توجد مواد مؤكدة"})}
     3->work({service.signedRevocations(s.userId)}){showText("سجلات الإلغاء الموقعة",it.joinToString("\n\n").ifEmpty{"لا يوجد إلغاء"})}
    }}
   }
+  val draft=pendingStudentDraft
+  pendingStudentDraft=null
+  if(draft!=null&&draft.actorId==actorId&&draft.route==navigation.current.route)addStudentForm(draft.values)
+ }
+ private fun chooseStudentMappingSource(){
+  val route=navigation.current.route
+  val actor=actorId
+  if(route.page!=Page.STUDENTS||actor==null||pendingMappedStudents!=null)return
+  choose("مصدر الكشف لتعيين الأعمدة",listOf("ملف CSV / XLSX","لصق CSV")){index->
+   if(index==0){
+    pendingMappedStudents=ImportPickerScope(route,actor)
+    try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},STUDENT_MAPPING_REQUEST)}
+    catch(e:Exception){pendingMappedStudents=null;error(e)}
+   }else form("كشف الطلاب لتعيين الأعمدة",listOf("الصق CSV مع صف العناوين" to "")){v->
+    work({service.prepareStudentMapping(v[0].byteInputStream(),"csv")}){chooseStudentMapping(it,route)}
+   }
+  }
+ }
+ private fun chooseStudentMapping(draft:StudentMappingDraft,route:Route){
+  fun current()=navigation.current.route==route&&route.page==Page.STUDENTS&&actorId==draft.scope.actorId
+  chooseStudentColumns(draft,::current){mapping->
+   if(current())work({service.projectStudentMapping(draft,mapping)}){if(current())renderStudentReview(it)}
+  }
+ }
+ private fun chooseSubjectMapping(target:SubjectMappingDraft){
+  val route=Route(Page.SUBJECT_MEMBERS,term=target.subject.termId,id=target.subject.id)
+  fun current()=navigation.current.route==route&&actorId==target.draft.scope.actorId
+  chooseStudentColumns(target.draft,::current){mapping->
+   if(current())work({service.projectSubjectMapping(target,mapping)}){if(current())confirmSubjectCandidateRows(it)}
+  }
+ }
+ private fun chooseStudentColumns(draft:StudentMappingDraft,current:()->Boolean,done:(StudentColumnMapping)->Unit){
+  if(!current())return
+  val columns=draft.headers.indices.filter{StudentColumnMapping.allowed(draft.headers[it])}
+  if(columns.isEmpty()){error(IllegalArgumentException("لا توجد أعمدة قابلة للتعيين"));return}
+  fun label(i:Int)="عمود "+(i+1)+" • "+draft.headers[i].take(100)
+  choose("حدد عمود الاسم الكامل",columns.map(::label)){n->
+   val name=columns[n]
+   val ids=columns.filter{it!=name}
+   if(current())choose("حدد عمود الرقم الجامعي",ids.map(::label)+listOf("لا يوجد عمود رقم جامعي؛ مراجعة يدوية")){i->
+    val id=ids.getOrNull(i)
+    val mapping=StudentColumnMapping(name,id)
+    val idLabel=id?.let(::label)?:"غير موجود؛ لا يمكن حفظ الطالب قبل إدخال رقم صحيح"
+    confirm("الاسم: "+label(name)+"\nالرقم الجامعي: "+idLabel+"\nتأكد من الهوية؛ لا تستخدم الدرجات أو أرقام الصفوف. ستفتح معاينة دون حفظ.") {
+     if(current())done(mapping)
+    }
+   }
+  }
+ }
+ private fun chooseStudentTemplateDestination(format:StudentTemplateFormat){
+  val route=navigation.current.route
+  val expectedActor=actorId
+  if(route.page!=Page.STUDENTS||expectedActor==null||pendingStudentCsvTemplate!=null)return
+  work({service.studentCsvTemplateScope(expectedActor)}){scope->
+   if(navigation.current.route!=route||actorId!=expectedActor||scope.actorId!=expectedActor){
+    Toast.makeText(this,"تغير الحساب أو الشاشة؛ أعد حفظ القالب",Toast.LENGTH_LONG).show()
+   }else{
+    pendingStudentCsvTemplate=StudentCsvTemplateRequest(route,scope,format)
+    val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+     type=format.mime;addCategory(Intent.CATEGORY_OPENABLE)
+     putExtra(Intent.EXTRA_TITLE,format.filename)
+    }
+    try{startActivityForResult(intent,STUDENT_CSV_TEMPLATE_REQUEST)}catch(e:Exception){
+     pendingStudentCsvTemplate=null;error(e)
+    }
+   }
+  }
+ }
+ private fun <T> withStructuredSource(uri:android.net.Uri,consume:(java.io.InputStream,String)->T):T{
+  require(uri.scheme==android.content.ContentResolver.SCHEME_CONTENT){"مصدر ملف غير مدعوم"}
+  val name=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}
+  return ImportSourceGuard.read(requireNotNull(contentResolver.openInputStream(uri)){"تعذر فتح الملف"},name,contentResolver.getType(uri),consume)
  }
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
-  if(resultCode!=RESULT_OK){if(requestCode==57)pendingGrant=null;if(requestCode==58)pendingCatalog=null;return}
-  val uri=data?.data?:return
-  if(requestCode==58){
-   val target=pendingCatalog;pendingCatalog=null
-   if(target==null||navigation.current.route!=target.route)return
+  if(requestCode==STUDENT_CSV_TEMPLATE_REQUEST){
+   val request=pendingStudentCsvTemplate
+   pendingStudentCsvTemplate=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   val current=ImportPickerScope(navigation.current.route,actorId)
+   when(decideStudentCsvTemplateResult(resultCode==RESULT_OK,uri!=null,busy,request,current)){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{
+     Toast.makeText(this,"لم يُحفظ القالب؛ افتح شاشة الطلاب وأعد المحاولة",Toast.LENGTH_LONG).show()
+     return
+    }
+    ImportPickerDecision.OPEN->Unit
+   }
+   val selected=requireNotNull(request)
+   val destination=requireNotNull(uri)
    work({
-    val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-    requireNotNull(contentResolver.openInputStream(uri)).use{service.prepareCatalogReview(it,file.substringAfterLast('.',""),target.kind,target.termId,target.scheduleId)}
-   }){renderCatalogReview(it)}
+    val bytes=service.studentCsvTemplateBytes(selected.scope,selected.format)
+    if(selected.format==StudentTemplateFormat.PDF){
+     writeVerifiedStudentPdf(bytes,{contentResolver.openOutputStream(destination,"wt")},
+      {contentResolver.openInputStream(destination)})
+    }else{
+     requireNotNull(contentResolver.openOutputStream(destination,"wt")){"تعذر فتح وجهة حفظ القالب"}.use{
+      it.write(bytes);it.flush()
+     }
+    }
+   }){
+    Toast.makeText(this,selected.format.savedMessage,Toast.LENGTH_LONG).show()
+   }
    return
   }
+  if(requestCode==59){
+   val pending=pendingImportSummaryExport
+   pendingImportSummaryExport=null
+   val uri=data?.data
+   when(decideImportSummaryExportResult(resultCode==RESULT_OK,uri!=null,busy,pending,navigation.current.route,actorId)){
+    ImportSummaryExportDecision.IGNORE->return
+    ImportSummaryExportDecision.RETRY->{
+     Toast.makeText(this,"تعذر إتمام التصدير؛ افتح سجل الاستيراد وابدأ من جديد",Toast.LENGTH_LONG).show()
+     return
+    }
+    ImportSummaryExportDecision.WRITE->Unit
+   }
+   val request=requireNotNull(pending)
+   val destination=requireNotNull(uri)
+   work({
+    val returnedScope=service.importHistoryExportScope(request.scope.actorId)
+    require(returnedScope==request.scope){"تغيرت صلاحية المالك أو المجموعة؛ أعد التصدير"}
+    writeRedactedImportSummary(
+     prepare={service.redactedImportHistoryCsv(request.scope)},
+     openDestination={contentResolver.openOutputStream(destination,"wt")}
+    )
+   }){
+    Toast.makeText(this,"تم حفظ ملخص الاستيراد المنقح",Toast.LENGTH_LONG).show()
+   }
+   return
+  }
+  if(requestCode==IMPORT_ERROR_EXPORT_REQUEST){
+   val pending=pendingImportErrorExport
+   pendingImportErrorExport=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportErrorExportResult(resultCode==RESULT_OK,uri!=null,busy,pending,activeImportErrorPreview,navigation.current.route,actorId)){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغيرت المعاينة؛ أعد اختيار وجهة التصدير",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val request=requireNotNull(pending)
+   val destination=requireNotNull(uri)
+   work({
+    writeVerifiedImportErrors(
+     prepare={service.redactedImportErrors(request.preview)},
+     openOutput={contentResolver.openOutputStream(destination,"wt")},
+     openInput={contentResolver.openInputStream(destination)}
+    )
+   }){Toast.makeText(this,"تم حفظ تقرير أخطاء الاستيراد المنقح",Toast.LENGTH_LONG).show()}
+   return
+  }
+  if(requestCode==64){
+   val pending=pendingSubjectCandidates
+   pendingSubjectCandidates=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,pending?.scope,ImportPickerScope(navigation.current.route,actorId))){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغير الحساب أو المادة؛ اختر الكشف مجددًا",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val target=requireNotNull(pending);val selected=requireNotNull(uri)
+   if(target.mapped){
+    work({
+     withStructuredSource(selected){input,format->service.prepareSubjectMapping(target.subject.id,target.type,input,format)}
+    }){mapped->if(mapped.subject==target.subject)chooseSubjectMapping(mapped)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
+   }else work({
+    withStructuredSource(selected){input,format->service.prepareSubjectCandidateReview(target.subject.id,target.type,input,format)}
+   }){preview->if(preview.subject==target.subject)confirmSubjectCandidateRows(preview)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))}
+   return
+  }
+  if(requestCode==CATALOG_MAPPING_REQUEST){
+   val pending=pendingMappedCatalog
+   pendingMappedCatalog=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,pending?.scope,ImportPickerScope(navigation.current.route,actorId))){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغير الحساب أو الشاشة؛ اختر الكشف مجددًا",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val target=requireNotNull(pending);val selected=requireNotNull(uri)
+   work({
+    withStructuredSource(selected){input,format->service.prepareCatalogMapping(input,format,target.kind,target.termId,target.scheduleId)}
+   }){chooseCatalogMapping(it,target)}
+   return
+  }
+  if(requestCode==STUDENT_MAPPING_REQUEST){
+   val pending=pendingMappedStudents
+   pendingMappedStudents=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,pending,ImportPickerScope(navigation.current.route,actorId))){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{Toast.makeText(this,"تغير الحساب أو الشاشة؛ اختر الكشف مجددًا",Toast.LENGTH_LONG).show();return}
+    ImportPickerDecision.OPEN->Unit
+   }
+   val selected=requireNotNull(uri);val route=requireNotNull(pending).route
+   work({
+    withStructuredSource(selected){input,format->service.prepareStudentMapping(input,format)}
+   }){chooseStudentMapping(it,route)}
+   return
+  }
+  if(requestCode==55||requestCode==58){
+   val target=if(requestCode==58)pendingCatalog else null
+   val scope=if(requestCode==55)pendingStudents else target?.scope
+   if(requestCode==55)pendingStudents=null else pendingCatalog=null
+   val uri=data?.data?.takeIf{it.scheme==android.content.ContentResolver.SCHEME_CONTENT}
+   val current=ImportPickerScope(navigation.current.route,actorId)
+   when(decideImportPickerResult(resultCode==RESULT_OK,uri!=null,busy,scope,current)){
+    ImportPickerDecision.IGNORE->return
+    ImportPickerDecision.RETRY->{
+     Toast.makeText(this,"لم يُقرأ ملف الاستيراد؛ افتح شاشة الاستيراد واختر الملف مجددًا",Toast.LENGTH_LONG).show()
+     return
+    }
+    ImportPickerDecision.OPEN->Unit
+   }
+   val selectedUri=requireNotNull(uri)
+   if(requestCode==58){
+    val catalog=requireNotNull(target)
+    work({
+     withStructuredSource(selectedUri){input,format->service.prepareCatalogReview(input,format,catalog.kind,catalog.termId,catalog.scheduleId)}
+    }){renderCatalogReview(it)}
+   }else{
+    work({
+     withStructuredSource(selectedUri){input,format->service.prepareStudentReview(input,format)}
+    }){renderStudentReview(it)}
+   }
+   return
+  }
+  if(resultCode!=RESULT_OK){if(requestCode==57)pendingGrant=null;return}
+  val uri=data?.data?:return
   if(requestCode==56){work({requireNotNull(contentResolver.openInputStream(uri)).use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<2_000_000);out.write(buffer,0,n)};String(out.toByteArray(),Charsets.UTF_8)}}){token->form("تحقق من بصمة المندوب",listOf("SHA-256 من قناة موثوقة" to "")){v->acceptToken(token,v[0])}};return}
   if(requestCode==57){val token=pendingGrant?:return;pendingGrant=null;work({requireNotNull(contentResolver.openOutputStream(uri)).use{it.write(token.toByteArray(Charsets.UTF_8))}}){Toast.makeText(this,"تم حفظ ملف التسجيل المشفر",Toast.LENGTH_LONG).show()};return}
-  if(requestCode!=55||navigation.current.route.page!=Page.STUDENTS)return
-  work({
-   val file=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
-   requireNotNull(contentResolver.openInputStream(uri)).use{service.prepareStudentReview(it,file.substringAfterLast('.', ""))}
-  }){renderStudentReview(it)}
  }
- private fun renderStudentReview(review:StudentReview){
+ private fun chooseImportErrorDestination(preview:ImportErrorPreview){
+  val route=navigation.current.route
+  if(activeImportErrorPreview!==preview||route.page!=Page.IMPORT_PREVIEW||actorId!=preview.scope.actorId||pendingImportErrorExport!=null)return
+  work({service.redactedImportErrors(preview)}){_ ->
+   if(activeImportErrorPreview!==preview||navigation.current.route!=route||actorId!=preview.scope.actorId)return@work
+   pendingImportErrorExport=ImportErrorExportRequest(route,preview)
+   val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+    type="text/csv";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"hader-import-errors.csv")
+   }
+   try{startActivityForResult(intent,IMPORT_ERROR_EXPORT_REQUEST)}
+   catch(e:Exception){pendingImportErrorExport=null;error(e)}
+  }
+ }
+ private fun reviewOptions(state:ReviewViewState,display:ReviewDisplay,
+  change:(ReviewViewState)->Unit,selectVisible:()->Unit,clearVisible:()->Unit){
+  note("المرشح: "+state.filter.label+" • النتائج: "+display.visible.size+" • مخفية: "+display.hidden)
+  note("محددة: "+display.selected+" • غير محددة: "+display.unselected+" • محددة معروضة: "+display.selectedVisible)
+  button("بحث وتصفية المعاينة"){
+   choose("خيارات المعاينة",listOf("بحث في المعاينة","اختيار المرشح","مسح البحث والمرشح",
+    "تحديد الصفوف الصالحة المعروضة","استبعاد الصفوف المعروضة / إلغاء تحديدها")){action->
+    when(action){
+     0->form("بحث في المعاينة",listOf("اسم أو رقم أو صف 2" to state.query)){v->change(state.copy(query=v[0]))}
+     1->choose("اختيار المرشح",ReviewFilter.entries.map{it.label}){i->change(state.copy(filter=ReviewFilter.entries[i]))}
+     2->change(ReviewViewState())
+     3->selectVisible()
+     4->clearVisible()
+    }
+   }
+  }
+  if(display.visible.isEmpty())note("لا توجد صفوف مطابقة")
+ }
+ private fun reviewEditNotice(sourceRow:Int,before:ReviewDisplayRow,after:ReviewDisplayRow,visible:Boolean){
+  val message=when{
+   before.issues.isNotEmpty()&&after.issues.isEmpty()->"أصبح الصف صالحًا"
+   before.issues.isEmpty()&&after.issues.isNotEmpty()->"أصبح الصف يحتاج مراجعة"
+   before.duplicate!=after.duplicate->"تغيرت حالة التكرار"
+   else->"تم تحديث التحقق"
+  }
+  Toast.makeText(this,"صف "+sourceRow+": "+message+(if(!visible)"؛ لم يعد يطابق العرض الحالي" else ""),Toast.LENGTH_LONG).show()
+ }
+ private fun chooseCandidateRows(rows:List<ReviewRow>,done:(Set<Int>)->Unit){
+  val checked=BooleanArray(rows.size)
+  AlertDialog.Builder(this).setTitle("حدد المرشحين للحفظ لاحقًا")
+   .setMultiChoiceItems(rows.map{"صف "+it.sourceRow+" • "+it.name+" • "+it.number}.toTypedArray(),checked){_,i,v->checked[i]=v}
+   .setPositiveButton("متابعة"){_,_->
+    val selected=rows.filterIndexed{i,_->checked[i]}.map{it.sourceRow}.toSet()
+    if(selected.isEmpty())error(IllegalArgumentException("لم تحدد أي مرشح"))else done(selected)
+   }.setNegativeButton("إلغاء",null).show()
+ }
+ private fun candidateDrafts(query:String="",reason:String?=null):Unit=work({service.unresolvedCandidates(query,reason)}){items->
+  screen("المرشحون غير المعتمدين",Route(Page.CANDIDATES,query=query))
+  note("مسودات محلية منفصلة عن الطلاب والحسابات والتحضير. النتائج: "+items.size)
+  button("بحث في المرشحين"){form("بحث",listOf("الاسم أو الرقم أو الصف" to query)){candidateDrafts(it[0],reason)}}
+  button("تصفية المرشحين"){
+   val codes=listOf(null,"MISSING_ID","INVALID_ID","EXISTING_ID","DUPLICATE_ID","UNVERIFIED_ID")
+   choose("سبب المراجعة",codes.map{if(it==null)"الجميع" else CandidateRules.label(it)}){i->candidateDrafts(query,codes[i])}
+  }
+  listRows(items.map{c->c.item.candidateName.orEmpty()+" • "+c.item.candidateNumber.orEmpty()+"\n"+CandidateRules.label(c.item.reasonCode)+" • صف "+c.item.sourceRow}){i->
+   val candidate=items[i];val item=candidate.item
+   choose("مراجعة المرشح",listOf("تصحيح البيانات","اعتماد طالب جديد","ربط بسجل طالب موجود","رفض ومسح بيانات المسودة")){action->
+    when(action){
+     0->form("تصحيح المرشح",listOf("الاسم" to item.candidateName.orEmpty(),"الرقم الجامعي المقترح" to item.candidateNumber.orEmpty())){v->
+      work({service.editUnresolvedCandidate(candidate,v[0],v[1])}){candidateDrafts(query,reason)}
+     }
+     1->form("الهوية المتحقق منها",listOf("الاسم الكامل" to item.candidateName.orEmpty(),"الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+      confirm("هل تحققت من هوية الطالب ورقمه الجامعي؟ سيتم إنشاء طالب جديد دون ربط جهاز أو مادة."){
+       work({service.promoteUnresolvedCandidate(candidate,v[0],v[1],true)}){candidateDrafts(query,reason)}
+      }
+     }
+     2->form("رقم الطالب الموجود بعد التحقق",listOf("الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+      work({service.candidateLinkOptions(candidate,v[0])}){matches->
+       if(matches.size!=1){error(IllegalArgumentException("لا يوجد سجل فريد مطابق للرقم؛ لا يمكن الربط"))}
+       else {
+        val student=matches.single()
+        confirm("ربط المرشح بالسجل الموجود: "+student.name+" • "+student.universityId+"؟ تحقق من الهوية؛ لن يتم إنشاء حساب جديد."){
+         work({service.linkUnresolvedCandidate(candidate,student.id,v[0],true)}){candidateDrafts(query,reason)}
+        }
+       }
+      }
+     }
+     3->confirm("رفض المرشح ومسح اسمه ورقمه المقترح؟ يبقى أثر تدقيق منقح دون بيانات الهوية."){
+      work({service.discardUnresolvedCandidate(candidate,true)}){candidateDrafts(query,reason)}
+     }
+    }
+   }
+  }
+ }
+ private fun renderStudentReview(review:StudentReview,state:ReviewViewState=ReviewViewState()){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
+  val errorPreview=ImportErrorPreview.Students(review)
+  activeImportErrorPreview=errorPreview
+  button("حفظ تقرير أخطاء الاستيراد المنقح"){chooseImportErrorDestination(errorPreview)}
   val issues=review.issues()
   val count=review.rows.count{it.selected}
   val invalid=review.rows.count{issues[it.sourceRow].orEmpty().isNotEmpty()}
   note("إجمالي الصفوف: "+review.rows.size+" • محددة: "+count+" • تحتاج مراجعة: "+invalid)
   note("راجع الاسم والرقم الجامعي بنفسك. لن تحفظ الدرجات أو التوقيعات. اضغط الصف لتعديله أو تحديده.")
-  button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid())}
-  button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection())}
+  val display=ImportReviewDisplay.filter(ImportReviewDisplay.students(review),state)
+  reviewOptions(state,display,{renderStudentReview(review,it)},
+   {renderStudentReview(ImportReviewDisplay.selectVisible(review,display.ids),state)},
+   {renderStudentReview(ImportReviewDisplay.clearVisible(review,display.ids),state)})
+  note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
+  button("تحديد الصفوف الصالحة"){renderStudentReview(review.selectValid(),state)}
+  button("إلغاء تحديد الجميع"){renderStudentReview(review.clearSelection(),state)}
+  if(CandidateRules.eligible(review).isNotEmpty()){
+   button("حفظ غير المحددة كمسودات مرشحين"){
+    val options=CandidateRules.eligible(review)
+    chooseCandidateRows(options){draftRows->
+     val mixed=count>0
+     confirm("حفظ "+draftRows.size+" مرشحًا مختارًا صراحة، و"+count+" طالبًا محددًا، واستبعاد "+(review.rows.size-draftRows.size-count)+" صفًا؟"){
+      work({service.saveUnresolvedCandidates(review,draftRows,mixed)}){result->
+       Toast.makeText(this,"طلاب: "+result.committed+" • مسودات: "+result.drafts,Toast.LENGTH_LONG).show()
+       students(navigation.previous?.route?.query.orEmpty())
+      }
+     }
+    }
+   }
+  }
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
@@ -337,37 +744,87 @@ class MainActivity:Activity(){
     }}
    }catch(e:IllegalArgumentException){error(e)}
   }
-  listRows(review.rows.map{r->
+  val byRow=review.rows.associateBy{it.sourceRow}
+  val visible=display.visible.map{byRow.getValue(it.sourceRow)}
+  listRows(visible.map{r->
    val errors=issues[r.sourceRow].orEmpty()
    (if(r.selected)"محدد" else "غير محدد")+" • صف "+r.sourceRow+"\n"+r.name+" • "+r.number+
     if(errors.isEmpty())"" else "\n"+errors.joinToString("، ")
   }){i->
-   val row=review.rows[i]
+   val row=visible[i]
    choose("صف "+row.sourceRow,listOf("تعديل الصف",if(row.selected)"استبعاد الصف" else "تحديد الصف")){action->
-    if(action==0)form("تعديل الصف",listOf("الاسم" to row.name,"الرقم الجامعي" to row.number)){v->renderStudentReview(review.edit(row.sourceRow,v[0],v[1]))}
-    else renderStudentReview(review.toggle(row.sourceRow))
+    if(action==0)form("تعديل الصف",listOf("الاسم" to row.name,"الرقم الجامعي" to row.number)){v->
+     val updated=review.edit(row.sourceRow,v[0],v[1])
+     val after=ImportReviewDisplay.students(updated)
+     reviewEditNotice(row.sourceRow,display.visible[i],after.single{it.sourceRow==row.sourceRow},row.sourceRow in ImportReviewDisplay.filter(after,state).ids)
+     renderStudentReview(updated,state)
+    }
+    else renderStudentReview(review.toggle(row.sourceRow),state)
    }
   }
 
  }
  private fun catalogImport(kind:DraftKind,termId:String?=null,scheduleId:String?=null){
-  val target=CatalogTarget(kind,navigation.current.route,termId,scheduleId)
-  choose("مصدر الاستيراد",listOf("ملف CSV / XLSX","لصق CSV")){index->
-   if(index==0){
-    pendingCatalog=target
-    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},58)
-   }else form("لصق كشف CSV",listOf(CatalogDraftReader.fields(kind).joinToString(",") to "")){v->
-    work({service.prepareCatalogReview(v[0].byteInputStream(),"csv",kind,termId,scheduleId)}){renderCatalogReview(it)}
+  val target=CatalogTarget(kind,ImportPickerScope(navigation.current.route,actorId),termId,scheduleId)
+  choose("مصدر الاستيراد",listOf("ملف CSV / XLSX","لصق CSV","تعيين أعمدة ملف CSV / XLSX","تعيين أعمدة CSV الملصق")){index->
+   when(index){
+    0->{
+     pendingCatalog=target
+     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},58)
+    }
+    1->form("لصق كشف CSV",listOf(CatalogDraftReader.fields(kind).joinToString(",") to "")){v->
+     work({service.prepareCatalogReview(v[0].byteInputStream(),"csv",kind,termId,scheduleId)}){renderCatalogReview(it)}
+    }
+    2->{
+     if(pendingMappedCatalog!=null)return@choose
+     pendingMappedCatalog=target
+     try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},CATALOG_MAPPING_REQUEST)}
+     catch(e:Exception){pendingMappedCatalog=null;error(e)}
+    }
+    3->form("كشف لتعيين الأعمدة",listOf("الصق CSV مع صف العناوين" to "")){v->
+     work({service.prepareCatalogMapping(v[0].byteInputStream(),"csv",kind,termId,scheduleId)}){chooseCatalogMapping(it,target)}
+    }
    }
   }
  }
- private fun renderCatalogReview(review:CatalogReview){
+ private fun chooseCatalogMapping(draft:CatalogMappingDraft,target:CatalogTarget){
+  fun current()=target.scope==ImportPickerScope(navigation.current.route,actorId)&&actorId==draft.context.scope.actorId
+  if(!current())return
+  val fields=CatalogDraftReader.fields(draft.kind)
+  val eligible=draft.headers.indices.filter{StudentColumnMapping.allowed(draft.headers[it])}
+  if(eligible.size<fields.size){error(IllegalArgumentException("عدد الأعمدة الصالحة أقل من الحقول الإجبارية"));return}
+  fun label(i:Int)="عمود "+(i+1)+" • "+draft.headers[i].take(100)
+  fun step(chosen:Map<String,Int>){
+   if(!current())return
+   if(chosen.size==fields.size){
+    val mapping=CatalogColumnMapping(chosen.toMap())
+    confirm(chosen.entries.joinToString("\n"){CatalogColumnMapping.label(it.key)+": "+label(it.value)}+
+     "\nالأعمدة الأخرى مستبعدة. راجع الصفوف قبل الحفظ.") {
+     if(current())work({service.projectCatalogMapping(draft,mapping)}){if(current())renderCatalogReview(it)}
+    }
+    return
+   }
+   val field=fields[chosen.size]
+   val remaining=eligible.filter{it !in chosen.values}
+   choose("حدد "+CatalogColumnMapping.label(field)+" (إجباري)",remaining.map(::label)){i->step(chosen+(field to remaining[i]))}
+  }
+  step(emptyMap())
+ }
+ private fun renderCatalogReview(review:CatalogReview,state:ReviewViewState=ReviewViewState()){
   screen("معاينة الاستيراد",Route(Page.IMPORT_PREVIEW))
+  val errorPreview=ImportErrorPreview.Catalog(review)
+  activeImportErrorPreview=errorPreview
+  button("حفظ تقرير أخطاء الاستيراد المنقح"){chooseImportErrorDestination(errorPreview)}
   val kind=review.draft.kind
   note(when(kind){DraftKind.TEACHERS->"إضافة دكاترة جدد فقط";DraftKind.SUBJECTS->"إضافة مواد وربطها بدكاترة موجودين";DraftKind.TIMETABLE->"إضافة محاضرات إلى المسودة فقط؛ لن يعتمد الجدول تلقائيًا"})
   note("إجمالي الصفوف: "+review.rows.size+" • محددة: "+review.rows.count{it.selected})
-  button("تحديد الصفوف الصالحة"){renderCatalogReview(review.selectValid())}
-  button("إلغاء تحديد الجميع"){renderCatalogReview(review.clear())}
+  val display=ImportReviewDisplay.filter(ImportReviewDisplay.catalog(review),state)
+  reviewOptions(state,display,{renderCatalogReview(review,it)},
+   {renderCatalogReview(ImportReviewDisplay.selectVisible(review,display.ids),state)},
+   {renderCatalogReview(ImportReviewDisplay.clearVisible(review,display.ids),state)})
+  note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
+  button("تحديد الصفوف الصالحة"){renderCatalogReview(review.selectValid(),state)}
+  button("إلغاء تحديد الجميع"){renderCatalogReview(review.clear(),state)}
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
@@ -377,16 +834,23 @@ class MainActivity:Activity(){
     }}
    }catch(e:IllegalArgumentException){error(e)}
   }
-  listRows(review.rows.map{r->
+  val byRow=review.rows.associateBy{it.sourceRow}
+  val visible=display.visible.map{byRow.getValue(it.sourceRow)}
+  listRows(visible.map{r->
    (if(r.selected)"محدد" else "غير محدد")+" • صف "+r.sourceRow+"\n"+
     r.fields.values.joinToString(" • ")+(if(r.issues.isEmpty())"" else "\n"+r.issues.joinToString("، "))
   }){i->
-   val r=review.rows[i]
+   val r=visible[i]
    choose("صف "+r.sourceRow,listOf("تعديل الصف",if(r.selected)"استبعاد الصف" else "تحديد الصف")){action->
     if(action==0){
      val fields=CatalogDraftReader.fields(kind)
-     form("تعديل الصف",fields.map{it to r.fields.getValue(it)}){v->renderCatalogReview(review.edit(r.sourceRow,fields.zip(v).toMap()))}
-    }else renderCatalogReview(review.toggle(r.sourceRow))
+     form("تعديل الصف",fields.map{it to r.fields.getValue(it)}){v->
+      val updated=review.edit(r.sourceRow,fields.zip(v).toMap())
+      val after=ImportReviewDisplay.catalog(updated)
+      reviewEditNotice(r.sourceRow,display.visible[i],after.single{it.sourceRow==r.sourceRow},r.sourceRow in ImportReviewDisplay.filter(after,state).ids)
+      renderCatalogReview(updated,state)
+     }
+    }else renderCatalogReview(review.toggle(r.sourceRow),state)
    }
   }
  }
@@ -430,7 +894,7 @@ class MainActivity:Activity(){
  private fun subgroupMembers(tid:String,gid:String):Unit=work({service.subgroupMembers(gid)}){items->
   screen("طلاب المجموعة الفرعية",Route(Page.SUBGROUP_MEMBERS,term=tid,id=gid))
   note("عدد المسجلين: "+items.size)
-  button("إضافة طالب للمجموعة"){work({service.students().filter{it.active&&items.none{m->m.id==it.id}}}){ss->choose("اختر الطالب",ss.map{it.name+" • "+it.universityId}){i->
+  button("إضافة طالب للمجموعة"){work({service.regularStudents().filter{it.active&&items.none{m->m.id==it.id}}}){ss->choose("اختر الطالب",ss.map{it.name+" • "+it.universityId}){i->
    confirm("إضافة الطالب المحدد؟"){work({service.setSubgroupMember(gid,ss[i].id,true)}){subgroupMembers(tid,gid)}}
   }}}
   listRows(items.map{it.name+" • "+it.universityId}){i->confirm("إنهاء العضوية مع حفظ التاريخ؟"){work({service.setSubgroupMember(gid,items[i].id,false)}){subgroupMembers(tid,gid)}}}
@@ -439,6 +903,29 @@ class MainActivity:Activity(){
   screen("تسجيل الطلاب في المادة",Route(Page.SUBJECT_MEMBERS,term=tid,id=sid));note(s.name)
   note("نمط التسجيل: "+when(s.membershipMode){"EXPLICIT"->"طلاب محددون";"ALL_GROUP"->"جميع طلاب المجموعة";else->"غير مؤكد"})
   note("العضويات محلية؛ لا يُرسل تفويض قديم يفقد بيانات التسجيل")
+  if(s.membershipMode=="EXPLICIT"){
+   button("استيراد مرشحي المادة"){choose("نوع كشف المادة",listOf("منتظم","مادة محمولة")){k->
+    val type=if(k==0)"REGULAR" else "CARRYOVER"
+    choose("مصدر كشف المادة",listOf("ملف CSV / XLSX","لصق CSV","تعيين أعمدة ملف CSV / XLSX","تعيين أعمدة CSV الملصق")){source->
+     if(source==0||source==2){
+      if(pendingSubjectCandidates==null){
+       pendingSubjectCandidates=SubjectCandidatePicker(ImportPickerScope(navigation.current.route,actorId),s,type,source==2)
+       try{startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{this.type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},64)}
+       catch(e:Exception){pendingSubjectCandidates=null;error(e)}
+      }
+     }else if(source==3)form("كشف المادة لتعيين الأعمدة",listOf("الصق CSV مع صف العناوين" to "")){v->
+      work({service.prepareSubjectMapping(sid,type,v[0].byteInputStream(),"csv")}){mapped->
+       if(mapped.subject==s)chooseSubjectMapping(mapped)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))
+      }
+     }else form("لصق كشف CSV للمادة",listOf("الاسم,الرقم الجامعي" to "")){v->
+      work({service.prepareSubjectCandidateReview(sid,type,v[0].byteInputStream(),"csv")}){preview->
+       if(preview.subject==s)confirmSubjectCandidateRows(preview)else error(IllegalArgumentException("تغيرت المادة؛ أعد الاختيار"))
+      }
+     }
+    }
+   }}
+   button("مراجعة مرشحي المادة",reflectSubjectReviewBusy=true){showSubjectCandidates(tid,sid)}
+  }
   button("تحديد نمط التسجيل"){choose("نمط التسجيل",listOf("غير مؤكد","جميع طلاب المجموعة","طلاب محددون")){i->
    confirm("تأكيد نمط تسجيل المادة؟"){work({service.setMembershipMode(sid,listOf("UNVERIFIED","ALL_GROUP","EXPLICIT")[i])}){subjectMembers(tid,sid)}}
   }}
@@ -446,6 +933,49 @@ class MainActivity:Activity(){
    confirm("حفظ التسجيل المحدد؟"){work({service.setSubjectMember(sid,ss[i].id,if(k==0)"REGULAR" else "CARRYOVER")}){subjectMembers(tid,sid)}}
   }}}}
   listRows(items.map{it.first.name+" • "+it.first.universityId+" • "+if(it.second=="CARRYOVER")"محمولة" else "منتظم"}){i->confirm("إنهاء تسجيل الطالب مع حفظ التاريخ؟"){work({service.setSubjectMember(sid,items[i].first.id,null)}){subjectMembers(tid,sid)}}}
+ }
+ private fun confirmSubjectCandidateRows(preview:SubjectCandidateReview){
+  val s=preview.subject
+  val route=Route(Page.SUBJECT_MEMBERS,term=s.termId,id=s.id)
+  if(navigation.current.route!=route||actorId!=preview.review.scope.actorId)return
+  chooseCandidateRows(CandidateRules.eligible(preview.review)){chosen->
+   confirm("حفظ "+chosen.size+" مرشحًا للمادة "+s.name+" ("+(if(preview.type=="CARRYOVER")"محمولة" else "منتظم")+") واستبعاد "+(preview.review.rows.size-chosen.size)+" صفًا؟ لا يتم إنشاء طالب أو حساب."){
+    if(navigation.current.route==route&&actorId==preview.review.scope.actorId)
+     work({service.saveSubjectCandidates(preview,chosen)}){subjectMembers(s.termId,s.id)}
+   }
+  }
+ }
+ private fun showSubjectCandidates(tid:String,sid:String,query:String=""):Unit=work({service.subjectCandidates(sid,query)}){items->
+  val labels=items.map{c->c.item.candidateName.orEmpty()+" • "+c.item.candidateNumber.orEmpty()+"\n"+(if(c.type=="CARRYOVER")"محمولة" else "منتظم")+" • "+CandidateRules.label(c.item.reasonCode)}
+  choose("مرشحو المادة • "+items.size,listOf("بحث في مرشحي المادة")+labels){i->
+   if(i==0)form("بحث",listOf("الاسم أو الرقم أو الصف" to query)){showSubjectCandidates(tid,sid,it[0])}
+   else{
+    val candidate=items[i-1];val item=candidate.item
+    choose("مراجعة هوية مرشح المادة",listOf("تصحيح البيانات","ربط بطالب موجود","رفض المرشح","اعتماد هوية مقيدة بمادة")){action->
+     when(action){
+      0->form("تصحيح الهوية",listOf("الاسم" to item.candidateName.orEmpty(),"الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+       work({service.editSubjectCandidate(candidate,v[0],v[1])}){showSubjectCandidates(tid,sid,query)}
+      }
+      1->form("رقم جامعي متحقق منه",listOf("الرقم الجامعي" to item.candidateNumber.orEmpty())){v->
+       work({service.subjectCandidateLinkOptions(candidate,v[0])}){matches->
+        if(matches.size!=1)error(IllegalArgumentException("الهوية غير موجودة أو ملتبسة. لا يُنشأ طالب مجموعة من كشف مادة."))
+        else{val st=matches.single()
+         confirm("تحققت من هوية "+st.name+" • "+st.universityId+"؟ ربط بالمادة فقط دون إنشاء حساب جديد."){
+          work({service.resolveSubjectCandidate(candidate,st.id,v[0],true)}){showSubjectCandidates(tid,sid,query)}
+         }
+        }
+       }
+      }
+      2->confirm("رفض المرشح ومسح بيانات هويته؟"){work({service.rejectSubjectCandidate(candidate,true)}){showSubjectCandidates(tid,sid,query)}}
+      3->form("هوية مقيدة بمادة",listOf("الاسم المتحقق منه" to item.candidateName.orEmpty(),"الرقم الجامعي المتحقق منه" to item.candidateNumber.orEmpty())){v->
+       confirm("هل تحققت من الهوية؟ اعتماد طالب مقيد بهذه المادة فقط دون تسجيل مجموعة أو جهاز. اعتماد جهازه لاحقًا باستخدام تحدي الطالب المقيد (V4)."){
+        work({service.promoteSubjectCandidate(candidate,v[0],v[1],true)}){showSubjectCandidates(tid,sid,query)}
+       }
+      }
+     }
+    }
+   }
+  }
  }
  private fun subjectTeachers(tid:String,sid:String):Unit=work({service.assignedTeachers(sid)}){items->
   screen("دكاترة المادة",Route(Page.SUBJECT_TEACHERS,term=tid,id=sid))
@@ -490,29 +1020,169 @@ class MainActivity:Activity(){
   button("إنشاء جدول الأسبوع الحالي"){work({service.newSchedule(t,Rules.week(LocalDate.now()),false)}){schedules(t)}}
   listRows(items.map{it.weekStart+" • v"+it.revision+" • "+it.status}){i->scheduleDetail(items[i])}
  }
- private data class ScheduleState(val schedule:WeeklySchedule,val lectures:List<Lecture>,val subjects:List<Subject>,val approve:Boolean)
+ private data class ScheduleState(val schedule:WeeklySchedule,val lectures:List<Lecture>,val subjects:List<Subject>,val approve:Boolean,val assignments:Map<String,List<LectureAssignment>>?)
  private fun scheduleDetail(s:WeeklySchedule):Unit=scheduleDetail(s.termId,s.id)
  private fun scheduleDetail(termId:String,id:String):Unit=work({
   val s=requireNotNull(service.schedules(termId).firstOrNull{it.id==id}){"الجدول غير متاح"}
-  ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule())
- }){(s,ls,ss,approve)->
+  ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule(),if(service.actor()?.role==Rules.OWNER)service.academicDisplayRows(s.id)else null)
+ }){(s,ls,ss,approve,assignments)->
   screen("جدول "+s.weekStart,Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id));note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
+  if(s.status!="DRAFT")note(scheduleApprovalNote(s))
   if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("استيراد محاضرات المسودة"){catalogImport(DraftKind.TIMETABLE,s.termId,s.id)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
-  listRows(ls.map{l->(ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l)}){i->if(s.status=="DRAFT")editLecture(s,ls[i],ss)}
+  if(s.status=="DRAFT"&&s.baseScheduleId!=null&&approve)button(getString(R.string.schedule_diff_title)){
+   work({service.scheduleRevisionPreview(s.id)}){preview->
+    if(navigation.current.route==Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id))
+     ScheduleRevisionPreviewDialog.show(this,preview)
+   }
+  }
+  if(s.status=="DRAFT"&&assignments!=null)button("تعديل التعيينات الأكاديمية والامتحانات"){
+   choose("اختر المحاضرة",ls.map{scheduleSubjectLabel(s,it,ss)+" • "+lectureText(it)}){i->openAcademicEditor(ls[i].id)}
+  }
+  listRows(ls.map{l->
+   val rows=assignments?.get(l.id)
+   scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)+
+    if(rows!=null&&!AcademicAssignments.isLegacy(l,rows))" • "+(if(l.eventType=="EXAM")"اختبار" else "تعيينات متعددة/جمهور")+" ("+rows.size+")" else ""
+  }){i->
+   val l=ls[i];val rows=assignments?.get(l.id)
+   if(s.status=="DRAFT"){if(rows!=null&&!AcademicAssignments.isLegacy(l,rows))openAcademicEditor(l.id)else editLecture(s,l,ss)}
+   else if(rows!=null&&!AcademicAssignments.isLegacy(l,rows))showText("التعيينات التاريخية",rows.joinToString("\n"){row->listOf(row.teacherLabelSnapshot?:"—",row.roomLabelSnapshot?:"—",row.subgroupLabelSnapshot?:"كل المجموعة").joinToString(" • ")})
+  }
+  val retained=pendingLectureDraft
+  pendingLectureDraft=null
+  if(retained!=null&&s.status=="DRAFT"&&sameLectureRoute(retained))openLectureEditor(retained)
  }
+ private fun openAcademicEditor(lectureId:String){
+  val route=navigation.current.route;val actor=actorId
+  work({service.academicEditor(lectureId)}){state->
+   if(navigation.current.route!=route||actorId!=actor||state.actorId!=actor)return@work
+   if(state.teachers.isEmpty()||state.rooms.isEmpty()){error(IllegalArgumentException("أضف دكتورًا مرتبطًا بالمادة وقاعة نشطة أولًا"));return@work}
+   val content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;layoutDirection=View.LAYOUT_DIRECTION_RTL;setPadding(dp(16),dp(8),dp(16),dp(8))}
+   fun label(text:String){content.addView(TextView(this).apply{this.text=text})}
+   fun edit(hint:String,value:String)=EditText(this).apply{this.hint=hint;setText(value);isSingleLine=true;isSaveEnabled=false}.also{content.addView(it)}
+   fun spinner(parent:LinearLayout,items:List<String>,selected:Int):Spinner=Spinner(this).apply{
+    adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_item,items).apply{setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)}
+    setSelection(selected.coerceIn(items.indices));isSaveEnabled=false
+   }.also{parent.addView(it)}
+   label("نوع الحدث الأكاديمي")
+   val type=spinner(content,listOf("محاضرة","اختبار"),if(state.lecture.eventType=="EXAM")1 else 0)
+   val date=edit("التاريخ YYYY-MM-DD",state.lecture.date);val start=edit("البداية HH:mm",time(state.lecture.startMinute));val end=edit("النهاية HH:mm",time(state.lecture.endMinute))
+   val statuses=listOf("SCHEDULED","MAKEUP","CANCELLED");val status=spinner(content,listOf("عادية","تعويضية","ملغاة"),statuses.indexOf(state.lecture.status))
+   label("حدد الدكتور والقاعة والجمهور لكل تعيين بصورة مستقلة. لا يتم اعتماد الجدول تلقائيًا.")
+   val rowsBox=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};content.addView(rowsBox)
+   data class Row(val box:LinearLayout,val teacher:Spinner,val room:Spinner,val group:Spinner)
+   val rows=mutableListOf<Row>()
+   fun add(row:LectureAssignment?){
+    if(rows.size>=32)return
+    val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(8),0,dp(8))};rowsBox.addView(box)
+    val teacher=spinner(box,listOf("اختر الدكتور")+state.teachers.map{it.name},state.teachers.indexOfFirst{it.id==row?.teacherId}+1)
+    val room=spinner(box,listOf("اختر القاعة")+state.rooms.map{it.label},state.rooms.indexOfFirst{it.id==row?.roomId}+1)
+    val group=spinner(box,listOf("اختر الجمهور","كل المجموعة")+state.groups.map{it.label},if(row==null)0 else if(row.subgroupId==null)1 else state.groups.indexOfFirst{it.id==row.subgroupId}.let{if(it<0)0 else it+2})
+    val item=Row(box,teacher,room,group);rows.add(item)
+    box.addView(Button(this).apply{text="حذف التعيين";isAllCaps=false;setOnClickListener{if(!busy&&rows.size>1){rows.remove(item);rowsBox.removeView(box)}}})
+   }
+   state.assignments.forEach{add(it)};if(rows.isEmpty())add(null)
+   content.addView(Button(this).apply{text="إضافة تعيين";isAllCaps=false;setOnClickListener{if(!busy)add(null)}})
+   val scroll=ScrollView(this).apply{addView(content)}
+   val dialog=AlertDialog.Builder(this).setTitle("التعيينات الأكاديمية").setView(scroll).setPositiveButton("حفظ",null).setNegativeButton("إلغاء",null).create()
+   activeFormDialog=dialog;dialog.setOnDismissListener{if(activeFormDialog===dialog)activeFormDialog=null};dialog.show()
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+    if(busy)return@setOnClickListener
+    try{
+     require(rows.all{it.teacher.selectedItemPosition>0&&it.room.selectedItemPosition>0&&it.group.selectedItemPosition>0}){"حدد جميع التعيينات"}
+     val choices=rows.map{row->AcademicAssignmentChoice(state.teachers[row.teacher.selectedItemPosition-1].id,state.rooms[row.room.selectedItemPosition-1].id,if(row.group.selectedItemPosition==1)null else state.groups[row.group.selectedItemPosition-2].id)}
+     val day=try{LocalDate.parse(date.text.toString())}catch(_:java.time.format.DateTimeParseException){throw IllegalArgumentException("تاريخ غير صالح")}
+     val from=Rules.minute(start.text.toString());val to=Rules.minute(end.text.toString());val event=if(type.selectedItemPosition==1)"EXAM"else "LECTURE";val statusValue=statuses[status.selectedItemPosition]
+     val submission=FormSubmission(dialog,listOf(date,start,end))
+     formSubmission=submission
+     try{work({service.configureAcademicAssignments(state.actorId,lectureId,choices,event,day,from,to,statusValue)}){if(navigation.current.route==route&&actorId==actor)scheduleDetail(requireNotNull(route.term),requireNotNull(route.id))}}
+     finally{formSubmission=null}
+    }catch(e:Exception){error(e)}
+   }
+  }
+ }
+ private fun scheduleSubjectLabel(s:WeeklySchedule?,l:Lecture,ss:List<Subject>):String =
+  ScheduleHistory.subjectLabel(s?.status=="DRAFT",l.subjectLabelSnapshot,ss.find{it.id==l.subjectId}?.name)
+ private fun scheduleApprovalNote(s:WeeklySchedule):String =
+  s.approvedAt?.let{"وقت الاعتماد: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}
+   ?:"وقت الاعتماد غير موثق؛ التسميات المحفوظة تعكس البيانات المتاحة عند حفظها أو ترحيلها"
  private fun time(m:Int)=String.format(java.util.Locale.ROOT,"%02d:%02d",m/60,m%60)
  private fun lectureText(l:Lecture)=l.date+" "+time(l.startMinute)+"–"+time(l.endMinute)+" "+l.room+" "+l.status
  private fun editLecture(s:WeeklySchedule,l:Lecture?,ss:List<Subject>){
-  val active=ss.filter{it.active};choose("المادة",active.map{it.name}){i->
-   val sub=active[i];form("المحاضرة",listOf("التاريخ YYYY-MM-DD" to (l?.date?:s.weekStart),"البداية HH:mm" to (l?.let{time(it.startMinute)}?:"08:00"),"النهاية HH:mm" to (l?.let{time(it.endMinute)}?:"09:00"),"القاعة" to (l?.room?:""))){v->
-    choose("الحالة",listOf("عادية","تعويضية","ملغاة")){a->
-     work({service.teacherChoices()}){ts->choose("الدكتور",ts.map{it.name}){k->
-      work({service.putLecture(s.id,l?.id,sub.id,LocalDate.parse(v[0]),Rules.minute(v[1]),Rules.minute(v[2]),v[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[a],ts[k].id)}){scheduleDetail(s)}
-     }}
+  val actor=actorId?:return
+  val route=navigation.current.route
+  val active=ss.filter{it.active}
+  choose("المادة",active.map{it.name}){i->
+   val original=listOf(l?.date?:s.weekStart,l?.let{time(it.startMinute)}?:"08:00",l?.let{time(it.endMinute)}?:"09:00",l?.room?:"")
+   val status=listOf("SCHEDULED","MAKEUP","CANCELLED").indexOf(l?.status)
+   openLectureEditor(LectureFormDraft(route,actor,active[i].id,l?.id,original,original,s.weekStart,status,l?.teacherId))
+  }
+ }
+ private fun checkLectureEditor(d:LectureFormDraft){
+  service.validateLectureEditor(d.actor,requireNotNull(d.route.id),d.lectureId,d.subjectId)
+ }
+ private fun openLectureEditor(d:LectureFormDraft){
+  if(!sameLectureRoute(d)||busy)return
+  activeLectureDraft=d
+  work({try{checkLectureEditor(d);true}catch(_:Exception){false}}){allowed->
+   activeLectureDraft=null
+   if(sameLectureRoute(d)){
+    if(allowed)renderLectureEditor(d)
+    else error(IllegalArgumentException("لم تعد مسودة المحاضرة متاحة لهذا الحساب"))
+   }
+  }
+ }
+ private fun renderLectureEditor(d:LectureFormDraft){
+  if(!sameLectureRoute(d))return
+  activeLectureDraft=null
+  val hints=listOf("التاريخ YYYY-MM-DD","البداية HH:mm","النهاية HH:mm","القاعة")
+  form("المحاضرة",hints.zip(d.values),original=d.original,captureLecture={d.copy(values=it)}){v->
+   val date=try{LocalDate.parse(v[0])}catch(_:java.time.format.DateTimeParseException){throw IllegalArgumentException("تاريخ غير صالح")}
+   val start=Rules.minute(v[1]);val end=Rules.minute(v[2]);require(Rules.validDay(LocalDate.parse(d.weekStart),date)&&start<end){"تاريخ أو وقت غير صالح"}
+   val edited=d.copy(values=v)
+   chooseLectureStep(edited,"الحالة",listOf("عادية","تعويضية","ملغاة"),edited.status){status->
+    val selected=edited.copy(status=status)
+    activeLectureDraft=selected
+    work({try{checkLectureEditor(selected);service.teacherChoices()}catch(_:Exception){null}}){teachers->
+     if(!sameLectureRoute(selected)){activeLectureDraft=null;return@work}
+     if(teachers==null){activeLectureDraft=null;error(IllegalArgumentException("لم تعد مسودة المحاضرة متاحة لهذا الحساب"));return@work}
+     chooseLectureStep(selected,"الدكتور",teachers.map{it.name},teachers.indexOfFirst{it.id==selected.teacherId}){index->
+      val ready=selected.copy(teacherId=teachers[index].id)
+      activeLectureDraft=null
+      lectureSavePending=true
+      work({
+       try{
+        service.putLecture(requireNotNull(ready.route.id),ready.lectureId,ready.subjectId,date,start,end,ready.values[3],listOf("SCHEDULED","MAKEUP","CANCELLED")[status],ready.teacherId,ready.actor)
+        null to false
+       }catch(e:Exception){
+        val allowed=try{checkLectureEditor(ready);true}catch(_:Exception){false}
+        e to allowed
+       }
+      }){(failure,allowed)->
+       lectureSavePending=false
+       if(sameLectureRoute(ready)){
+        if(failure==null)scheduleDetail(requireNotNull(ready.route.term),requireNotNull(ready.route.id))
+        else{
+         if(allowed)renderLectureEditor(ready)
+         error(failure)
+        }
+       }
+      }
+     }
     }
    }
   }
+ }
+ private fun chooseLectureStep(d:LectureFormDraft,title:String,labels:List<String>,selected:Int,done:(Int)->Unit){
+  if(!sameLectureRoute(d)){activeLectureDraft=null;return}
+  if(labels.isEmpty()){renderLectureEditor(d);error(IllegalArgumentException("لا توجد بيانات"));return}
+  activeLectureDraft=d
+  val dialog=AlertDialog.Builder(this).setTitle(title)
+   .setSingleChoiceItems(labels.toTypedArray(),selected){win,i->win.dismiss();lectureStepDialog=null;if(!busy&&sameLectureRoute(d))done(i)}
+   .setNegativeButton("رجوع للتعديل"){_,_->lectureStepDialog=null;openLectureEditor(d)}
+   .setOnCancelListener{lectureStepDialog=null;activeLectureDraft=null}
+   .create()
+  lectureStepDialog=dialog;dialog.show()
  }
  private fun viewSchedule(today:Boolean):Unit=work({
   val t=service.activeTerm()?.id
@@ -524,12 +1194,38 @@ class MainActivity:Activity(){
  }){(s,ls,ss)->
   screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي",Route(if(today)Page.TODAY else Page.WEEK));temporalRefresh={viewSchedule(today)}
   if(s==null)note("لا يوجد جدول معتمد")else if(s.weekStart!=Rules.week(LocalDate.now()).toString())note("تنبيه: جدول سابق للمرجع فقط، ليس جدول الأسبوع الحالي")
-  ls.forEach{l->note((ss.find{it.id==l.subjectId}?.name?:"مادة")+" • "+lectureText(l))}
+  s?.let{note(scheduleApprovalNote(it))}
+  ls.forEach{l->note(scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l))}
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
+ }
+ private fun exportImportHistory(){
+  val route=navigation.current.route
+  val expectedActor=actorId
+  if(expectedActor==null){
+   Toast.makeText(this,"تعذر التحقق من حساب المالك؛ أعد فتح سجل الاستيراد",Toast.LENGTH_LONG).show()
+   return
+  }
+  work({service.importHistoryExportScope(expectedActor)}){scope->
+   if(navigation.current.route!=route||actorId!=expectedActor||scope.actorId!=expectedActor){
+    Toast.makeText(this,"تغير الحساب أو الشاشة؛ أعد بدء التصدير",Toast.LENGTH_LONG).show()
+   }else{
+    pendingImportSummaryExport=ImportSummaryExportRequest(route,scope)
+    val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+     addCategory(Intent.CATEGORY_OPENABLE)
+     type="text/csv"
+     putExtra(Intent.EXTRA_TITLE,"hader-import-summary.csv")
+    }
+    try{startActivityForResult(intent,59)}catch(e:Exception){pendingImportSummaryExport=null;error(e)}
+   }
+  }
  }
  private fun importHistory():Unit=work({service.importHistory()}){items->
   screen("سجل الاستيراد",Route(Page.IMPORT_HISTORY));note("آخر 100 عملية حفظ مؤكدة")
   if(items.isEmpty())note("لا توجد عمليات استيراد محفوظة")
+  else{
+   button("تصدير ملخص CSV منقح"){exportImportHistory()}
+   note("يحتوي الملف على النوع والتنسيق واليوم والأعداد الإجمالية فقط")
+  }
   items.forEach{b->note(when(b.kind){"STUDENTS"->"الطلاب";"TEACHERS"->"الدكاترة";"SUBJECTS"->"المواد";"TIMETABLE"->"المحاضرات";else->"استيراد"}+" • "+b.format.uppercase(java.util.Locale.ROOT)+"\n"+java.util.Date(b.createdAt)+" • محفوظ: "+b.savedCount+" • مستبعد: "+b.rejectedCount)}
  }
  private fun audit(offset:Int=0):Unit=work({service.auditLogs(offset)}){items->screen("سجل العمليات",Route(Page.AUDIT,offset=offset));if(offset>0)button("الصفحة السابقة"){audit(maxOf(0,offset-100))};if(items.size==100)button("الصفحة التالية"){audit(offset+100)};items.forEach{note(it.operation+" • "+it.actorId+"\n"+java.util.Date(it.createdAt)+" • "+it.targetId+"\n"+it.reason)}}

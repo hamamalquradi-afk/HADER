@@ -127,25 +127,10 @@ jobs:
           test -x "$sdk/build-tools/35.0.0/apksigner"
           "$sdk/build-tools/35.0.0/aapt" version
           "$sdk/build-tools/35.0.0/apksigner" version
-      - name: Kotlin compilation and manifest validation
-        run: gradle --no-daemon :app:compileDebugKotlin :app:processDebugMainManifest
-      - name: Debug APK build
-        run: gradle --no-daemon :app:assembleDebug
-      - name: Unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest
-      - name: Validate actual unit test results
+      - name: Full verified Phase02 debug build, JVM, lint and manifest
         run: |
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          files = glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
-          assert files, 'No unit test XML files'
-          roots = [ET.parse(f).getroot() for f in files]
-          counts = {k: sum(int(r.attrib.get(k, 0)) for r in roots) for k in ('tests','failures','errors','skipped')}
-          print(counts)
-          assert counts['tests'] >= 43 and not any(counts[k] for k in ('failures','errors','skipped'))
-          PY
-      - name: Android lint
-        run: gradle --no-daemon :app:lintDebug
+          bash .github/scripts/test-gradle-retry-429.sh
+          bash .github/scripts/check-t004-e-full-regression.sh
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -158,17 +143,70 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest && mkdir -p app/build/ui-evidence && adb install -r app/build/outputs/apk/debug/app-debug.apk && adb shell am start -W -n com.hader.attendance/.MainActivity && sleep 3 && adb exec-out screencap -p > app/build/ui-evidence/api35.png
-      - name: Verify instrumentation results
+          script: |
+            set -e
+            mkdir -p app/build/ui-evidence draft-qa
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell settings get global wifi_on | tr -d '\r' | tee draft-qa/offline-wifi-api35.txt
+            adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api35.txt
+            grep -Fx 0 draft-qa/offline-wifi-api35.txt
+            grep -Fx 0 draft-qa/offline-mobile-api35.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
+            bash .github/scripts/check-t004-e-performance.sh
+            for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api35.txt"; done
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -W -n com.hader.attendance/.MainActivity
+            sleep 3
+            adb exec-out screencap -p > app/build/ui-evidence/api35.png
+      - name: Require complete Phase02 regression API35
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          files=glob.glob('app/build/outputs/androidTest-results/connected/**/TEST-*.xml',recursive=True)
-          assert files, 'No Android test XML'
-          roots=[ET.parse(f).getroot() for f in files]
-          counts={k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ('tests','failures','errors','skipped')}
-          print(counts)
-          assert counts['tests']>=37 and not any(counts[k] for k in ('failures','errors','skipped'))
+          set -euo pipefail
+          python3 - <<'PY' | tee draft-qa/integration-gate-api35.json
+          import json, runpy
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          data = runpy.run_path(".github/scripts/verify-t004-e-draft-results.py")
+          target = "app/build/outputs/androidTest-results/connected"
+          result = data["verify"](target)
+          p2 = "com.hader.attendance.PhaseTwoAndroidTest"
+          schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
+          roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
+          required = {
+              (roster, "mappedRoster500First"),
+              (roster, "mappedRoster500Second"),
+              (roster, "mappedRoster500Third"),
+              (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
+              (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
+              (p2, "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              (p2, "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              (p2, "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              (p2, "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              (roster, "mappedXlsxRoster500First"),
+              (roster, "mappedXlsxRoster500Second"),
+              (roster, "mappedXlsxRoster500Third"),
+              (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
+              (p2, "migrationPreservesVersionOne"),
+              (p2, "scopedEnrollmentV4RoundTripAndProjection"),
+              (p2, "scopedEnrollmentV4RejectsTamperingAndRollsBack"),
+              (p2, "historicalEnrollmentV5DirectoryAndSnapshots"),
+              (p2, "historicalEnrollmentV5UnknownAndScopedProjection"),
+              (p2, "academicSplitAssignmentsApproveCopyAndRejectLegacyWire"),
+              (p2, "v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering"),
+              (p2, "groupConfigurationOwnerOnlyAndRetained"),
+              (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
+          }
+          observed = {
+              (case.get("classname"), case.get("name"))
+              for path in Path(target).rglob("TEST-*.xml")
+              for case in ET.parse(path).iter("testcase")
+          }
+          missing = required - observed
+          if missing or result["tests"] < 90:
+              raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
+          print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
           PY
       - name: Save API 35 instrumentation reports
         run: |
@@ -181,17 +219,70 @@ jobs:
           target: default
           arch: x86_64
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest && adb install -r app/build/outputs/apk/debug/app-debug.apk && adb shell am start -W -n com.hader.attendance/.MainActivity && sleep 3 && adb exec-out screencap -p > app/build/ui-evidence/api26.png
-      - name: Verify API 26 instrumentation results
+          script: |
+            set -e
+            mkdir -p app/build/ui-evidence draft-qa
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell settings get global wifi_on | tr -d '\r' | tee draft-qa/offline-wifi-api26.txt
+            adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api26.txt
+            grep -Fx 0 draft-qa/offline-wifi-api26.txt
+            grep -Fx 0 draft-qa/offline-mobile-api26.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
+            bash .github/scripts/check-t004-e-performance.sh
+            for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api26.txt"; done
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -W -n com.hader.attendance/.MainActivity
+            sleep 3
+            adb exec-out screencap -p > app/build/ui-evidence/api26.png
+      - name: Require complete Phase02 regression API26
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          files=glob.glob('app/build/outputs/androidTest-results/connected/**/TEST-*.xml',recursive=True)
-          assert files
-          roots=[ET.parse(f).getroot() for f in files]
-          counts={k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ('tests','failures','errors','skipped')}
-          print(counts)
-          assert counts['tests']>=37 and not any(counts[k] for k in ('failures','errors','skipped'))
+          set -euo pipefail
+          python3 - <<'PY' | tee draft-qa/integration-gate-api26.json
+          import json, runpy
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          data = runpy.run_path(".github/scripts/verify-t004-e-draft-results.py")
+          target = "app/build/outputs/androidTest-results/connected"
+          result = data["verify"](target)
+          p2 = "com.hader.attendance.PhaseTwoAndroidTest"
+          schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
+          roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
+          required = {
+              (roster, "mappedRoster500First"),
+              (roster, "mappedRoster500Second"),
+              (roster, "mappedRoster500Third"),
+              (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
+              (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
+              (p2, "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              (p2, "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              (p2, "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              (p2, "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              (roster, "mappedXlsxRoster500First"),
+              (roster, "mappedXlsxRoster500Second"),
+              (roster, "mappedXlsxRoster500Third"),
+              (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
+              (p2, "migrationPreservesVersionOne"),
+              (p2, "scopedEnrollmentV4RoundTripAndProjection"),
+              (p2, "scopedEnrollmentV4RejectsTamperingAndRollsBack"),
+              (p2, "historicalEnrollmentV5DirectoryAndSnapshots"),
+              (p2, "historicalEnrollmentV5UnknownAndScopedProjection"),
+              (p2, "academicSplitAssignmentsApproveCopyAndRejectLegacyWire"),
+              (p2, "v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering"),
+              (p2, "groupConfigurationOwnerOnlyAndRetained"),
+              (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
+          }
+          observed = {
+              (case.get("classname"), case.get("name"))
+              for path in Path(target).rglob("TEST-*.xml")
+              for case in ET.parse(path).iter("testcase")
+          }
+          missing = required - observed
+          if missing or result["tests"] < 90:
+              raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
+          print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
           PY
       - name: APK metadata and temporary signature verification
         shell: bash
@@ -210,12 +301,26 @@ jobs:
           "$bt/apksigner" verify --verbose --print-certs "$out" | tee dist/apk-signature.txt
           grep -F 'CN=Android Debug' dist/apk-signature.txt
           grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" dist/apk-signature.txt
+          if grep -Fq 'android.permission.INTERNET' dist/apk-metadata.txt; then exit 1; fi
+          python3 - "$out" <<'PY' > dist/apk-components.json
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              categories = {}
+              for item in z.infolist():
+                  name = item.filename
+                  kind = ("native/" + name.split("/")[1]) if name.startswith("lib/") and name.endswith(".so") else "dex" if name.endswith(".dex") else "resources" if name.startswith("res/") or name == "resources.arsc" else "other"
+                  total = categories.setdefault(kind, {"compressed_bytes": 0, "uncompressed_bytes": 0})
+                  total["compressed_bytes"] += item.compress_size
+                  total["uncompressed_bytes"] += item.file_size
+              print(json.dumps(categories, indent=2, sort_keys=True))
+          PY
           echo 'TEST-ONLY - ephemeral Android Debug' > dist/signing-mode.txt
           (cd dist && sha256sum HADER-V0.2.1-debug.apk | tee SHA256SUMS)
           apk_size=$(stat -c '%s' "$out")
           printf 'APK size: %s bytes\n' "$apk_size" | tee dist/apk-size.txt
-          if (( apk_size < 1 || apk_size > 8000000 )); then
-            echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
+          if (( apk_size < 1 )); then
+            echo "::error::APK is empty"
             exit 1
           fi
       - name: Upload TEST-ONLY APK
@@ -280,6 +385,9 @@ jobs:
             app/schemas/
             app/build/qa-api35/
             app/build/ui-evidence/
+            draft-qa/*.txt
+            draft-qa/*.json
+            dist/apk-components.json
           if-no-files-found: warn
 
   sign:
@@ -321,6 +429,7 @@ jobs:
           test "$STORE_PASS" = "$KEY_PASS"
           expected="$(printf '%s' "$CERT_SHA" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
           [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          test "$expected" = 1a8351538a37c0907d512c793e66d8d86df5fa92bdd5e29b4079615e9845b5a3
           work="$(mktemp -d "$RUNNER_TEMP/hader-sign.XXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
           printf '%s' "$KS_B64" | base64 --decode > "$work/hader-test.p12"
@@ -469,11 +578,24 @@ jobs:
           cp signed/candidate-signature.txt delivery/apk-signature.txt
           cp signed/candidate-metadata.txt delivery/apk-metadata.txt
           cp signed/signing-mode.txt delivery/
+          python3 - delivery/HADER-V0.2.1-stable-test.apk <<'PY' > delivery/apk-components.json
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              categories = {}
+              for item in z.infolist():
+                  name = item.filename
+                  kind = ("native/" + name.split("/")[1]) if name.startswith("lib/") and name.endswith(".so") else "dex" if name.endswith(".dex") else "resources" if name.startswith("res/") or name == "resources.arsc" else "other"
+                  total = categories.setdefault(kind, {"compressed_bytes": 0, "uncompressed_bytes": 0})
+                  total["compressed_bytes"] += item.compress_size
+                  total["uncompressed_bytes"] += item.file_size
+              print(json.dumps(categories, indent=2, sort_keys=True))
+          PY
           (cd delivery && sha256sum HADER-V0.2.1-stable-test.apk | tee SHA256SUMS)
           apk_size=$(stat -c '%s' delivery/HADER-V0.2.1-stable-test.apk)
           printf 'APK size: %s bytes\n' "$apk_size" | tee delivery/apk-size.txt
-          if (( apk_size < 1 || apk_size > 8000000 )); then
-            echo "::error::APK is empty or exceeds the 8 MB (8,000,000-byte) limit"
+          if (( apk_size < 1 )); then
+            echo "::error::APK is empty"
             exit 1
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

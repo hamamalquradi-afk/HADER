@@ -10,6 +10,12 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { buildConfig = true }
     // Only the explicitly requested emulator update harness is added to the test APK.
+    if (providers.gradleProperty("haderCompactUiQa").orNull == "true") {
+        sourceSets.getByName("androidTest").java.srcDir("src/compactUiTest/java")
+    }
+    if (providers.gradleProperty("haderFridayQa").orNull == "true") {
+        sourceSets.getByName("androidTest").java.srcDir("src/fridayQaTest/java")
+    }
     if (providers.gradleProperty("haderStableUpdateQa").orNull == "true") {
         sourceSets.getByName("androidTest").java.srcDir("src/stableUpdateTest/java")
     }

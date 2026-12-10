@@ -72,6 +72,496 @@ class PhaseTwoAndroidTest {
   db.dao().updateUser(a)
   assertEquals(0,svc.studentCount())
  }
+ @Test fun mappedCatalogCreatesOnlyAfterConfirmationAndKeepsScheduleDraft(){
+  val term=svc.createTerm("Synthetic term")
+  val td=svc.prepareCatalogMapping("مدرس,grade\nدكتور اصطناعي,98".byteInputStream(),"csv",DraftKind.TEACHERS)
+  val before=svc.auditLogs()
+  val t=svc.projectCatalogMapping(td,CatalogColumnMapping(mapOf("teacher" to 0)))
+  assertTrue(svc.teachers().isEmpty());assertEquals(before,svc.auditLogs());assertTrue(svc.importHistory().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(t)}
+  assertEquals(1,svc.commitCatalogReview(t.selectValid()))
+  val sd=svc.prepareCatalogMapping("مسؤول,مقرر\nدكتور اصطناعي,مادة اصطناعية".byteInputStream(),"csv",DraftKind.SUBJECTS,term.id)
+  val subjects=svc.projectCatalogMapping(sd,CatalogColumnMapping(mapOf("teacher" to 0,"subject" to 1)))
+  assertEquals(1,svc.commitCatalogReview(subjects.selectValid()))
+  val schedule=svc.newSchedule(term.id,LocalDate.of(2026,12,5),false)
+  val csv="مكان,محاضر,مقرر,إلى,يوم,من\n001,دكتور اصطناعي,مادة اصطناعية,٠٩:٠٠,٢٠٢٦-١٢-٠٥,٠٨:٠٠"
+  val d=svc.prepareCatalogMapping(csv.byteInputStream(),"csv",DraftKind.TIMETABLE,term.id,schedule.id)
+  val p=svc.projectCatalogMapping(d,CatalogColumnMapping(mapOf("room" to 0,"teacher" to 1,"subject" to 2,"end" to 3,"date" to 4,"start" to 5)))
+  assertTrue(svc.lectures(schedule.id).isEmpty())
+  assertEquals(1,svc.commitCatalogReview(p.selectValid()))
+  assertEquals("DRAFT",svc.schedules(term.id).single().status)
+  assertEquals("001",svc.lectures(schedule.id).single().room)
+  assertEquals(480,svc.lectures(schedule.id).single().startMinute)
+  assertEquals(3,svc.importHistory().size)
+  assertTrue(svc.importHistory().all{it.profileVersion=="structured-mapped-v1"&&it.savedCount==1})
+  assertTrue(svc.importHistory().flatMap{db.dao().importItems(it.id)}.all{it.candidateName==null&&it.candidateNumber==null})
+  assertEquals(3,svc.auditLogs().count{it.operation=="IMPORT_BATCH"})
+  assertThrows(IllegalArgumentException::class.java){svc.projectCatalogMapping(d,CatalogColumnMapping(mapOf("room" to 0,"teacher" to 1,"subject" to 2,"end" to 3,"date" to 4,"start" to 5)))}
+ }
+ @Test fun mappedCatalogRechecksPermissionsAndRollsBackOnHistoryFailure(){
+  val csv="مدرس\nدكتور أول\nدكتور ثان"
+  val cols=CatalogColumnMapping(mapOf("teacher" to 0))
+  val d=svc.prepareCatalogMapping(csv.byteInputStream(),"csv",DraftKind.TEACHERS)
+  val actor=svc.actor()!!
+  db.dao().updateUser(actor.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.prepareCatalogMapping(csv.byteInputStream(),"csv",DraftKind.TEACHERS)}
+  assertThrows(IllegalArgumentException::class.java){svc.projectCatalogMapping(d,cols)}
+  db.dao().updateUser(actor)
+  val r=svc.projectCatalogMapping(d,cols).selectValid()
+  val before=svc.auditLogs();val users=db.dao().users(actor.groupId)
+  val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_mapped_catalog_rollback BEFORE INSERT ON ImportItems WHEN NEW.sourceRow=3 BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.commitCatalogReview(r)}
+  assertEquals(before,svc.auditLogs());assertEquals(users,db.dao().users(actor.groupId));assertTrue(svc.teachers().isEmpty());assertTrue(svc.importHistory().isEmpty())
+  sql.execSQL("DROP TRIGGER qa_mapped_catalog_rollback")
+  svc.addTeacher("دكتور مستقل")
+  assertThrows(IllegalArgumentException::class.java){svc.projectCatalogMapping(d,cols)}
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(r)}
+  assertEquals(1,svc.teachers().size);assertTrue(svc.importHistory().isEmpty())
+ }
+ @Test fun measuredMappedRoster500PreviewFilterAndAtomicCommit(){
+  val csv=buildString{
+   append("اسم مسجل,رمز التسجيل\n")
+   for(i in 1..500)append("طالب اصطناعي "+i+","+i.toString().padStart(6,'0')+"\n")
+  }
+  val start=System.nanoTime()
+  val draft=svc.prepareStudentMapping(csv.byteInputStream(),"csv")
+  val review=svc.projectStudentMapping(draft,StudentColumnMapping(0,1))
+  val previewMs=(System.nanoTime()-start)/1_000_000
+  assertEquals(500,review.rows.size);assertEquals(0,svc.studentCount())
+  val searchStart=System.nanoTime()
+  val snapshot=ImportReviewDisplay.students(review)
+  repeat(20){
+   assertEquals(1,ImportReviewDisplay.filter(snapshot,ReviewViewState(query="٠٠٠٥٠٠")).visible.size)
+   assertEquals(500,ImportReviewDisplay.filter(snapshot,ReviewViewState(ReviewFilter.VALID,"طالب")).visible.size)
+  }
+  val filterMs=(System.nanoTime()-searchStart)/1_000_000
+  val selected=review.selectValid()
+  val commitStart=System.nanoTime()
+  assertEquals(500,svc.commitStudentReview(selected))
+  val commitMs=(System.nanoTime()-commitStart)/1_000_000
+  assertEquals(500,svc.studentCount());assertEquals("000500",svc.students("000500").single().universityId)
+  val batch=svc.importHistory().single()
+  assertEquals(500,batch.savedCount);assertEquals(500,db.dao().importItems(batch.id).size)
+  android.util.Log.i("HADER_QA","synthetic500 preview_ms=$previewMs filters40_ms=$filterMs atomic_commit_ms=$commitMs")
+ }
+ @Test fun mixedCandidatesAndStudentsCommitTogetherWithoutCreatingUnresolvedAccounts(){
+  val p=svc.prepareStudentReview("name,university_id,grade\nطالب صحيح,00042,98\nطالب بلا رقم,,PRIVATE_GRADE\nطالب مكرر,00042,PRIVATE_SIGNATURE\nطالب مقترح,00043,90".byteInputStream(),"csv").toggle(2)
+  val a=svc.actor()!!;val originalUsers=db.dao().users(a.groupId).size
+  val before=svc.auditLogs()
+  assertThrows(IllegalArgumentException::class.java){svc.saveUnresolvedCandidates(p,setOf(3,4,5),false)}
+  assertEquals(before,svc.auditLogs());assertEquals(0,svc.studentCount())
+  val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_candidate_mixed_failure BEFORE INSERT ON ImportItems WHEN NEW.resolution='UNRESOLVED' BEGIN SELECT RAISE(ABORT,'synthetic candidate failure'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.saveUnresolvedCandidates(p,setOf(3,4,5),true)}
+  assertEquals(before,svc.auditLogs());assertEquals(originalUsers,db.dao().users(a.groupId).size)
+  assertTrue(svc.importHistory().isEmpty());assertTrue(svc.unresolvedCandidates().isEmpty());assertEquals(0,svc.studentCount())
+  sql.execSQL("DROP TRIGGER qa_candidate_mixed_failure")
+  assertEquals(CandidateSaveResult(1,3),svc.saveUnresolvedCandidates(p,setOf(3,4,5),true))
+  assertEquals(1,svc.studentCount());assertEquals(originalUsers+1,db.dao().users(a.groupId).size)
+  val drafts=svc.unresolvedCandidates().associateBy{it.item.sourceRow}
+  assertEquals(setOf(3,4,5),drafts.keys)
+  assertEquals("MISSING_ID",drafts.getValue(3).item.reasonCode)
+  assertEquals("EXISTING_ID",drafts.getValue(4).item.reasonCode)
+  assertEquals("UNVERIFIED_ID",drafts.getValue(5).item.reasonCode)
+  assertTrue(drafts.values.all{it.item.studentId==null&&it.item.userId==null&&it.item.subjectId==null})
+  assertEquals(1,svc.importHistory().size)
+  assertEquals(1,svc.importHistory().single().savedCount)
+  val redacted=svc.redactedImportHistoryCsv(svc.importHistoryExportScope(a.id)).toString(Charsets.UTF_8)
+  assertFalse(redacted.contains("STUDENT_CANDIDATES"));assertFalse(redacted.contains("00042"));assertFalse(redacted.contains("PRIVATE"))
+  assertThrows(IllegalArgumentException::class.java){svc.saveUnresolvedCandidates(svc.prepareStudentReview("name,university_id,grade\nطالب صحيح,00042,98\nطالب بلا رقم,,PRIVATE_GRADE\nطالب مكرر,00042,PRIVATE_SIGNATURE\nطالب مقترح,00043,90".byteInputStream(),"csv"),setOf(3))}
+  assertEquals(3,svc.unresolvedCandidates().size)
+  sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+ }
+ @Test fun candidatePromotionLinkRejectionAndStaleSnapshotAreAtomic(){
+  val a=svc.actor()!!;val existing=svc.addStudent("سجل موجود","00042")
+  val p=svc.prepareStudentReview("name,university_id\nمرشح أول,\nمرشح مطابق,٠٠٠٤٢\nمرشح مرفوض,00043".byteInputStream(),"csv")
+  svc.saveUnresolvedCandidates(p,setOf(2,3,4))
+  val initial=svc.unresolvedCandidates().associateBy{it.item.sourceRow}
+  val first=initial.getValue(2);val same=initial.getValue(3);val reject=initial.getValue(4)
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(first,"مرشح أول","",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(first,"مرشح أول","00044",false)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(same,"مرشح مطابق","00042",true)}
+  svc.editUnresolvedCandidate(first,"اسم مصحح","00044")
+  assertThrows(IllegalArgumentException::class.java){svc.discardUnresolvedCandidate(first,true)}
+  val updated=svc.unresolvedCandidates("00044").single()
+  val before=svc.auditLogs();val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_candidate_promote_failure BEFORE UPDATE ON ImportItems WHEN NEW.resolution='PROMOTED' BEGIN SELECT RAISE(ABORT,'synthetic promotion rollback'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.promoteUnresolvedCandidate(updated,"اسم مصحح","00044",true)}
+  assertEquals(before,svc.auditLogs());assertEquals(1,svc.studentCount());assertEquals(3,svc.unresolvedCandidates().size)
+  sql.execSQL("DROP TRIGGER qa_candidate_promote_failure")
+  val student=svc.promoteUnresolvedCandidate(updated,"اسم مصحح","00044",true)
+  assertEquals("00044",student.universityId);assertFalse(svc.bindingStatus(student.userId))
+  assertEquals(listOf(existing.id),svc.candidateLinkOptions(same,"٠٠٠٤٢").map{it.id})
+  assertThrows(IllegalArgumentException::class.java){svc.linkUnresolvedCandidate(same,student.id,"00042",true)}
+  svc.linkUnresolvedCandidate(same,existing.id,"00042",true)
+  assertThrows(IllegalArgumentException::class.java){svc.discardUnresolvedCandidate(reject,false)}
+  svc.discardUnresolvedCandidate(reject,true)
+  assertTrue(svc.unresolvedCandidates().isEmpty());assertEquals(2,svc.studentCount())
+  val stored=db.dao().importItems(first.item.batchId)
+  assertEquals(setOf("PROMOTED","LINKED","REJECTED"),stored.map{it.resolution}.toSet())
+  assertTrue(stored.all{it.candidateName==null&&it.candidateNumber==null&&it.reasonCode==null&&it.userId==null})
+  assertEquals(student.id,stored.single{it.resolution=="PROMOTED"}.studentId)
+  assertEquals(existing.id,stored.single{it.resolution=="LINKED"}.studentId)
+  assertTrue(svc.importHistory().isEmpty())
+  assertTrue(svc.auditLogs().filter{it.operation.startsWith("CANDIDATE_")}.none{it.reason.contains("00044")||it.reason.contains("مرشح")})
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(updated,"اسم مصحح","00045",true)}
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.unresolvedCandidates()}
+  db.dao().updateUser(a)
+ }
+ @Test fun candidateActorGroupIsolationAndUnauthorizedWrites(){
+  val a=svc.actor()!!
+  val p=svc.prepareStudentReview("name,university_id\nمرشح بلا رقم,".byteInputStream(),"csv")
+  svc.saveUnresolvedCandidates(p,setOf(2))
+  val candidate=svc.unresolvedCandidates().single()
+  val before=svc.auditLogs()
+  assertThrows(IllegalArgumentException::class.java){svc.discardUnresolvedCandidate(candidate.copy(scope=candidate.scope.copy(groupId="other")),true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(candidate.copy(scope=candidate.scope.copy(actorId="other")),"مرشح","00042",true)}
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.saveUnresolvedCandidates(p,setOf(2))}
+  assertThrows(IllegalArgumentException::class.java){svc.editUnresolvedCandidate(candidate,"مرشح","00042")}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteUnresolvedCandidate(candidate,"مرشح","00042",true)}
+  db.dao().updateUser(a)
+  assertEquals(before,svc.auditLogs());assertEquals(0,svc.studentCount());assertEquals(listOf(candidate),svc.unresolvedCandidates())
+  val (_,foreignKey)=other()
+  val foreign=Administration(db,foreignKey)
+  foreign.createGroup("Synthetic other group","Other owner")
+  assertTrue(foreign.unresolvedCandidates().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){foreign.discardUnresolvedCandidate(candidate.copy(scope=ImportScope(foreign.actor()!!.id,foreign.actor()!!.groupId)),true)}
+  val deputy=svc.createDeputy("Synthetic deputy",setOf("STUDENTS"))
+  val (remote,remoteKey)=other()
+  enroll(remote,deputy.id)
+  val allowed=Administration(db,remoteKey)
+  val local=allowed.unresolvedCandidates().single()
+  assertEquals(deputy.id,local.scope.actorId)
+  allowed.editUnresolvedCandidate(local,"مرشح مصحح","00042")
+  val refreshed=allowed.unresolvedCandidates().single()
+  val limited=svc.createDeputy("Limited",setOf("TEACHERS"))
+  val (restricted,restrictedKey)=other()
+  enroll(restricted,limited.id)
+  assertThrows(IllegalArgumentException::class.java){Administration(db,restrictedKey).unresolvedCandidates()}
+  svc.revokeDeputy(deputy.id)
+  assertThrows(IllegalArgumentException::class.java){allowed.promoteUnresolvedCandidate(refreshed,"مرشح مصحح","00042",true)}
+  assertEquals(0,svc.studentCount())
+ }
+ @Test fun subjectOnlyPromotionScopeEligibilityAndLegacyWireFailClosed(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val sub=svc.addSubject(term.id,teacher.id,"Subject");val unrelated=svc.addSubject(term.id,teacher.id,"Other")
+  svc.setMembershipMode(sub.id,"EXPLICIT");svc.setMembershipMode(unrelated.id,"ALL_GROUP")
+  val regular=svc.addStudent("Regular","00001")
+  val initialUsers=db.dao().users(regular.groupId).size
+  val draft=svc.prepareSubjectCandidateReview(sub.id,"CARRYOVER","name,university_id\nطالب محمول,".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2))
+  val c=svc.subjectCandidates(sub.id).single()
+  val before=svc.auditLogs()
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","٠٠٠٠١",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","00042",false)}
+  val sql=db.openHelper.writableDatabase
+  sql.execSQL("CREATE TRIGGER qa_subject_only_failure BEFORE INSERT ON SubjectMemberships WHEN NEW.subjectId='"+sub.id+"' BEGIN SELECT RAISE(ABORT,'synthetic membership failure'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.promoteSubjectCandidate(c,"طالب محمول","00042",true)}
+  assertEquals(before,svc.auditLogs());assertEquals(1,svc.studentCount());assertEquals(1,svc.subjectCandidates(sub.id).size)
+  assertEquals(initialUsers,db.dao().users(c.scope.groupId).size)
+  sql.execSQL("DROP TRIGGER qa_subject_only_failure")
+  val st=svc.promoteSubjectCandidate(c,"طالب محمول","00042",true)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,st.enrollmentScope);assertEquals("00042",st.universityId)
+  assertEquals(2,svc.studentCount());assertEquals(initialUsers+1,db.dao().users(c.scope.groupId).size);assertEquals(listOf(regular.id),svc.regularStudents().map{it.id})
+  assertNull(db.dao().binding(st.userId));assertFalse(svc.bindingStatus(st.userId))
+  assertEquals(listOf(st.id to "CARRYOVER"),svc.subjectMembers(sub.id).map{it.first.id to it.second})
+  assertEquals(listOf(sub.id),svc.activeStudentSubjects(st.id).map{it.id})
+  assertEquals(listOf(unrelated.id),svc.activeStudentSubjects(regular.id).map{it.id})
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"طالب","00043",true)}
+  assertThrows(IllegalArgumentException::class.java){svc.addStudent("Duplicate","٠٠٠٤٢")}
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){db.dao().updateStudent(st.copy(enrollmentScope=StudentEligibility.GROUP_REGULAR))}
+  val week=LocalDate.of(2026,12,5);val schedule=svc.newSchedule(term.id,week,false)
+  svc.putLecture(schedule.id,null,sub.id,week,480,540,"A","SCHEDULED")
+  svc.putLecture(schedule.id,null,unrelated.id,week,540,600,"A","SCHEDULED")
+  svc.approve(schedule.id)
+  val lectures=svc.lectures(schedule.id).associateBy{it.subjectId}
+  val at=maxOf(System.currentTimeMillis(),db.dao().membershipHistory(sub.id).single().validFrom)
+  assertEquals(listOf(st.id),svc.eligibleStudentsForLecture(lectures.getValue(sub.id).id,at).map{it.id})
+  assertEquals(listOf(regular.id),svc.eligibleStudentsForLecture(lectures.getValue(unrelated.id).id,at).map{it.id})
+  svc.setSubjectMember(unrelated.id,st.id,"CARRYOVER")
+  val after=maxOf(System.currentTimeMillis(),db.dao().membershipHistory(unrelated.id).single().validFrom)
+  assertEquals(setOf(st.id,regular.id),svc.eligibleStudentsForLecture(lectures.getValue(unrelated.id).id,after).map{it.id}.toSet())
+  svc.setSubjectMember(sub.id,st.id,null)
+  val end=requireNotNull(db.dao().membershipHistory(sub.id).single().validUntil)
+  assertTrue(svc.eligibleStudentsForLecture(lectures.getValue(sub.id).id,end).isEmpty())
+  for(advanced in listOf(false,true)){
+   val (remote,_)=other()
+   val proof=remote.proof(svc.challengeText(st.userId,advanced)).split("|")
+   assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+   assertNull(db.dao().binding(st.userId));assertNull(remote.actor())
+  }
+  val deputy=svc.createDeputy("Deputy",setOf("STUDENTS"))
+  val (remote,_)=other()
+  val proof=remote.proof(svc.challengeText(deputy.id,true)).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+  assertNull(db.dao().binding(deputy.id))
+  // Existing v3 enrollment still succeeds for a regular student.
+  val (regularDevice,_)=other();val p=regularDevice.proof(svc.challengeText(regular.userId,true)).split("|")
+  val grant=svc.approveDevice(p[0],p[1],p[2],p[3],false)
+  regularDevice.acceptGrant(grant,p[0],svc.ownerFingerprint())
+  assertEquals(StudentEligibility.GROUP_REGULAR,regularDevice.myStudent()!!.enrollmentScope)
+  assertEquals("00001",regularDevice.myStudent()!!.universityId)
+  sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+ }
+ @Test fun historicalEnrollmentV5DirectoryAndSnapshots(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Historical teacher")
+  val subject=svc.addSubject(term.id,teacher.id,"Historical subject")
+  svc.setMembershipMode(subject.id,"EXPLICIT")
+  val draft=svc.prepareSubjectCandidateReview(subject.id,"CARRYOVER","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2))
+  val st=svc.promoteSubjectCandidate(svc.subjectCandidates(subject.id).single(),"Synthetic","00042",true)
+  val regular=svc.addStudent("Regular","00001")
+  val week=Rules.week(LocalDate.now());val s=svc.newSchedule(term.id,week,false)
+  val l=svc.putLecture(s.id,null,subject.id,week,480,540,"Historical room","SCHEDULED")
+  svc.approve(s.id)
+  val source=db.dao();val original=source.schedule(s.id)!!;val originalLecture=source.lecture(l.id)!!;val assignment=source.lectureAssignments(l.id).single()
+  svc.updateTeacher(teacher.id,"Renamed teacher");svc.updateSubject(subject.id,teacher.id,"Renamed subject",true)
+  val deputy=svc.createDeputy("Directory",setOf("STUDENTS","SCHEDULES"))
+  val (remote,device)=other();val target=extraDbs.last().dao()
+  val ctx=svc.challengeText(deputy.id,historical=true);val p=remote.proof(ctx).split("|")
+  assertTrue(p[3].startsWith("v5:"))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],p[3].replace("v5:","v3:"),false)}
+  val downgraded="HADER-ENROLL-v3|"+ctx.split("|").take(4).joinToString("|")+"|"+p[1]+"|"+p[2]
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],"v3:"+device.sign(downgraded),false)}
+  assertFalse(source.challenge(p[0])!!.consumed)
+  val token=svc.approveDevice(p[0],p[1],p[2],p[3],false);val parts=token.split("|")
+  val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
+  fun malformed(change:(org.json.JSONObject)->Unit):String{
+   val j=org.json.JSONObject(plain);change(j)
+   val encrypted=DeviceIdentity.encryptGrant(key.publicKey,device.publicKey,device.encryptionKey,j.toString(),"HADER-GRANT-v5")
+   return encrypted+"|"+key.sign(encrypted)
+  }
+  fun reject(value:String){assertThrows(Exception::class.java){remote.acceptGrant(value,p[0],svc.ownerFingerprint(),ctx)};assertNull(remote.actor());assertNull(target.group(st.groupId))}
+  reject(token+"x")
+  reject(malformed{it.getJSONObject("catalog").getJSONArray("students").getJSONObject(0).put("enrollmentScope","INVALID")})
+  reject(malformed{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).remove("teacherLabelSnapshot")})
+  reject(malformed{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).put("roomId","foreign")})
+  remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)
+  assertEquals(original,target.schedule(s.id));assertEquals(originalLecture,target.lecture(l.id));assertEquals(assignment,target.lectureAssignments(l.id).single())
+  assertEquals(source.room(assignment.roomId!!),target.room(assignment.roomId!!))
+  assertEquals(StudentEligibility.SUBJECT_ONLY,target.student(st.id)!!.enrollmentScope)
+  assertEquals(StudentEligibility.GROUP_REGULAR,target.student(regular.id)!!.enrollmentScope)
+  assertEquals(source.membershipHistory(subject.id),target.membershipHistory(subject.id))
+  assertFalse(remote.canManage("TEACHERS"))
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)}
+  val (legacy,_)=other();val lp=legacy.proof(svc.challengeText(deputy.id,true)).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(lp[0],lp[1],lp[2],lp[3],true)}
+ }
+ @Test fun historicalEnrollmentV5UnknownAndScopedProjection(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val subject=svc.addSubject(term.id,teacher.id,"Subject");val unrelated=svc.addSubject(term.id,teacher.id,"Unrelated")
+  svc.setMembershipMode(subject.id,"EXPLICIT")
+  val draft=svc.prepareSubjectCandidateReview(subject.id,"REGULAR","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2));val st=svc.promoteSubjectCandidate(svc.subjectCandidates(subject.id).single(),"Synthetic","00042",true)
+  val otherStudent=svc.addStudent("Other","00001")
+  val week=Rules.week(LocalDate.now());val s=svc.newSchedule(term.id,week,false)
+  val l=svc.putLecture(s.id,null,subject.id,week,480,540,"A","SCHEDULED")
+  svc.putLecture(s.id,null,unrelated.id,week,540,600,"B","SCHEDULED");svc.approve(s.id)
+  val source=db.dao();source.updateSchedule(source.schedule(s.id)!!.copy(approvedAt=null))
+  source.updateLecture(source.lecture(l.id)!!.copy(subjectLabelSnapshot=null))
+  val (remote,_)=other();val target=extraDbs.last().dao()
+  val ctx=svc.challengeText(st.userId,historical=true);val p=remote.proof(ctx).split("|")
+  val token=svc.approveDevice(p[0],p[1],p[2],p[3],false)
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint())}
+  remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,remote.myStudent()!!.enrollmentScope)
+  assertNull(target.schedule(s.id)!!.approvedAt);assertNull(target.lecture(l.id)!!.subjectLabelSnapshot)
+  assertEquals(listOf(subject.id),remote.subjects(term.id).map{it.id})
+  assertNull(target.subject(unrelated.id));assertNull(target.student(otherStudent.id))
+  assertEquals(listOf(l.id),remote.lectures(s.id).map{it.id})
+  val deputy=svc.createDeputy("Limited",setOf("SCHEDULES"),subject.id)
+  val (limited,_)=other();val limitedDao=extraDbs.last().dao()
+  val dc=svc.challengeText(deputy.id,historical=true);val dp=limited.proof(dc).split("|")
+  limited.acceptGrant(svc.approveDevice(dp[0],dp[1],dp[2],dp[3],false),dp[0],svc.ownerFingerprint(),dc)
+  assertNull(limitedDao.student(st.id));assertNull(limitedDao.subject(unrelated.id))
+  assertEquals(listOf(l.id),limited.lectures(s.id).map{it.id})
+  assertThrows(IllegalArgumentException::class.java){limited.students()}
+ }
+ @Test fun scopedEnrollmentV4RoundTripAndProjection(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val first=svc.addSubject(term.id,teacher.id,"First");val second=svc.addSubject(term.id,teacher.id,"Second")
+  val unrelated=svc.addSubject(term.id,teacher.id,"Unrelated");val unknown=svc.addSubject(term.id,teacher.id,"Unknown")
+  svc.setMembershipMode(first.id,"EXPLICIT");svc.setMembershipMode(second.id,"ALL_GROUP");svc.setMembershipMode(unrelated.id,"ALL_GROUP")
+  val draft=svc.prepareSubjectCandidateReview(first.id,"CARRYOVER","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2))
+  val st=svc.promoteSubjectCandidate(svc.subjectCandidates(first.id).single(),"Synthetic","00042",true)
+  svc.setSubjectMember(second.id,st.id,"REGULAR");svc.setSubjectMember(unknown.id,st.id,"REGULAR")
+  val regular=svc.addStudent("Other student","00001");val week=Rules.week(LocalDate.now())
+  val schedule=svc.newSchedule(term.id,week,false)
+  svc.putLecture(schedule.id,null,first.id,week,480,540,"A","SCHEDULED")
+  svc.putLecture(schedule.id,null,unrelated.id,week,540,600,"B","SCHEDULED");svc.approve(schedule.id)
+  val (remote,device)=other();val targetDb=extraDbs.last();val ctx=svc.challengeText(st.userId,scoped=true);val proof=remote.proof(ctx).split("|")
+  assertTrue(proof[3].startsWith("v4:"))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3].replace("v4:","v3:"),false)}
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+  assertTrue(grant.startsWith("HADER-GRANT-v4|"))
+  val pieces=grant.split("|");val payload=org.json.JSONObject(device.decryptGrant(pieces[1],pieces[2],pieces[3],pieces[4],pieces[0]))
+  val cat=payload.getJSONObject("catalog")
+  assertEquals(4,cat.getInt("relationshipVersion"));assertEquals(0,cat.getJSONArray("students").length());assertEquals(2,cat.getJSONArray("subjects").length())
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant,proof[0],svc.ownerFingerprint())}
+  remote.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,remote.myStudent()!!.enrollmentScope)
+  assertEquals(setOf(first.id,second.id),remote.subjects(term.id).map{it.id}.toSet())
+  assertEquals(listOf(first.id),remote.lectures(schedule.id).map{it.subjectId})
+  assertNull(targetDb.dao().student(regular.id));assertNull(targetDb.dao().subject(unrelated.id));assertNull(targetDb.dao().subject(unknown.id))
+  assertThrows(IllegalArgumentException::class.java){remote.students()}
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)}
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+  val saved=targetDb.dao().membershipHistory(first.id).single()
+  val end=saved.validFrom+1
+  assertTrue(end<=System.currentTimeMillis())
+  targetDb.dao().updateSubjectMembership(saved.copy(validUntil=end))
+  assertFalse(remote.subjects(term.id).any{it.id==first.id})
+  val (replacement,_)=other();val newCtx=svc.challengeText(st.userId,scoped=true);val next=replacement.proof(newCtx).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(next[0],next[1],next[2],next[3],false)}
+  val newGrant=svc.approveDevice(next[0],next[1],next[2],next[3],true)
+  replacement.acceptGrant(newGrant,next[0],svc.ownerFingerprint(),newCtx)
+  assertTrue(svc.signedRevocations(st.userId).single().contains(device.publicKey))
+ }
+ @Test fun scopedEnrollmentV4RejectsTamperingAndRollsBack(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(term.id,teacher.id,"Subject")
+  svc.setMembershipMode(sub.id,"EXPLICIT")
+  val draft=svc.prepareSubjectCandidateReview(sub.id,"REGULAR","name,university_id\nSynthetic,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(draft,setOf(2));val st=svc.promoteSubjectCandidate(svc.subjectCandidates(sub.id).single(),"Synthetic","00042",true)
+  val (remote,device)=other();val targetDb=extraDbs.last();val (wrong,_)=other()
+  val expiredCtx=svc.challengeText(st.userId,scoped=true);val expiredProof=remote.proof(expiredCtx).split("|")
+  val challenge=db.dao().challenge(expiredProof[0])!!;db.dao().updateChallenge(challenge.copy(expiresAt=0))
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(expiredProof[0],expiredProof[1],expiredProof[2],expiredProof[3],false)}
+  val ctx=svc.challengeText(st.userId,scoped=true);val proof=remote.proof(ctx).split("|")
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false);val parts=grant.split("|")
+  val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
+  fun forged(change:(org.json.JSONObject)->Unit):String{
+   val j=org.json.JSONObject(plain);change(j)
+   val encrypted=DeviceIdentity.encryptGrant(key.publicKey,device.publicKey,device.encryptionKey,j.toString(),"HADER-GRANT-v4")
+   return encrypted+"|"+key.sign(encrypted)
+  }
+  fun reject(token:String,context:String=ctx){
+   assertThrows(Exception::class.java){remote.acceptGrant(token,proof[0],svc.ownerFingerprint(),context)}
+   assertNull(remote.actor());assertNull(targetDb.dao().group(st.groupId));assertNull(targetDb.dao().binding(st.userId))
+  }
+  reject(grant.replaceFirst("HADER-GRANT-v4","HADER-GRANT-v3"))
+  reject(grant+"x")
+  reject(parts.toMutableList().also{it[4]=(if(it[4].startsWith("A"))"B" else "A")+it[4].drop(1)}.joinToString("|"))
+  assertThrows(Exception::class.java){wrong.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)}
+  reject(forged{it.put("enrollmentScope","GROUP_REGULAR")})
+  reject(forged{it.put("group","wrong")})
+  reject(forged{it.put("role",Rules.DEPUTY)})
+  reject(forged{it.put("expires",0)})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subjectMembers").getJSONObject(0).put("subjectId","wrong")})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subjectMembers").getJSONObject(0).put("termId","wrong")})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subjectMembers").getJSONObject(0).put("validUntil",0)})
+  reject(forged{val members=it.getJSONObject("catalog").getJSONArray("subjectMembers");members.put(members.getJSONObject(0))})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("students").put(org.json.JSONObject())})
+  remote.acceptGrant(grant,proof[0],svc.ownerFingerprint(),ctx)
+  assertEquals(StudentEligibility.SUBJECT_ONLY,remote.myStudent()!!.enrollmentScope)
+ }
+ @Test fun subjectOnlyCannotBePromotedByWrongActorOrAcrossTerm(){
+  val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val sub=svc.addSubject(term.id,teacher.id,"Subject");svc.setMembershipMode(sub.id,"EXPLICIT")
+  val p=svc.prepareSubjectCandidateReview(sub.id,"REGULAR","name,university_id\nاسم,00042".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(p,setOf(2));val c=svc.subjectCandidates(sub.id).single()
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c.copy(scope=c.scope.copy(groupId="other")),"اسم","00042",true)}
+  val a=svc.actor()!!;db.dao().updateUser(a.copy(role=Rules.DEPUTY))
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"اسم","00042",true)}
+  db.dao().updateUser(a)
+  svc.closeTerm(term.id)
+  assertThrows(IllegalArgumentException::class.java){svc.promoteSubjectCandidate(c,"اسم","00042",true)}
+  assertEquals(0,svc.studentCount())
+ }
+ @Test fun subjectCandidatesExplicitSelectionAndCrossSourceIdentity(){
+  val t=svc.createTerm("Synthetic term");val teacher=svc.addTeacher("Synthetic teacher")
+  val s=svc.addSubject(t.id,teacher.id,"Synthetic A");val other=svc.addSubject(t.id,teacher.id,"Synthetic B")
+  svc.setMembershipMode(s.id,"EXPLICIT");svc.setMembershipMode(other.id,"EXPLICIT")
+  val a=svc.actor()!!
+  val st=svc.addStudent("طالب موجود","00042")
+  val initialUsers=db.dao().users(a.groupId).size
+  val csv="name,university_id\nطالب موجود,00042\nمرشح بلا رقم,\nمستبعد نهائيا,00099"
+  val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(p,emptySet())}
+  assertEquals(2,svc.saveSubjectCandidates(p,setOf(2,3)))
+  val drafts=svc.subjectCandidates(s.id)
+  assertEquals(setOf(2,3),drafts.map{it.item.sourceRow}.toSet())
+  assertTrue(drafts.all{it.subject.id==s.id&&it.subject.termId==t.id&&it.type=="CARRYOVER"&&it.item.subjectId==s.id&&it.item.studentId==null&&it.item.userId==null})
+  assertTrue(svc.unresolvedCandidates().isEmpty());assertTrue(svc.subjectMembers(s.id).isEmpty())
+  assertEquals(1,svc.studentCount());assertEquals(initialUsers,db.dao().users(a.groupId).size)
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(p,setOf(2))}
+  val duplicate=svc.prepareSubjectCandidateReview(s.id,"REGULAR","name,university_id\nاسم مختلف,٠٠٠٤٢".byteInputStream(),"csv")
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(duplicate,setOf(2))}
+  val sameDocument=svc.prepareSubjectCandidateReview(other.id,"REGULAR",csv.byteInputStream(),"csv")
+  assertEquals(1,svc.saveSubjectCandidates(sameDocument,setOf(2)))
+  val distinct=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER","name,university_id\nطالب موجود,00043".byteInputStream(),"csv")
+  assertEquals(1,svc.saveSubjectCandidates(distinct,setOf(2)))
+  assertEquals(3,svc.subjectCandidates(s.id).size)
+  val first=svc.subjectCandidates(s.id,"٠٠٠٤٢").single()
+  assertEquals(listOf(st.id),svc.subjectCandidateLinkOptions(first,"٠٠٠٤٢").map{it.id})
+  assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(first,st.id,"00043",true)}
+  svc.resolveSubjectCandidate(first,st.id,"00042",true)
+  svc.resolveSubjectCandidate(svc.subjectCandidates(other.id).single(),st.id,"٠٠٠٤٢",true)
+  assertEquals(listOf(st.id to "CARRYOVER"),svc.subjectMembers(s.id).map{it.first.id to it.second})
+  assertEquals(listOf(st.id to "REGULAR"),svc.subjectMembers(other.id).map{it.first.id to it.second})
+  assertEquals(1,svc.studentCount());assertEquals(initialUsers,db.dao().users(a.groupId).size)
+  assertThrows(IllegalArgumentException::class.java){svc.saveSubjectCandidates(duplicate,setOf(2))}
+  assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(first,st.id,"00042",true)}
+  assertTrue(svc.importHistory().isEmpty())
+ }
+ @Test fun subjectCandidateRollbackAndMembershipPreservation(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val s=svc.addSubject(t.id,teacher.id,"Subject")
+  val st=svc.addStudent("طالب موجود","00042");svc.setMembershipMode(s.id,"EXPLICIT")
+  val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER","name,university_id\nمرشح بلا رقم,\nمرشح آخر,00043".byteInputStream(),"csv")
+  svc.saveSubjectCandidates(p,setOf(2,3))
+  val candidate=svc.subjectCandidates(s.id).single{it.item.sourceRow==2}
+  val sql=db.openHelper.writableDatabase
+  val before=svc.auditLogs()
+  sql.execSQL("CREATE TRIGGER qa_subject_candidate_failure BEFORE UPDATE ON ImportItems WHEN NEW.resolution='LINKED' BEGIN SELECT RAISE(ABORT,'synthetic membership failure'); END")
+  assertThrows(android.database.sqlite.SQLiteConstraintException::class.java){svc.resolveSubjectCandidate(candidate,st.id,"00042",true)}
+  assertTrue(svc.subjectMembers(s.id).isEmpty());assertEquals(before,svc.auditLogs())
+  assertEquals(2,svc.subjectCandidates(s.id).size)
+  sql.execSQL("DROP TRIGGER qa_subject_candidate_failure")
+  svc.setSubjectMember(s.id,st.id,"REGULAR")
+  assertThrows(IllegalArgumentException::class.java){svc.resolveSubjectCandidate(candidate,st.id,"00042",true)}
+  assertEquals("REGULAR",svc.subjectMembers(s.id).single().second)
+  svc.setSubjectMember(s.id,st.id,"CARRYOVER")
+  val history=db.dao().membershipHistory(s.id)
+  svc.resolveSubjectCandidate(candidate,st.id,"00042",true)
+  assertEquals(history,db.dao().membershipHistory(s.id))
+  val other=svc.subjectCandidates(s.id).single()
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(other,false)}
+  svc.rejectSubjectCandidate(other,true)
+  assertTrue(svc.subjectCandidates(s.id).isEmpty())
+  val items=db.dao().importItems(candidate.item.batchId)
+  assertEquals(setOf("LINKED","REJECTED"),items.map{it.resolution}.toSet())
+  assertTrue(items.all{it.candidateName==null&&it.candidateNumber==null&&it.subjectId==s.id})
+  sql.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+ }
+ @Test fun subjectCandidateScopePermissionsAndStaleTerm(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val s=svc.addSubject(t.id,teacher.id,"Subject")
+  val csv="name,university_id\nمرشح,"
+  assertThrows(IllegalArgumentException::class.java){svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")}
+  svc.setMembershipMode(s.id,"EXPLICIT")
+  val p=svc.prepareSubjectCandidateReview(s.id,"CARRYOVER",csv.byteInputStream(),"csv")
+  svc.saveSubjectCandidates(p,setOf(2))
+  val c=svc.subjectCandidates(s.id).single()
+  val a=svc.actor()!!
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(c.copy(scope=c.scope.copy(groupId="wrong")),true)}
+  val (_,foreignKey)=other();val foreign=Administration(db,foreignKey)
+  foreign.createGroup("Other group","Other owner")
+  assertThrows(IllegalArgumentException::class.java){foreign.subjectCandidates(s.id)}
+  val deputy=svc.createDeputy("Deputy",setOf("STUDENTS"))
+  val (remote,rk)=other();val proof=remote.proof(svc.challengeText(deputy.id,true)).split("|")
+  val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+  remote.acceptGrant(grant,proof[0],svc.ownerFingerprint())
+  assertThrows(IllegalArgumentException::class.java){Administration(db,rk).subjectCandidates(s.id)}
+  svc.editSubjectCandidate(c,"اسم مصحح","00042")
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(c,true)}
+  val latest=svc.subjectCandidates(s.id).single()
+  svc.closeTerm(t.id)
+  assertThrows(IllegalArgumentException::class.java){svc.rejectSubjectCandidate(latest,true)}
+  assertEquals(0,svc.studentCount());assertEquals(a.groupId,latest.scope.groupId)
+ }
  @Test fun catalogReviewCreatesOnlyAfterSelectionAndKeepsDraft(){
   val t=svc.createTerm("Term")
   val teachers=svc.prepareCatalogReview("teacher\nدكتور نموذج".byteInputStream(),"csv",DraftKind.TEACHERS)
@@ -274,6 +764,277 @@ class PhaseTwoAndroidTest {
    }finally{reopened.close()}
   }finally{ctx.deleteDatabase(name)}
  }
+ // Synthetic fixture only: advanced authoring is intentionally not exposed by the service.
+ private fun addExtraAssignment(lecture:Lecture,teacher:Teacher){
+  db.openHelper.writableDatabase.execSQL(
+   "INSERT INTO LectureAssignments(id,lectureId,teacherId,roomId,subgroupId,teacherLabelSnapshot,roomLabelSnapshot,subgroupLabelSnapshot) VALUES(?,?,?,NULL,NULL,?,NULL,NULL)",
+   arrayOf("qa-extra-"+lecture.id,lecture.id,teacher.id,teacher.name))
+ }
+ @Test fun bothCopyPathsRejectAdvancedSourceWithoutPartialDraft(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val extra=svc.addTeacher("Extra")
+  val subject=svc.addSubject(term.id,teacher.id,"Subject");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  val first=svc.putLecture(original.id,null,subject.id,week,480,540,"Room A","SCHEDULED")
+  val second=svc.putLecture(original.id,null,subject.id,week,540,600,"Room B","SCHEDULED")
+  svc.approve(original.id)
+  addExtraAssignment(second,extra)
+  val oldSchedule=d.schedule(original.id)!!
+  val oldLectures=d.lectures(original.id)
+  assertEquals(listOf(first.id,second.id),oldLectures.map{it.id})
+  val oldAssignments=oldLectures.associate{it.id to d.lectureAssignments(it.id)}
+  assertEquals(1,oldAssignments.getValue(first.id).size)
+  assertEquals(2,oldAssignments.getValue(second.id).size)
+  val schedulesBefore=d.schedules(term.id)
+  val auditBefore=svc.auditLogs()
+  fun assertUnchanged(){
+   assertEquals(schedulesBefore,d.schedules(term.id))
+   assertEquals(oldSchedule,d.schedule(original.id))
+   assertEquals(oldLectures,d.lectures(original.id))
+   assertEquals(oldAssignments,oldLectures.associate{it.id to d.lectureAssignments(it.id)})
+   assertEquals(auditBefore,svc.auditLogs())
+   assertEquals(listOf(oldSchedule),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
+   assertTrue(d.approvedForGroup(svc.actor()!!.groupId,week.plusDays(7).toString()).isEmpty())
+  }
+  val revisionError=assertThrows(IllegalArgumentException::class.java){svc.reviseApproved(original.id)}
+  assertEquals("تعيين المحاضرة غير مدعوم",revisionError.message)
+  assertUnchanged()
+  val weekError=assertThrows(IllegalArgumentException::class.java){svc.newSchedule(term.id,week.plusDays(7),true)}
+  assertEquals("تعيين المحاضرة غير مدعوم",weekError.message)
+  assertUnchanged()
+ }
+ @Test fun approvalRollbackWhenSecondAssignmentIsInvalid(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher before");val extra=svc.addTeacher("Extra")
+  val subject=svc.addSubject(term.id,teacher.id,"Subject before");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  svc.putLecture(original.id,null,subject.id,week,480,540,"Room A","SCHEDULED")
+  svc.putLecture(original.id,null,subject.id,week,540,600,"Room B","SCHEDULED")
+  svc.approve(original.id)
+  val draft=svc.reviseApproved(original.id)
+  val ordered=d.lectures(draft.id)
+  assertEquals(listOf(480,540),ordered.map{it.startMinute})
+  assertFalse(Rules.overlap(ordered[0].startMinute,ordered[0].endMinute,ordered[1].startMinute,ordered[1].endMinute))
+  val first=ordered[0];val second=ordered[1]
+  addExtraAssignment(second,extra)
+  // Change both live labels after the draft was copied; the first freeze must write different values.
+  svc.updateSubject(subject.id,teacher.id,"Subject after",true)
+  svc.updateTeacher(teacher.id,"Teacher after")
+  val draftBefore=d.schedule(draft.id)!!
+  val oldSchedule=d.schedule(original.id)!!
+  val oldLectures=d.lectures(original.id)
+  val oldAssignments=oldLectures.associate{it.id to d.lectureAssignments(it.id)}
+  val draftLectures=d.lectures(draft.id)
+  val draftAssignments=draftLectures.associate{it.id to d.lectureAssignments(it.id)}
+  assertEquals("DRAFT",draftBefore.status);assertNull(draftBefore.approvedAt)
+  assertEquals("Subject before",first.subjectLabelSnapshot)
+  assertEquals("Teacher before",draftAssignments.getValue(first.id).single().teacherLabelSnapshot)
+  assertEquals("Subject after",d.subject(subject.id)!!.name)
+  assertEquals("Teacher after",d.teacher(teacher.id)!!.name)
+  assertEquals(2,draftAssignments.getValue(second.id).size)
+  val auditBefore=svc.auditLogs()
+  val failure=assertThrows(IllegalArgumentException::class.java){svc.approve(draft.id)}
+  assertEquals("تعيين المحاضرة غير مدعوم",failure.message)
+  assertEquals(draftBefore,d.schedule(draft.id))
+  assertEquals("DRAFT",d.schedule(draft.id)!!.status);assertNull(d.schedule(draft.id)!!.approvedAt)
+  assertEquals(draftLectures,d.lectures(draft.id))
+  assertEquals(draftAssignments,draftLectures.associate{it.id to d.lectureAssignments(it.id)})
+  assertEquals(oldSchedule,d.schedule(original.id));assertEquals("APPROVED",d.schedule(original.id)!!.status)
+  assertEquals(oldLectures,d.lectures(original.id))
+  assertEquals(oldAssignments,oldLectures.associate{it.id to d.lectureAssignments(it.id)})
+  assertEquals(listOf(oldSchedule),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
+  assertEquals(auditBefore,svc.auditLogs())
+ }
+ @Test fun approvalRechecksInactiveSubjectTeacherAndRoomAtomically(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val retained=svc.addSubject(term.id,teacher.id,"Retained course")
+  val archived=svc.addSubject(term.id,teacher.id,"Course to archive")
+  val room=svc.addRoom("Room B");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  svc.putLecture(original.id,null,retained.id,week,480,540,"Room A","SCHEDULED")
+  svc.putLecture(original.id,null,archived.id,week,540,600,"Room B","SCHEDULED")
+  svc.approve(original.id)
+  val draft=svc.reviseApproved(original.id)
+  svc.updateSubject(retained.id,teacher.id,"New live label",true)
+  fun rejects(message:String){
+   val previous=d.schedule(original.id)!!;val pending=d.schedule(draft.id)!!
+   val originalRows=d.lectures(original.id);val pendingRows=d.lectures(draft.id)
+   val assignments=(originalRows+pendingRows).associate{it.id to d.lectureAssignments(it.id)}
+   val audit=svc.auditLogs()
+   assertEquals(message,assertThrows(IllegalArgumentException::class.java){svc.approve(draft.id)}.message)
+   assertEquals(previous,d.schedule(original.id));assertEquals("APPROVED",previous.status)
+   assertEquals(pending,d.schedule(draft.id));assertNull(pending.approvedAt)
+   assertEquals(originalRows,d.lectures(original.id));assertEquals(pendingRows,d.lectures(draft.id))
+   assertEquals(assignments,(originalRows+pendingRows).associate{it.id to d.lectureAssignments(it.id)})
+   assertEquals(listOf(previous),d.approvedForGroup(svc.actor()!!.groupId,week.toString()))
+   assertEquals(audit,svc.auditLogs())
+  }
+  svc.updateSubject(archived.id,teacher.id,archived.name,false)
+  rejects("المادة مؤرشفة")
+  svc.updateSubject(archived.id,teacher.id,archived.name,true)
+  d.updateTeacher(teacher.copy(active=false));rejects("الدكتور غير صالح")
+  d.updateTeacher(teacher)
+  // Simulate an inactive catalog row introduced outside the current room editor.
+  // The editor already refuses to archive a room in use; approval must still recheck.
+  d.updateRoom(room.copy(active=false));rejects("القاعة مؤرشفة")
+  d.updateRoom(room)
+  svc.approve(draft.id)
+  assertEquals("APPROVED",d.schedule(draft.id)!!.status)
+  assertEquals("SUPERSEDED",d.schedule(original.id)!!.status)
+ }
+ @Test fun cancelledLectureMayRetainArchivedResourcesAtApproval(){
+  val d=db.dao();val term=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher")
+  val subject=svc.addSubject(term.id,teacher.id,"Cancelled course")
+  val room=svc.addRoom("Archived room");val week=LocalDate.of(2026,12,5)
+  val original=svc.newSchedule(term.id,week,false)
+  val originalLecture=svc.putLecture(original.id,null,subject.id,week,480,540,room.label,"SCHEDULED")
+  svc.approve(original.id)
+  val draft=svc.reviseApproved(original.id)
+  val copied=d.lectures(draft.id).single()
+  svc.putLecture(draft.id,copied.id,subject.id,week,480,540,room.label,"CANCELLED")
+  svc.updateSubject(subject.id,teacher.id,subject.name,false)
+  d.updateTeacher(teacher.copy(active=false));d.updateRoom(room.copy(active=false))
+  svc.approve(draft.id)
+  assertEquals("APPROVED",d.schedule(draft.id)!!.status)
+  assertEquals("CANCELLED",d.lecture(copied.id)!!.status)
+  assertEquals("SCHEDULED",d.lecture(originalLecture.id)!!.status)
+  assertEquals(subject.name,d.lecture(copied.id)!!.subjectLabelSnapshot)
+  assertEquals(room.label,d.lectureAssignments(copied.id).single().roomLabelSnapshot)
+ }
+ @Test fun approvalFreezesSubjectLabelsAndTimeAcrossRevisions(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Original teacher")
+  val sub=svc.addSubject(t.id,teacher.id,"Original label");val week=LocalDate.of(2026,12,5)
+  val d=db.dao();val s=svc.newSchedule(t.id,week,false)
+  val l=svc.putLecture(s.id,null,sub.id,week,480,540,"Room A","SCHEDULED")
+  svc.putLecture(s.id,l.id,sub.id,week,490,550,"Room A","SCHEDULED")
+  assertEquals("Original label",d.lecture(l.id)!!.subjectLabelSnapshot)
+  assertNull(d.schedule(s.id)!!.approvedAt)
+  svc.updateSubject(sub.id,teacher.id,"Approved label",true)
+  svc.updateTeacher(teacher.id,"Approved teacher")
+  svc.approve(s.id)
+  val original=d.schedule(s.id)!!
+  val originalLecture=d.lecture(l.id)!!
+  val originalAssignment=d.lectureAssignments(l.id).single()
+  assertNotNull(original.approvedAt)
+  assertEquals(original.updatedAt,original.approvedAt)
+  assertEquals("Approved label",originalLecture.subjectLabelSnapshot)
+  assertEquals("Approved teacher",originalAssignment.teacherLabelSnapshot)
+  assertEquals("Room A",originalAssignment.roomLabelSnapshot)
+  svc.updateSubject(sub.id,teacher.id,"Next label",true)
+  svc.updateTeacher(teacher.id,"Next teacher")
+  val revised=svc.reviseApproved(s.id)
+  val copied=d.lectures(revised.id).single()
+  assertNull(d.schedule(revised.id)!!.approvedAt)
+  assertNotEquals(originalLecture.id,copied.id)
+  assertEquals(originalLecture.logicalId,copied.logicalId)
+  svc.putLecture(revised.id,copied.id,sub.id,week,500,560,"Room B","SCHEDULED")
+  assertEquals(original,d.schedule(s.id))
+  assertEquals(originalLecture,d.lecture(l.id))
+  assertEquals(originalAssignment,d.lectureAssignments(l.id).single())
+  assertEquals(0,d.freezeLectureSubject(l.id,s.id,"Invalid"))
+  assertEquals(0,d.freezeAssignmentLabels(originalAssignment.id,l.id,"Invalid","Invalid"))
+  svc.approve(revised.id)
+  val latest=d.schedule(revised.id)!!
+  assertNotNull(latest.approvedAt)
+  assertEquals(latest.updatedAt,latest.approvedAt)
+  assertEquals("Next label",d.lecture(copied.id)!!.subjectLabelSnapshot)
+  assertEquals("Next teacher",d.lectureAssignments(copied.id).single().teacherLabelSnapshot)
+  assertEquals("Room B",d.lectureAssignments(copied.id).single().roomLabelSnapshot)
+  assertEquals(original.copy(status="SUPERSEDED"),d.schedule(s.id))
+  assertEquals(originalLecture,d.lecture(l.id))
+  assertEquals(originalAssignment,d.lectureAssignments(l.id).single())
+  assertEquals(0,d.freezeLectureSubject(l.id,s.id,"Invalid"))
+  assertEquals(0,d.freezeAssignmentLabels(originalAssignment.id,l.id,"Invalid","Invalid"))
+ }
+ @Test fun academicSplitAssignmentsApproveCopyAndRejectLegacyWire(){
+  val d=db.dao();val a=svc.actor()!!;val term=svc.createTerm("Term")
+  val t1=svc.addTeacher("One");val t2=svc.addTeacher("Two");val t3=svc.addTeacher("Three")
+  val sub=svc.addSubject(term.id,t1.id,"Subject");svc.setAdditionalTeacher(sub.id,t2.id,true);svc.setAdditionalTeacher(sub.id,t3.id,true)
+  val r1=svc.addRoom("A");val r2=svc.addRoom("B");val r3=svc.addRoom("C")
+  val g1=svc.addSubgroup(term.id,"G1");val g2=svc.addSubgroup(term.id,"G2")
+  val s1=svc.addStudent("One","00001");val s2=svc.addStudent("Two","00002")
+  svc.setSubgroupMember(g1.id,s1.id,true);svc.setSubgroupMember(g2.id,s2.id,true)
+  val week=Rules.week(LocalDate.now());val schedule=svc.newSchedule(term.id,week,false)
+  val l1=svc.putLecture(schedule.id,null,sub.id,week,480,540,"A","SCHEDULED",t1.id)
+  val l2=svc.putLecture(schedule.id,null,sub.id,week,480,540,"C","SCHEDULED",t3.id)
+  svc.configureAcademicAssignments(a.id,l1.id,listOf(AcademicAssignmentChoice(t1.id,r1.id,g1.id),AcademicAssignmentChoice(t2.id,r2.id,g1.id)),"EXAM")
+  svc.configureAcademicAssignments(a.id,l2.id,listOf(AcademicAssignmentChoice(t3.id,r3.id,g2.id)),"LECTURE")
+  svc.setSubgroupMember(g2.id,s1.id,true)
+  assertThrows(IllegalArgumentException::class.java){svc.approve(schedule.id)}
+  assertNull(d.schedule(schedule.id)!!.approvedAt)
+  svc.setSubgroupMember(g2.id,s1.id,false)
+  // Boundary may be one millisecond in the future after rapid synthetic writes.
+  Thread.sleep(5)
+  svc.approve(schedule.id)
+  val historical=d.lectureAssignments(l1.id)
+  assertEquals(2,historical.size);assertTrue(historical.all{it.subgroupLabelSnapshot=="G1"})
+  val revision=svc.reviseApproved(schedule.id)
+  val copied=svc.lectures(revision.id).first{it.logicalId==l1.logicalId}
+  assertEquals("EXAM",copied.eventType);assertEquals(2,d.lectureAssignments(copied.id).size)
+  assertEquals(historical,d.lectureAssignments(l1.id))
+  assertThrows(IllegalArgumentException::class.java){svc.configureAcademicAssignments(a.id,l1.id,listOf(AcademicAssignmentChoice(t1.id,r1.id,g1.id)),"LECTURE")}
+  val remote=other().first;val proof=remote.proof(svc.challengeText(s1.userId,historical=true)).split("|")
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)}
+  assertFalse(d.challenge(proof[0])!!.consumed)
+ }
+ @Test fun v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering(){
+  val d=db.dao();val a=svc.actor()!!;val term=svc.createTerm("Term");svc.setGroupConfiguration("Program","Level")
+  val t1=svc.addTeacher("One");val t2=svc.addTeacher("Two");val t3=svc.addTeacher("Three")
+  val sub=svc.addSubject(term.id,t1.id,"Subject");svc.setAdditionalTeacher(sub.id,t2.id,true);svc.setAdditionalTeacher(sub.id,t3.id,true)
+  svc.setMembershipMode(sub.id,"ALL_GROUP")
+  val r1=svc.addRoom("A");val r2=svc.addRoom("B");val r3=svc.addRoom("C")
+  val g1=svc.addSubgroup(term.id,"G1");val g2=svc.addSubgroup(term.id,"G2")
+  val s1=svc.addStudent("One","00001");val s2=svc.addStudent("Two","00002")
+  svc.setSubgroupMember(g1.id,s1.id,true);svc.setSubgroupMember(g2.id,s2.id,true)
+  val week=Rules.week(LocalDate.now());val schedule=svc.newSchedule(term.id,week,false)
+  val l1=svc.putLecture(schedule.id,null,sub.id,week,480,540,"A","SCHEDULED",t1.id)
+  val l2=svc.putLecture(schedule.id,null,sub.id,week,480,540,"C","SCHEDULED",t3.id)
+  svc.configureAcademicAssignments(a.id,l1.id,listOf(AcademicAssignmentChoice(t1.id,r1.id,g1.id),AcademicAssignmentChoice(t2.id,r2.id,g1.id)),"EXAM")
+  svc.configureAcademicAssignments(a.id,l2.id,listOf(AcademicAssignmentChoice(t3.id,r3.id,g2.id)),"LECTURE")
+  svc.approve(schedule.id);val snapshots=d.lectureAssignments(l1.id)
+  svc.updateTeacher(t1.id,"Renamed")
+  val (remote,device)=other();val target=extraDbs.last().dao()
+  val ctx=svc.challengeText(s1.userId,assignmentWire=true);val p=remote.proof(ctx).split("|")
+  val downgraded="HADER-ENROLL-v5|"+ctx.split("|").take(4).joinToString("|")+"|"+ctx.split("|")[5]+"|"+p[1]+"|"+p[2]
+  assertThrows(IllegalArgumentException::class.java){svc.approveDevice(p[0],p[1],p[2],"v5:"+device.sign(downgraded),false)}
+  val grant=svc.approveDevice(p[0],p[1],p[2],p[3],false);assertTrue(grant.startsWith("HADER-GRANT-v6|"))
+  val parts=grant.split("|");val plain=device.decryptGrant(parts[1],parts[2],parts[3],parts[4],parts[0])
+  fun forged(change:(org.json.JSONObject)->Unit):String{
+   val j=org.json.JSONObject(plain);change(j)
+   val encrypted=DeviceIdentity.encryptGrant(key.publicKey,device.publicKey,device.encryptionKey,j.toString(),"HADER-GRANT-v6")
+   return encrypted+"|"+key.sign(encrypted)
+  }
+  fun reject(token:String){
+   assertThrows(Exception::class.java){remote.acceptGrant(token,p[0],svc.ownerFingerprint(),ctx)}
+   assertNull(remote.actor());assertNull(target.group(a.groupId));assertNull(target.binding(s1.userId))
+  }
+  reject(grant+"x")
+  reject(forged{it.getJSONObject("catalog").getJSONArray("subgroupMembers").getJSONObject(0).put("validUntil",0)})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).put("subgroupId",g2.id)})
+  reject(forged{it.getJSONObject("catalog").getJSONArray("assignments").getJSONObject(0).put("roomId","foreign")})
+  remote.acceptGrant(grant,p[0],svc.ownerFingerprint(),ctx)
+  assertEquals(listOf(l1.id),remote.lectures(schedule.id).map{it.id})
+  assertEquals(snapshots,target.lectureAssignments(l1.id))
+  assertEquals("EXAM",target.lecture(l1.id)!!.eventType);assertNull(target.lecture(l2.id));assertNull(target.subgroup(g2.id));assertNull(target.student(s2.id))
+  assertEquals("Program",target.group(a.groupId)!!.program)
+  assertThrows(IllegalArgumentException::class.java){remote.acceptGrant(grant,p[0],svc.ownerFingerprint(),ctx)}
+  val (teacherRemote,_)=other();val tc=svc.challengeText(t2.userId,assignmentWire=true);val tp=teacherRemote.proof(tc).split("|")
+  teacherRemote.acceptGrant(svc.approveDevice(tp[0],tp[1],tp[2],tp[3],false),tp[0],svc.ownerFingerprint(),tc)
+  val teacherTarget=extraDbs.last().dao()
+  assertEquals(listOf(l1.id),teacherRemote.lectures(schedule.id).map{it.id})
+  assertEquals(t2.id,teacherTarget.lectureAssignments(l1.id).single().teacherId);assertNull(teacherTarget.lecture(l2.id))
+  assertNull(teacherTarget.student(s1.id));assertTrue(teacherTarget.subgroupHistory(g1.id).isEmpty())
+  val deputy=svc.createDeputy("Directory",setOf("STUDENTS","SCHEDULES"))
+  val (deputyRemote,_)=other();val dc=svc.challengeText(deputy.id,assignmentWire=true);val dp=deputyRemote.proof(dc).split("|")
+  deputyRemote.acceptGrant(svc.approveDevice(dp[0],dp[1],dp[2],dp[3],false),dp[0],svc.ownerFingerprint(),dc)
+  assertEquals(setOf(l1.id,l2.id),deputyRemote.lectures(schedule.id).map{it.id}.toSet());assertFalse(deputyRemote.canManage("TEACHERS"))
+  assertEquals(setOf(s1.id,s2.id),deputyRemote.students().map{it.id}.toSet())
+ }
+ @Test fun groupConfigurationOwnerOnlyAndRetained(){
+  val a=svc.actor()!!;svc.setGroupConfiguration("برنامج","المستوى الثاني")
+  assertEquals("برنامج",svc.groupConfiguration().program);assertEquals("المستوى الثاني",svc.groupConfiguration().level)
+  db.dao().updateUser(a.copy(role=Rules.STUDENT))
+  assertThrows(IllegalArgumentException::class.java){svc.setGroupConfiguration("Other","Other")}
+  db.dao().updateUser(a);assertEquals("برنامج",svc.groupConfiguration().program)
+ }
  @Test fun scheduleAndHistory(){val t=svc.createTerm("Term");val teacher=svc.addTeacher("Teacher");val sub=svc.addSubject(t.id,teacher.id,"Subject");val w=LocalDate.of(2026,12,5);val s=svc.newSchedule(t.id,w,false);svc.putLecture(s.id,null,sub.id,w,480,540,"","SCHEDULED");svc.putLecture(s.id,null,sub.id,w,500,600,"","MAKEUP");assertThrows(IllegalArgumentException::class.java){svc.approve(s.id)};val second=svc.lectures(s.id).last();svc.putLecture(s.id,second.id,sub.id,w,500,600,"","CANCELLED");svc.approve(s.id);val next=svc.newSchedule(t.id,w.plusDays(7),true);assertEquals(1,svc.lectures(next.id).size);svc.archiveTerm(t.id);assertEquals("ARCHIVED",svc.terms().single().status);assertTrue(svc.auditLogs().any{it.operation=="ARCHIVE_TERM"})}
  @Test fun rejectionAndDelegation(){val student=svc.addStudent("Synthetic student","001");val c=svc.challenge(student.userId);assertThrows(IllegalArgumentException::class.java){svc.approveDevice(c.id,key.publicKey,key.encryptionKey,"invalid",false)};val d=svc.createDeputy("Deputy",setOf("STUDENTS"));assertTrue(d.active);svc.revokeDeputy(d.id);assertFalse(svc.admins().single().active)}
  @Test fun persistenceAfterClose(){val name="phase2-test-"+java.util.UUID.randomUUID()+".db";try{val disk=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();val s=Administration(disk,key);s.createGroup("Persist","Owner");s.addStudent("Saved","0001");disk.close();val reopened=Room.databaseBuilder(context,HaderDatabase::class.java,name).build();try{assertEquals("Saved",Administration(reopened,key).students().single().name)}finally{reopened.close()}}finally{context.deleteDatabase(name)}}
@@ -307,6 +1068,54 @@ class PhaseTwoAndroidTest {
   assertEquals(listOf(sa.id),teacher.subjects(t.id).map{it.id});assertEquals(listOf(sa.id),teacher.lectures(sched.id).map{it.subjectId})
   assertThrows(IllegalArgumentException::class.java){teacher.students()}
  }
+ @Test fun studentCsvTemplateRechecksDelegationAndNeverChangesRecords(){
+  val owner=svc.actor()!!
+  val ownerScope=svc.studentCsvTemplateScope(owner.id)
+  assertEquals(ImportScope(owner.id,owner.groupId),ownerScope)
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateScope("not-owner")}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(groupId="stale"))}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(actorId="stale"))}
+  fun bindDeputy(permission:String):Pair<Administration,User>{
+   val deputy=svc.createDeputy("Synthetic "+permission,setOf(permission))
+   val (remote,_)=other()
+   val proof=remote.proof(svc.challengeText(deputy.id)).split("|")
+   val grant=svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false)
+   return remote to remote.acceptGrant(grant,proof[0],svc.ownerFingerprint())
+  }
+  val (allowed,allowedDeputy)=bindDeputy("STUDENTS")
+  val (limited,limitedDeputy)=bindDeputy("SCHEDULES")
+  val allowedScope=allowed.studentCsvTemplateScope(allowedDeputy.id)
+  val before=Triple(svc.students(),svc.importHistory(),svc.auditLogs())
+  assertEquals("name,university_id\r\n",svc.studentCsvTemplateBytes(ownerScope).toString(Charsets.UTF_8))
+  assertEquals("name,university_id\r\n",allowed.studentCsvTemplateBytes(allowedScope).toString(Charsets.UTF_8))
+  assertThrows(IllegalArgumentException::class.java){limited.studentCsvTemplateScope(limitedDeputy.id)}
+  assertThrows(IllegalArgumentException::class.java){
+   limited.studentCsvTemplateBytes(ImportScope(limitedDeputy.id,limitedDeputy.groupId))
+  }
+  val format=StudentTemplateFormat.XLSX
+  val ownerXlsx=svc.studentCsvTemplateBytes(ownerScope,format)
+  val deputyXlsx=allowed.studentCsvTemplateBytes(allowedScope,format)
+  assertArrayEquals(ownerXlsx,deputyXlsx)
+  assertTrue(StudentImport.candidates(ownerXlsx.inputStream(),"xlsx").isEmpty())
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(groupId="stale"),format)}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(actorId="stale"),format)}
+  assertThrows(IllegalArgumentException::class.java){
+   limited.studentCsvTemplateBytes(ImportScope(limitedDeputy.id,limitedDeputy.groupId),format)
+  }
+  val pdf=StudentTemplateFormat.PDF
+  val ownerPdf=svc.studentCsvTemplateBytes(ownerScope,pdf)
+  val deputyPdf=allowed.studentCsvTemplateBytes(allowedScope,pdf)
+  assertTrue(ownerPdf.size>1024)
+  assertTrue(deputyPdf.size>1024)
+  assertTrue(ownerPdf.copyOfRange(0,5).contentEquals("%PDF-".toByteArray(Charsets.US_ASCII)))
+  assertTrue(deputyPdf.copyOfRange(0,5).contentEquals("%PDF-".toByteArray(Charsets.US_ASCII)))
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(groupId="stale"),pdf)}
+  assertThrows(IllegalArgumentException::class.java){svc.studentCsvTemplateBytes(ownerScope.copy(actorId="stale"),pdf)}
+  assertThrows(IllegalArgumentException::class.java){
+   limited.studentCsvTemplateBytes(ImportScope(limitedDeputy.id,limitedDeputy.groupId),pdf)
+  }
+  assertEquals(before,Triple(svc.students(),svc.importHistory(),svc.auditLogs()))
+ }
  @Test fun scopedDeputyAndPendingTransfer(){
   val t=svc.createTerm("Term");val a=svc.addTeacher("A");val sa=svc.addSubject(t.id,a.id,"A class");val sb=svc.addSubject(t.id,a.id,"B class")
   val deputy=svc.createDeputy("Deputy",setOf("SCHEDULES"),sa.id);val (remote,_)=other()
@@ -336,7 +1145,7 @@ class PhaseTwoAndroidTest {
     old.execSQL("INSERT INTO DeviceBindings VALUES('b','u',?,1,1)",arrayOf(key.publicKey))
     old.version=1
    }
-   val migrated=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2,HaderDatabase.MIGRATION_2_3,HaderDatabase.MIGRATION_3_4).addCallback(SchemaFour.CALLBACK).build()
+   val migrated=Room.databaseBuilder(context,HaderDatabase::class.java,name).addMigrations(HaderDatabase.MIGRATION_1_2,HaderDatabase.MIGRATION_2_3,HaderDatabase.MIGRATION_3_4,HaderDatabase.MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
    try{assertEquals("00001",Administration(migrated,key).students().single().universityId);assertTrue(migrated.dao().binding("u")!!.active);assertTrue(migrated.dao().revocations("u").isEmpty())}finally{migrated.close()}
   }finally{context.deleteDatabase(name)}
  }
@@ -348,6 +1157,63 @@ class PhaseTwoAndroidTest {
    "xl/worksheets/sheet1.xml" to """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>university_id</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>أحمد</t></is></c><c r="B2" t="inlineStr"><is><t>0007</t></is></c></row></sheetData></worksheet>"""
   ).forEach{(n,v)->zip.putNextEntry(java.util.zip.ZipEntry(n));zip.write(v.toByteArray(Charsets.UTF_8));zip.closeEntry()}}
   val preview=StudentImport.read(bytes.toByteArray().inputStream(),"xlsx",emptySet());assertEquals(ImportRow("أحمد","0007"),preview.rows.single())
+ }
+ @Test fun sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess(){
+  val t=svc.createTerm("Term");val teacher=svc.addTeacher("Synthetic teacher")
+  val subject=svc.addSubject(t.id,teacher.id,"Synthetic subject");val w=LocalDate.of(2026,12,5)
+  val base=svc.newSchedule(t.id,w,false)
+  val original=svc.putLecture(base.id,null,subject.id,w,480,540,"قاعة أولى","SCHEDULED")
+  svc.approve(base.id)
+  val draft=svc.reviseApproved(base.id);val stale=svc.reviseApproved(base.id)
+  val copy=svc.lectures(draft.id).single()
+  svc.putLecture(draft.id,copy.id,subject.id,w,480,540,"قاعة أولى","CANCELLED")
+  svc.putLecture(draft.id,null,subject.id,w,540,600,"قاعة ثانية","MAKEUP")
+  val deputy=svc.createDeputy("Scoped",setOf("SCHEDULES"),subject.id);val (remote,k)=other()
+  enroll(remote,deputy.id)
+  val scoped=Administration(db,k)
+  assertEquals(deputy.id,scoped.actor()!!.id)
+  val d=db.dao();val audit=svc.auditLogs()
+  val schedules=svc.schedules(t.id)
+  val baseRows=svc.lectures(base.id);val draftRows=svc.lectures(draft.id)
+  val preview=svc.scheduleRevisionPreview(draft.id)
+  assertEquals(base.id,preview.baseScheduleId);assertEquals(draft.id,preview.draftScheduleId)
+  assertEquals(listOf("CHANGED","ADDED"),preview.changes.map{it.kind.name})
+  assertEquals(original.id,preview.changes.first().before!!.lecture.id)
+  assertEquals("CANCELLED",preview.changes.first().after!!.lecture.status)
+  assertEquals("غير مصرح",assertThrows(IllegalArgumentException::class.java){
+   scoped.scheduleRevisionPreview(draft.id)
+  }.message)
+  assertEquals(schedules,svc.schedules(t.id));assertEquals(audit,svc.auditLogs())
+  assertEquals(baseRows,svc.lectures(base.id));assertEquals(draftRows,svc.lectures(draft.id))
+  assertNull(d.schedule(draft.id)!!.approvedAt)
+  svc.approve(draft.id)
+  val postAudit=svc.auditLogs()
+  assertEquals("المسودة قديمة؛ انسخ الجدول الحالي",assertThrows(IllegalArgumentException::class.java){
+   svc.scheduleRevisionPreview(stale.id)
+  }.message)
+  assertEquals(postAudit,svc.auditLogs());assertEquals("DRAFT",d.schedule(stale.id)!!.status)
+ }
+ @Test fun previewClassifiesRoomAndAudienceWithoutChangingApproval(){
+  val t=svc.createTerm("Term")
+  val a=svc.addTeacher("Synthetic teacher one");val b=svc.addTeacher("Synthetic teacher two")
+  val sa=svc.addSubject(t.id,a.id,"Synthetic subject one")
+  val sb=svc.addSubject(t.id,b.id,"Synthetic subject two")
+  val w=LocalDate.of(2026,12,5);val base=svc.newSchedule(t.id,w,false)
+  svc.putLecture(base.id,null,sa.id,w,660,750,"قاعة 001","SCHEDULED")
+  svc.approve(base.id)
+  val draft=svc.reviseApproved(base.id);val first=svc.lectures(draft.id).single()
+  val second=svc.putLecture(draft.id,null,sb.id,w,700,780,"قاعة 001","SCHEDULED")
+  svc.putLecture(draft.id,null,sb.id,w,700,780,"قاعة 001","CANCELLED")
+  val audit=svc.auditLogs();val before=svc.schedules(t.id);val rows=svc.lectures(draft.id)
+  val conflicts=svc.scheduleRevisionPreview(draft.id).conflicts
+  assertEquals(1L,conflicts.total)
+  val collision=conflicts.details.single()
+  assertEquals(listOf(first.id,second.id),listOf(collision.firstId,collision.secondId))
+  assertEquals(listOf(ScheduleDraftConflicts.Reason.AUDIENCE,ScheduleDraftConflicts.Reason.ROOM),collision.reasons)
+  assertEquals(before,svc.schedules(t.id));assertEquals(rows,svc.lectures(draft.id))
+  assertEquals(audit,svc.auditLogs())
+  assertThrows(IllegalArgumentException::class.java){svc.approve(draft.id)}
+  assertEquals(before,svc.schedules(t.id));assertEquals(audit,svc.auditLogs())
  }
  @Test fun sameWeekRevisionAndStaleDraft(){
   val t=svc.createTerm("Term");val a=svc.addTeacher("A");val b=svc.addTeacher("B");val sub=svc.addSubject(t.id,a.id,"Subject");val w=Rules.week(LocalDate.now())

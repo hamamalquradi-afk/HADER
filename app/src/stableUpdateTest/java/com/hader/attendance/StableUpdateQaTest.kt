@@ -22,7 +22,7 @@ class StableUpdateQaTest {
  private fun integrity(db:HaderDatabase) {
   db.openHelper.readableDatabase.query("PRAGMA integrity_check").use{c->assertTrue(c.moveToFirst());assertEquals("ok",c.getString(0))}
   db.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use{c->assertFalse(c.moveToFirst())}
-  assertEquals(4,db.openHelper.readableDatabase.version)
+  assertEquals(5,db.openHelper.readableDatabase.version)
  }
  private fun snapshot(db:HaderDatabase,svc:Administration,key:DeviceIdentity):JSONObject {
   val owner=requireNotNull(svc.actor())
@@ -33,6 +33,7 @@ class StableUpdateQaTest {
   assertTrue(binding.active);assertEquals(key.publicKey,binding.publicKey)
   val students=svc.students()
   assertEquals(setOf("00001","00002"),students.map{it.universityId}.toSet())
+  assertTrue(students.all{it.enrollmentScope==StudentEligibility.GROUP_REGULAR})
   val teacher=svc.teachers().single()
   val term=svc.terms().single()
   val subject=svc.subjects(term.id).single()
@@ -80,6 +81,10 @@ class StableUpdateQaTest {
    assertEquals("LEGACY_UNKNOWN",d.subjectTeachers(subjectId).single().origin)
    assertEquals(d.lecture(lectureId)!!.teacherId,d.lectureAssignments(lectureId).single().teacherId)
    assertEquals("QA room",d.lectureAssignments(lectureId).single().roomLabelSnapshot)
+   assertNull("Historical V0.2.0 did not record approval time",d.schedule(expected.getString("schedule"))!!.approvedAt)
+   assertEquals(d.subject(subjectId)!!.name,d.lecture(lectureId)!!.subjectLabelSnapshot)
+   val historicalTeacher=d.teacher(d.lecture(lectureId)!!.teacherId)!!
+   assertEquals(historicalTeacher.name,d.lectureAssignments(lectureId).single().teacherLabelSnapshot)
    db.openHelper.readableDatabase.query("SELECT s.lectureId,r.studentId,r.status FROM AttendanceRecords r JOIN AttendanceSessions s ON s.id=r.sessionId WHERE r.id='qa-history-record' AND s.id='qa-history-session'").use{c->
     assertTrue(c.moveToFirst());assertEquals(lectureId,c.getString(0));assertEquals(svc.students().first{it.universityId=="00001"}.id,c.getString(1));assertEquals("PRESENT",c.getString(2));assertFalse(c.moveToNext())
    }

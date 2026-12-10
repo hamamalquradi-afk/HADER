@@ -1,0 +1,90 @@
+name: HADER T004-F debug-only upgrade API35
+on:
+  push:
+    branches: ['qa/t004-f-debug-upgrade-api35-20261209']
+permissions:
+  contents: read
+concurrency:
+  group: hader-t004f-debug-upgrade-api35
+  cancel-in-progress: false
+jobs:
+  update-rehearsal:
+    if: >-
+      github.repository == 'hamamalquradi-afk/HADER' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/qa/t004-f-debug-upgrade-api35-20261209'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1de248cfcf3a4b48a7f8a086e67e8d865e028b2e
+          path: historical-seed
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - name: Build two fresh DEBUG APKs with the same runner-local test signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C historical-seed rev-parse HEAD 'HEAD^{tree}' | paste -sd ' ')" = '1de248cfcf3a4b48a7f8a086e67e8d865e028b2e 28d1b37927ff1bed303cf0fa052ac1f00450515b'
+          mkdir -p debug-upgrade-report
+          git rev-parse HEAD 'HEAD^{tree}' > debug-upgrade-report/git-revision.txt
+          git -C historical-seed rev-parse HEAD 'HEAD^{tree}' > debug-upgrade-report/baseline-revision.txt
+          python3 engineering/historical-seed-qa.py
+          test "$(git -C historical-seed diff --name-only)" = 'app/src/stableUpdateTest/java/com/hader/attendance/StableUpdateQaTest.kt'
+          bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain -p historical-seed -PhaderStableUpdateQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+          bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain -PhaderStableUpdateQa=true :app:assembleDebug :app:assembleDebugAndroidTest
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          old=historical-seed/app/build/outputs/apk/debug/app-debug.apk
+          new=app/build/outputs/apk/debug/app-debug.apk
+          seed=historical-seed/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          verify=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          expected=''
+          for apk in "$old" "$new" "$seed" "$verify"; do
+            result=$("$bt/apksigner" verify --print-certs "$apk")
+            grep -q 'CN=Android Debug' <<< "$result"
+            test "$(grep -Ec 'certificate SHA-256 digest:' <<< "$result")" = 1
+            digest=$(awk -F ': ' '/certificate SHA-256 digest:/ {print $2}' <<< "$result")
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            test -z "$expected" || test "$expected" = "$digest"
+            expected="$digest"
+          done
+          printf 'Signing mode: DEBUG ONLY\nCertificate SHA-256: %s\n' "$expected" > debug-upgrade-report/signer.txt
+          sha256sum "$old" "$new" "$seed" "$verify" > debug-upgrade-report/apk-sha256.txt
+          wc -c "$old" "$new" "$seed" "$verify" > debug-upgrade-report/apk-bytes.txt
+          old_metadata=$("$bt/aapt" dump badging "$old")
+          new_metadata=$("$bt/aapt" dump badging "$new")
+          grep -Fq "package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" <<< "$old_metadata"
+          grep -Fq "package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" <<< "$new_metadata"
+          test -s "$new"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Exercise in-place upgrade on a clean Android 15 emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash .github/scripts/t004-f-debug-upgrade-api35.sh
+      - name: Archive evidence only, no APKs or keys
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-T004F-debug-upgrade-API35-evidence
+          retention-days: 7
+          if-no-files-found: error
+          path: debug-upgrade-report/*.txt

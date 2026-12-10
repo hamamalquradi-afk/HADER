@@ -44,6 +44,19 @@ class NativeUiAcceptanceTest {
   throw AssertionError("Unable to click visible enabled control: "+label)
  }
  private fun click(s:String)=clickMatching(s){it.text?.toString()==s}
+ private fun screenView(activity:MainActivity):android.view.View{
+  var root:android.view.View?=null
+  inst.runOnMainSync{root=activity.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0)}
+  return requireNotNull(root)
+ }
+ private fun waitForScreenReplacement(activity:MainActivity,previous:android.view.View){
+  val end=android.os.SystemClock.elapsedRealtime()+25000
+  while(android.os.SystemClock.elapsedRealtime()<end){
+   if(screenView(activity)!==previous)return
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("Subject member screen was not redrawn after saving")
+ }
  private fun enter(index:Int,value:String){
   val end=android.os.SystemClock.elapsedRealtime()+10000
   while(android.os.SystemClock.elapsedRealtime()<end){
@@ -54,6 +67,120 @@ class NativeUiAcceptanceTest {
    android.os.SystemClock.sleep(150)
   }
   throw AssertionError("EditText missing")
+ }
+ private fun readQaDownload(name:String):ByteArray {
+  require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf",
+   "hader-qa-errors-first.csv","hader-qa-errors-repeat.csv","hader-qa-errors-cancel.csv"))
+  return android.os.ParcelFileDescriptor.AutoCloseInputStream(
+   automation.executeShellCommand("/system/bin/cat /sdcard/Download/"+name)
+  ).use{it.readBytes()}
+ }
+ private fun openPdfPicker(name:String,action:String="حفظ قالب PDF للطلاب"){
+  click(action)
+  waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
+  // On stock Oreo DocumentsUI, its root toolbar title is set only at the top level.
+  // Reopening the root already shown can push a duplicate entry onto the system stack.
+  if(android.os.Build.VERSION.SDK_INT==26)waitNode{n->
+   n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled
+  }
+  val alreadyAtDownloads=android.os.Build.VERSION.SDK_INT==26&&nodes(automation.rootInActiveWindow).any{n->
+   n.isVisibleToUser&&n.text?.toString()?.equals("Downloads",true)==true&&
+    generateSequence(n){it.parent}.take(7).any{it.className=="android.widget.Toolbar"||
+     it.viewIdResourceName?.endsWith(":id/toolbar")==true}
+  }
+  if(!alreadyAtDownloads){
+   clickMatching("DocumentsUI roots"){n->
+    val d=n.contentDescription?.toString().orEmpty()
+    d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+   }
+   val deadline=android.os.SystemClock.elapsedRealtime()+15000
+   var selected=false
+   while(!selected&&android.os.SystemClock.elapsedRealtime()<deadline){
+    val label=nodes(automation.rootInActiveWindow).firstOrNull { n->
+     n.text?.toString()?.equals("Downloads",true)==true&&n.isVisibleToUser&&n.isEnabled&&
+      generateSequence(n){it.parent}.take(9).any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}
+    }
+    // The accessible text can be a child of the actual clickable root row.
+    val row=label?.let{generateSequence(it){n->n.parent}.take(5)
+     .takeWhile{n->n.viewIdResourceName?.endsWith(":id/roots_list")!=true}
+     .firstOrNull{n->n.isVisibleToUser&&n.isEnabled&&n.isClickable}}
+    selected=row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
+    if(!selected)android.os.SystemClock.sleep(150)
+   }
+   assertTrue("Unable to activate the Downloads root row",selected)
+  }
+  waitNode{n->n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled&&
+   nodes(automation.rootInActiveWindow).none{it.viewIdResourceName?.endsWith(":id/roots_list")==true&&it.isVisibleToUser}}
+  enter(0,name)
+ }
+ private fun dismissPdfPicker(expectedScreen:String="إدارة الطلاب",expectedDetail:String="عدد النتائج: 1"){
+  val now=android.os.SystemClock.elapsedRealtime()
+  val deadline=now+15000
+  var sent=0
+  var nextBackAt=now
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   val root=automation.rootInActiveWindow
+   val ui=nodes(root)
+   if(ui.any{it.text?.toString()==expectedScreen}&&ui.any{it.text?.toString()==expectedDetail})return
+   val elapsed=android.os.SystemClock.elapsedRealtime()
+   if(elapsed>=nextBackAt&&sent<3&&root?.packageName?.toString()?.contains("documentsui",true)==true){
+    assertTrue("DocumentsUI back action was not delivered",
+     automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+    sent++
+    nextBackAt=elapsed+1250
+   }
+   android.os.SystemClock.sleep(120)
+  }
+  throw AssertionError("PDF cancellation did not return to the student screen; back actions="+sent)
+ }
+ private fun saveAndInspectPdf(name:String){
+  assertTrue(readQaDownload(name).isEmpty())
+  openPdfPicker(name)
+  clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+   it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  val deadline=android.os.SystemClock.elapsedRealtime()+90000
+  var bytes=byteArrayOf()
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   bytes=readQaDownload(name)
+   if(bytes.size>1024&&bytes.takeLast(32).toByteArray().toString(Charsets.US_ASCII).contains("%%EOF"))break
+   android.os.SystemClock.sleep(500)
+  }
+  assertTrue("Native PDF destination empty or incomplete: "+name,bytes.size>1024)
+  val file=java.io.File(inst.targetContext.cacheDir,"hader-native-qa-"+name)
+  try{
+   file.writeBytes(bytes)
+   val bitmap=renderStudentQaPdf(file)
+   try{assertStudentQaPdfLayout(bitmap)}finally{bitmap.recycle()}
+  }finally{file.delete()}
+  text("إدارة الطلاب");text("عدد النتائج: 1")
+ }
+ private fun saveAndInspectErrors(name:String){
+  assertTrue(readQaDownload(name).isEmpty())
+  openPdfPicker(name,"حفظ تقرير أخطاء الاستيراد المنقح")
+  val save=Runnable{
+   clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true||
+    it.viewIdResourceName?.endsWith(":id/action_menu_select")==true}
+  }
+  // Bytes can be visible before the app has verified the stream and cleared its busy state.
+  // Await the actual Oreo completion announcement, then still compare every byte.
+  if(android.os.Build.VERSION.SDK_INT==26){
+   automation.executeAndWaitForEvent(save,{event->
+    event.eventType==android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED&&
+     event.packageName?.toString()==inst.targetContext.packageName&&
+     event.text.any{it.toString()=="تم حفظ تقرير أخطاء الاستيراد المنقح"}
+   },45000).recycle()
+  }else save.run()
+  val expected=("\"source_row\",\"source_page\",\"error_category\",\"validation_reason\",\"resolution_status\"\r\n"+
+   "\"2\",\"\",\"invalid_name\",\"اسم ناقص أو غير صالح\",\"unselected_needs_review\"\r\n").toByteArray(Charsets.UTF_8)
+  val deadline=android.os.SystemClock.elapsedRealtime()+90000
+  var bytes=byteArrayOf()
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   bytes=readQaDownload(name)
+   if(bytes.contentEquals(expected))break
+   android.os.SystemClock.sleep(500)
+  }
+  assertArrayEquals("Native error export must contain exactly the allowlisted CSV",expected,bytes)
+  text("معاينة الاستيراد")
  }
  private fun recreate(old:MainActivity):MainActivity{
   inst.runOnMainSync{old.recreate()}
@@ -81,7 +208,14 @@ class NativeUiAcceptanceTest {
    text("الانضمام إلى مجموعة موجودة")
    click("إنشاء مجموعة دراسية جديدة")
    enter(0,"QA Group");enter(1,"QA Owner");click("حفظ")
-   click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"00007");click("حفظ")
+   click("إدارة الطلاب");click("إضافة طالب");enter(0,"طالب اصطناعي");enter(1,"");click("حفظ")
+   text("تعذر التنفيذ");click("حسنًا")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="طالب اصطناعي"}
+   activity=recreate(activity)
+   text("طالب جديد")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="طالب اصطناعي"}
+   enter(1,"00007");click("حفظ")
+   text("عدد النتائج: 1")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    click("بحث بالاسم أو الرقم");enter(0,"00007");click("حفظ")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
@@ -116,6 +250,15 @@ class NativeUiAcceptanceTest {
    waitNode{it.className=="android.widget.EditText"&&it.text?.toString()=="00099"}
    click("إلغاء");text("تجاهل التعديلات غير المحفوظة؟");click("تجاهل")
    text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // First observed PDF picker save in this fresh app session, then cancel and warm repeat.
+   // These are real DocumentsUI destinations, not injected callbacks or temporary mock streams.
+   saveAndInspectPdf("hader-qa-template-first.pdf")
+   assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
+   openPdfPicker("hader-qa-template-cancel.pdf")
+   dismissPdfPicker()
+   text("إدارة الطلاب");text("عدد النتائج: 1")
+   assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
+   saveAndInspectPdf("hader-qa-template-repeat.pdf")
    // SAF cancellation: no file selected, no import preview or DB write.
    click("استيراد CSV / XLSX")
    waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
@@ -126,26 +269,185 @@ class NativeUiAcceptanceTest {
    activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
    text("إدارة الجداول");click("إدارة الطلاب")
    text("عدد النتائج: 1");waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   // Explicit unknown header mapping is RAM-only, and leaving it writes no student.
+   click("تعيين أعمدة كشف الطلاب");click("لصق CSV")
+   enter(0,"اسم مسجل,رمز التسجيل\nطالب تعيين اصطناعي,00099");click("حفظ")
+   click("عمود 1 • اسم مسجل");click("عمود 2 • رمز التسجيل");click("تأكيد")
+   text("معاينة الاستيراد")
+   waitNode{it.text?.toString()?.contains("طالب تعيين اصطناعي • 00099")==true}
+   click("رجوع");text("تجاهل معاينة الاستيراد دون حفظ؟");click("تأكيد")
+   text("عدد النتائج: 1")
    // Editable review: missing name, explicit edit and selection, cancel final confirm.
    click("لصق كشف CSV");enter(0,"name,university_id,grade\n,00008,98\nطالب آخر,00009,90");click("حفظ")
    text("معاينة الاستيراد")
+   saveAndInspectErrors("hader-qa-errors-first.csv")
+   assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
+   openPdfPicker("hader-qa-errors-cancel.csv","حفظ تقرير أخطاء الاستيراد المنقح")
+   dismissPdfPicker("معاينة الاستيراد","إجمالي الصفوف: 2 • محددة: 0 • تحتاج مراجعة: 1")
+   assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
+   saveAndInspectErrors("hader-qa-errors-repeat.csv")
+   click("بحث وتصفية المعاينة");click("بحث في المعاينة")
+   enter(0,"٠٠٠٠٩");click("حفظ")
+   text("المرشح: جميع الصفوف • النتائج: 1 • مخفية: 1")
+   click("بحث وتصفية المعاينة");click("تحديد الصفوف الصالحة المعروضة")
+   text("محددة: 1 • غير محددة: 1 • محددة معروضة: 1")
+   click("بحث وتصفية المعاينة");click("مسح البحث والمرشح")
+   click("بحث وتصفية المعاينة");click("اختيار المرشح");click("غير الصالحة / تحتاج مراجعة")
+   text("المرشح: غير الصالحة / تحتاج مراجعة • النتائج: 1 • مخفية: 1")
    clickMatching("صف 2"){it.text?.toString()?.contains("صف 2")==true}
    click("تعديل الصف");enter(0,"طالب معدل");click("حفظ")
+   text("المرشح: غير الصالحة / تحتاج مراجعة • النتائج: 0 • مخفية: 2")
+   text("محددة: 1 • غير محددة: 1 • محددة معروضة: 0")
+   click("بحث وتصفية المعاينة");click("مسح البحث والمرشح")
    click("تحديد الصفوف الصالحة")
    click("تأكيد الاستيراد النهائي");click("إلغاء")
    click("تأكيد الاستيراد النهائي");click("تأكيد")
    text("عدد النتائج: 3")
    waitNode{it.text?.toString()?.contains("طالب معدل • 00008")==true}
+   // Explicit draft save and new Activity reopen; never appears in student list.
+   click("لصق كشف CSV");enter(0,"name,university_id\nمرشح اصطناعي,\nمستبعد نهائيا,00056");click("حفظ")
+   text("معاينة الاستيراد");click("حفظ غير المحددة كمسودات مرشحين")
+   text("حدد المرشحين للحفظ لاحقًا");clickMatching("مرشح اصطناعي"){it.text?.toString()?.contains("مرشح اصطناعي")==true};click("متابعة");click("تأكيد")
+   text("عدد النتائج: 3");click("المرشحون غير المعتمدين")
+   waitNode{it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()
+   activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+   text("إدارة الجداول");click("إدارة الطلاب");text("عدد النتائج: 3");click("المرشحون غير المعتمدين")
+   clickMatching("مرشح اصطناعي"){it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   click("اعتماد طالب جديد");enter(1,"00055");click("حفظ");click("إلغاء")
+   waitNode{it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   clickMatching("مرشح اصطناعي"){it.text?.toString()?.contains("مرشح اصطناعي")==true}
+   click("اعتماد طالب جديد");enter(1,"00055");click("حفظ");click("تأكيد")
+   text("مسودات محلية منفصلة عن الطلاب والحسابات والتحضير. النتائج: 0")
+   click("رجوع");text("عدد النتائج: 4")
+   waitNode{it.text?.toString()?.contains("مرشح اصطناعي • 00055")==true}
    click("الرئيسية");text("إدارة الجداول")
    click("إدارة الدكاترة");click("استيراد الدكاترة");click("لصق CSV")
    enter(0,"teacher\nدكتور اصطناعي");click("حفظ")
    text("معاينة الاستيراد");click("تحديد الصفوف الصالحة");click("تأكيد الاستيراد النهائي");click("تأكيد")
+   text("الدكاترة");text("دكتور اصطناعي")
+   click("استيراد الدكاترة");click("تعيين أعمدة CSV الملصق")
+   enter(0,"مدرس مسجل\nدكتور تعيين اصطناعي");click("حفظ")
+   click("عمود 1 • مدرس مسجل");click("تأكيد")
+   text("معاينة الاستيراد");waitNode{it.text?.toString()?.contains("دكتور تعيين اصطناعي")==true}
+   click("رجوع");text("تجاهل معاينة الاستيراد دون حفظ؟");click("تأكيد")
    text("الدكاترة");text("دكتور اصطناعي");click("الرئيسية");text("إدارة الجداول")
    click("إدارة المواد");click("استيراد المواد");click("لصق CSV")
    enter(0,"subject,teacher\nمادة اصطناعية,دكتور اصطناعي");click("حفظ")
    text("معاينة الاستيراد");click("تحديد الصفوف الصالحة");click("تأكيد الاستيراد النهائي");click("تأكيد")
-   text("مادة اصطناعية");click("الرئيسية");text("إدارة الجداول")
+   click("مادة اصطناعية");click("تسجيل الطلاب في المادة")
+   click("تحديد نمط التسجيل");click("طلاب محددون");click("تأكيد")
+   val previousDirectReview=screenView(activity)
+   click("استيراد مرشحي المادة");click("مادة محمولة");click("لصق CSV")
+   enter(0,"name,university_id\nطالب اصطناعي,00007\nمرشح مستبعد,00057");click("حفظ")
+   clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("متابعة");click("تأكيد")
+   waitForScreenReplacement(activity,previousDirectReview)
+   click("مراجعة مرشحي المادة");text("مرشحو المادة • 1")
+   clickMatching("طالب اصطناعي"){it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
+   click("ربط بطالب موجود");click("حفظ");click("تأكيد")
+   text("مرشحو المادة • 0");click("إلغاء")
+   val previousMappedReview=screenView(activity)
+   click("استيراد مرشحي المادة");click("مادة محمولة");click("تعيين أعمدة CSV الملصق")
+   enter(0,"اسم مسجل\nطالب مادة فقط");click("حفظ")
+   click("عمود 1 • اسم مسجل");click("لا يوجد عمود رقم جامعي؛ مراجعة يدوية");click("تأكيد")
+   clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
+   click("متابعة");click("تأكيد")
+   waitForScreenReplacement(activity,previousMappedReview)
+   click("مراجعة مرشحي المادة");clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
+   click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("إلغاء")
+   // Cancelled confirmation leaves the candidate unresolved.
+   click("مراجعة مرشحي المادة");clickMatching("طالب مادة فقط"){it.text?.toString()?.contains("طالب مادة فقط")==true}
+   click("اعتماد هوية مقيدة بمادة");enter(1,"00061");click("حفظ");click("تأكيد")
+   text("مرشحو المادة • 0");click("إلغاء")
+   click("الرئيسية");text("إدارة الجداول")
+   activity=lectureFormRecoveryFromScheduleDetail(activity)
+   scheduleRevisionPreviewFromScheduleDetail()
    inst.runOnMainSync{assertEquals(android.view.View.LAYOUT_DIRECTION_RTL,activity.findViewById<android.view.View>(android.R.id.content).let{(it as android.view.ViewGroup).getChildAt(0).layoutDirection})}
   }finally{inst.runOnMainSync{activity.finish()};inst.waitForIdleSync()}
  }
+ private fun lectureFormRecoveryFromScheduleDetail(initial:MainActivity):MainActivity{
+  var activity=initial
+  val c=inst.targetContext
+  val db=HaderDatabase.open(c)
+  try{
+   val svc=Administration(db,DeviceIdentity());val term=svc.activeTerm()!!
+   val teacher=svc.addTeacher("دكتور استعادة النموذج");val subject=svc.addSubject(term.id,teacher.id,"مادة استعادة النموذج")
+   val room=svc.addRoom("قاعة مؤرشفة للاختبار");svc.setRoomActive(room.id,false)
+   val week=Rules.week(java.time.LocalDate.now()).minusWeeks(3)
+   val draft=svc.newSchedule(term.id,week,false)
+   click("إدارة الجداول");clickMatching("editor draft"){it.text?.toString()=="$week • v1 • DRAFT"}
+   click("إضافة محاضرة");click(subject.name)
+   enter(1,"10:00");enter(2,"09:00");enter(3,room.label);click("حفظ")
+   text("تاريخ أو وقت غير صالح");click("حسنًا")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()==room.label}
+   enter(2,"11:00");click("حفظ");text("الحالة")
+   activity=recreate(activity)
+   text("المحاضرة");waitNode{it.className=="android.widget.EditText"&&it.text?.toString()==room.label}
+   click("حفظ");click("عادية");click(teacher.name)
+   text("القاعة مؤرشفة");click("حسنًا")
+   waitNode{it.className=="android.widget.EditText"&&it.text?.toString()==room.label}
+   assertTrue(svc.lectures(draft.id).isEmpty())
+   enter(3,"قاعة تصحيح");click("حفظ");click("عادية");click(teacher.name)
+   text("مسودة غير معتمدة")
+   waitNode{it.text?.toString()?.contains("قاعة تصحيح")==true}
+   assertEquals(1,svc.lectures(draft.id).size);assertEquals("قاعة تصحيح",svc.lectures(draft.id).single().room)
+   click("الرئيسية");text("إدارة الجداول")
+   return activity
+  }finally{db.close()}
+ }
+ private fun scheduleRevisionPreviewFromScheduleDetail(){
+  val c=inst.targetContext
+  val week=Rules.week(java.time.LocalDate.now()).minusWeeks(2)
+  val db=HaderDatabase.open(c)
+  try{
+   val svc=Administration(db,DeviceIdentity())
+   val term=svc.activeTerm()!!
+   val teacher=svc.addTeacher("دكتور اختبار الجدول")
+   val subject=svc.addSubject(term.id,teacher.id,"مادة اختبار الجدول")
+   val otherTeacher=svc.addTeacher("دكتور اختبار ثان")
+   val otherSubject=svc.addSubject(term.id,otherTeacher.id,"مادة اختبار ثانية")
+   val base=svc.newSchedule(term.id,week,false)
+   svc.putLecture(base.id,null,subject.id,week,480,540,"قاعة 001","SCHEDULED")
+   svc.putLecture(base.id,null,subject.id,week,540,600,"قاعة 002","SCHEDULED")
+   svc.approve(base.id)
+   val draft=svc.reviseApproved(base.id)
+   val competing=svc.reviseApproved(base.id)
+   val edited=svc.lectures(draft.id).first()
+   svc.putLecture(draft.id,edited.id,subject.id,week,480,540,"قاعة 001","CANCELLED")
+   svc.putLecture(draft.id,null,subject.id,week,600,660,"قاعة 003","MAKEUP")
+   val conflict=svc.putLecture(draft.id,null,otherSubject.id,week,570,595,"قاعة 002","SCHEDULED")
+   val schedules=svc.schedules(term.id)
+   val approved=svc.lectures(base.id)
+   val proposed=svc.lectures(draft.id)
+   val audit=svc.auditLogs()
+   click("إدارة الجداول")
+   clickMatching("revision 2"){it.text?.toString()=="$week • v2 • DRAFT"}
+   text("مسودة غير معتمدة")
+   click("معاينة فروق الجدول")
+   text("معاينة فروق الجدول")
+   waitNode{n->n.isVisibleToUser&&n.text?.toString()?.let{body->
+    body.contains(c.getString(R.string.schedule_diff_counts,2,1,1,0)) &&
+     body.contains("تداخلات تحتاج مراجعة: 1") && body.contains("طلاب مشتركون، قاعة مشتركة") &&
+     body.contains("الموعد الأول: مادة اختبار الجدول") &&
+     body.contains("الموعد الثاني: مادة اختبار ثانية") &&
+     body.contains("09:00–10:00") && body.contains("09:30–09:55") && !body.contains(conflict.id) &&
+     body.contains("المعتمد:")&&body.contains("المسودة:")&&body.contains("مجدولة")&&
+     body.contains("ملغاة")&&body.contains("تعويضية")&&body.contains("قاعة 003")
+   }==true}
+   assertFalse(nodes(automation.rootInActiveWindow).any{it.isVisibleToUser&&it.text?.toString()=="اعتماد الجدول"})
+   click("إغلاق المعاينة")
+   text("مسودة غير معتمدة")
+   assertEquals(schedules,svc.schedules(term.id))
+   assertEquals(approved,svc.lectures(base.id));assertEquals(proposed,svc.lectures(draft.id))
+   assertEquals(audit,svc.auditLogs())
+   svc.approve(competing.id)
+   click("معاينة فروق الجدول")
+   text("المسودة قديمة؛ انسخ الجدول الحالي");click("حسنًا")
+   text("مسودة غير معتمدة")
+   assertNull(db.dao().schedule(draft.id)!!.approvedAt)
+   click("الرئيسية");text("إدارة الجداول")
+  }finally{db.close()}
+ }
+
 }

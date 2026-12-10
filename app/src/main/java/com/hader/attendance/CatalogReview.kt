@@ -6,7 +6,7 @@ internal data class CatalogReview(val draft:CatalogDraft,val source:ImportSource
  fun edit(sourceRow:Int,fields:Map<String,String>):CatalogReview{
   require(fields.keys==CatalogDraftReader.fields(draft.kind).toSet())
   return copy(draft=draft.copy(rows=validated(rows.map{
-   if(it.sourceRow==sourceRow)it.copy(fields=fields.mapValues{v->v.value.trim()},selected=false)else it
+   if(it.sourceRow==sourceRow)it.copy(fields=if(source?.profileVersion=="structured-mapped-v1")CatalogColumnMapping.canonicalFields(fields)else fields.mapValues{v->v.value.trim()},selected=false)else it
   })))
  }
  fun toggle(sourceRow:Int)=copy(draft=draft.copy(rows=rows.map{if(it.sourceRow==sourceRow)it.copy(selected=!it.selected)else it}))

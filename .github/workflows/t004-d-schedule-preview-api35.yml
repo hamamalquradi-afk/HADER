@@ -1,0 +1,136 @@
+name: HADER schedule and roster disk QA
+on:
+  push:
+    branches: ['qa/t004-d-schedule-preview-api35-20261209']
+permissions:
+  contents: read
+concurrency:
+  group: hader-t004d-schedule-preview-api35
+  cancel-in-progress: false
+jobs:
+  schedule-preview:
+    if: >-
+      github.repository == 'hamamalquradi-afk/HADER' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/qa/t004-d-schedule-preview-api35-20261209'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - api: 26
+            target: default
+          - api: 35
+            target: google_apis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+          cache-read-only: true
+      - name: Record exact source and build host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p schedule-qa
+          git rev-parse HEAD 'HEAD^{tree}' > schedule-qa/git-revision.txt
+          bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:testDebugUnitTest
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+      - name: Verify schedule and file-backed CSV and XLSX roster
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: true
+          script: |
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = ${{ matrix.api }}
+            adb shell getprop ro.build.fingerprint | tr -d '\r' > schedule-qa/emulator.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain '-Pandroid.testInstrumentationRunnerArguments.class=com.hader.attendance.PhaseTwoAndroidTest#sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess,com.hader.attendance.PhaseTwoAndroidTest#approvalRechecksInactiveSubjectTeacherAndRoomAtomically,com.hader.attendance.PhaseTwoAndroidTest#cancelledLectureMayRetainArchivedResourcesAtApproval,com.hader.attendance.PhaseTwoAndroidTest#approvalRollbackWhenSecondAssignmentIsInvalid,com.hader.attendance.PhaseTwoAndroidTest#previewClassifiesRoomAndAudienceWithoutChangingApproval,com.hader.attendance.NativeUiAcceptanceTest#firstLaunchCreateGroupAndStudent,com.hader.attendance.MappedRosterDiskTimingAndroidTest' :app:connectedDebugAndroidTest
+            adb logcat -d -s 'HADER-QA-DISK:I' '*:S' > schedule-qa/roster-disk-timing.txt
+      - name: Require exact results and summarize the roster diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from statistics import median
+          import json
+          import re
+          from xml.etree import ElementTree as et
+          expected = {
+              ("com.hader.attendance.PhaseTwoAndroidTest", "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "approvalRollbackWhenSecondAssignmentIsInvalid"),
+              ("com.hader.attendance.PhaseTwoAndroidTest", "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              ("com.hader.attendance.NativeUiAcceptanceTest", "firstLaunchCreateGroupAndStudent"),
+          }
+          expected.update({
+              ("com.hader.attendance.MappedRosterDiskTimingAndroidTest", f"{prefix}{suffix}")
+              for prefix in ("mappedRoster500", "mappedXlsxRoster500")
+              for suffix in ("First", "Second", "Third")
+          })
+          cases = [c for p in Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml") for c in et.parse(p).iter("testcase")]
+          assert len(cases) == len(expected) and {(c.get("classname"), c.get("name")) for c in cases} == expected
+          assert not any(c.find(k) is not None for c in cases for k in ("error", "failure", "skipped"))
+          raw = Path("schedule-qa/roster-disk-timing.txt").read_text()
+          pattern = re.compile(
+              r"\b(mapped500|mappedXlsx500) iteration=(\d+) previewMs=(\d+) atomicCommitMs=(\d+)"
+              r" openMs=(\d+) readMs=(\d+) foreignKeysMs=(\d+) dbBytes=(\d+) journal=(\w+)\s*$",
+              re.MULTILINE,
+          )
+          samples = pattern.findall(raw)
+          targets = {"preview_ms": 10000, "atomic_commit_ms": 5000}
+          keys = ["iteration", *targets, "open_ms", "read_ms", "foreign_keys_ms", "db_bytes", "journal"]
+          summary = {
+              "scope": "synthetic service measurement with guest file-backed Room, not native picker, full UI, or a physical device",
+              "proposed_targets_ms": targets,
+              "formats": {},
+          }
+          for marker, fmt in (("mapped500", "CSV"), ("mappedXlsx500", "XLSX")):
+              rows = sorted(
+                  [dict(zip(keys, [*map(int, fields[:-1]), fields[-1]]))
+                   for name, *fields in samples if name == marker],
+                  key=lambda row: row["iteration"],
+              )
+              assert [row["iteration"] for row in rows] == [1, 2, 3], rows
+              assert all(row["db_bytes"] > 0 and row["journal"].lower() not in {"memory", "off"} for row in rows), rows
+              timings = {}
+              for key, target in targets.items():
+                  values = [row[key] for row in rows]
+                  timings[key] = {
+                      "min": min(values), "median": median(values), "max": max(values),
+                      "misses": sum(value > target for value in values),
+                  }
+              summary["formats"][fmt] = {"samples": rows, "timings": timings}
+          Path("schedule-qa/roster-disk-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          PY
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          sha256sum "$apk" > schedule-qa/apk-sha256.txt
+          wc -c "$apk" > schedule-qa/apk-bytes.txt
+      - name: Archive reports, not APKs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-T004D-schedule-preview-API${{ matrix.api }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            schedule-qa/*.txt
+            schedule-qa/*.json
+            app/build/test-results/testDebugUnitTest/TEST-*.xml
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml
