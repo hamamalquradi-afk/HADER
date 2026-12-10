@@ -1,0 +1,247 @@
+name: HADER Phase02 offline evidence candidate
+on:
+  push:
+    branches: [qa/phase02-offline-evidence]
+    paths: ['.github/workflows/phase02-offline-evidence-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+      - name: Environment and version validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=$JAVA_HOME"
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          test -d "$JAVA_HOME"
+          java -version 2>&1 | tee /tmp/java-version
+          grep -E 'version "17([."]|$)' /tmp/java-version
+          gradle --version | tee /tmp/gradle-version
+          grep -Fx 'Gradle 8.9' /tmp/gradle-version
+      - name: Android SDK validation and setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk"
+          if [[ -n "${ANDROID_HOME:-}" && -n "${ANDROID_SDK_ROOT:-}" ]]; then
+            test "$(realpath "$ANDROID_HOME")" = "$(realpath "$ANDROID_SDK_ROOT")"
+          fi
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          echo "sdkmanager=$manager"
+          "$manager" --version
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses
+          license_status=${PIPESTATUS[1]}
+          set -o pipefail
+          test "$license_status" -eq 0
+          test -s "$sdk/licenses/android-sdk-license"
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt" || ! -x "$sdk/build-tools/35.0.0/apksigner" ]]; then
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -s "$sdk/platforms/android-35/android.jar"
+          test -x "$sdk/build-tools/35.0.0/aapt"
+          test -x "$sdk/build-tools/35.0.0/apksigner"
+          "$sdk/build-tools/35.0.0/aapt" version
+          "$sdk/build-tools/35.0.0/apksigner" version
+      - name: Full verified Phase02 debug build, JVM, lint and manifest
+        run: |
+          bash .github/scripts/test-gradle-retry-429.sh
+          bash .github/scripts/check-t004-e-full-regression.sh
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android instrumentation tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            set -e
+            mkdir -p app/build/ui-evidence draft-qa
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+            adb shell svc wifi disable
+            adb shell svc data disable
+            # The global mobile_data key does not prove subscription connectivity.
+            # Require the framework's actual default network to disappear before testing.
+            for i in $(seq 1 30); do adb shell settings get global wifi_on | tr -d '\r' > draft-qa/offline-wifi-api35.txt; adb shell dumpsys connectivity | tr -d '\r' | grep -F 'Active default network:' > draft-qa/offline-default-network-api35.txt; if grep -Fxq 0 draft-qa/offline-wifi-api35.txt && grep -Eq '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api35.txt; then break; fi; sleep 1; done
+            adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api35.txt
+            grep -Fx 0 draft-qa/offline-wifi-api35.txt
+            grep -E '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api35.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
+            bash .github/scripts/check-t004-e-performance.sh
+            for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api35.txt"; done
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -W -n com.hader.attendance/.MainActivity
+            sleep 3
+            adb exec-out screencap -p > app/build/ui-evidence/api35.png
+      - name: Require complete Phase02 regression API35
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee draft-qa/integration-gate-api35.json
+          import json, runpy
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          data = runpy.run_path(".github/scripts/verify-t004-e-draft-results.py")
+          target = "app/build/outputs/androidTest-results/connected"
+          result = data["verify"](target)
+          p2 = "com.hader.attendance.PhaseTwoAndroidTest"
+          schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
+          roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
+          required = {
+              (roster, "mappedRoster500First"),
+              (roster, "mappedRoster500Second"),
+              (roster, "mappedRoster500Third"),
+              (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
+              (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
+              (p2, "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              (p2, "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              (p2, "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              (p2, "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              (roster, "mappedXlsxRoster500First"),
+              (roster, "mappedXlsxRoster500Second"),
+              (roster, "mappedXlsxRoster500Third"),
+              (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
+              (p2, "migrationPreservesVersionOne"),
+              (p2, "scopedEnrollmentV4RoundTripAndProjection"),
+              (p2, "scopedEnrollmentV4RejectsTamperingAndRollsBack"),
+              (p2, "historicalEnrollmentV5DirectoryAndSnapshots"),
+              (p2, "historicalEnrollmentV5UnknownAndScopedProjection"),
+              (p2, "academicSplitAssignmentsApproveCopyAndRejectLegacyWire"),
+              (p2, "v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering"),
+              (p2, "groupConfigurationOwnerOnlyAndRetained"),
+              (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
+          }
+          observed = {
+              (case.get("classname"), case.get("name"))
+              for path in Path(target).rglob("TEST-*.xml")
+              for case in ET.parse(path).iter("testcase")
+          }
+          missing = required - observed
+          if missing or result["tests"] < 90:
+              raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
+          print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
+          PY
+      - name: Save API 35 instrumentation reports
+        run: |
+          mkdir -p app/build/qa-api35
+          cp -a app/build/outputs/androidTest-results/connected/. app/build/qa-api35/
+      - name: Android API 26 instrumentation tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 26
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: |
+            set -e
+            mkdir -p app/build/ui-evidence draft-qa
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 26
+            adb shell svc wifi disable
+            adb shell svc data disable
+            # The global mobile_data key does not prove subscription connectivity.
+            # Require the framework's actual default network to disappear before testing.
+            for i in $(seq 1 30); do adb shell settings get global wifi_on | tr -d '\r' > draft-qa/offline-wifi-api26.txt; adb shell dumpsys connectivity | tr -d '\r' | grep -F 'Active default network:' > draft-qa/offline-default-network-api26.txt; if grep -Fxq 0 draft-qa/offline-wifi-api26.txt && grep -Eq '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api26.txt; then break; fi; sleep 1; done
+            adb shell settings get global mobile_data | tr -d '\r' | tee draft-qa/offline-mobile-api26.txt
+            grep -Fx 0 draft-qa/offline-wifi-api26.txt
+            grep -E '^[[:space:]]*Active default network: none[[:space:]]*$' draft-qa/offline-default-network-api26.txt
+            bash .github/scripts/gradle-retry-429.sh --no-daemon --console=plain :app:connectedDebugAndroidTest
+            bash .github/scripts/check-t004-e-performance.sh
+            for f in draft-qa/*-performance.txt; do cp "$f" "${f%.txt}-api26.txt"; done
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -W -n com.hader.attendance/.MainActivity
+            sleep 3
+            adb exec-out screencap -p > app/build/ui-evidence/api26.png
+      - name: Require complete Phase02 regression API26
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee draft-qa/integration-gate-api26.json
+          import json, runpy
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          data = runpy.run_path(".github/scripts/verify-t004-e-draft-results.py")
+          target = "app/build/outputs/androidTest-results/connected"
+          result = data["verify"](target)
+          p2 = "com.hader.attendance.PhaseTwoAndroidTest"
+          schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
+          roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
+          required = {
+              (roster, "mappedRoster500First"),
+              (roster, "mappedRoster500Second"),
+              (roster, "mappedRoster500Third"),
+              (p2, "bothCopyPathsRejectAdvancedSourceWithoutPartialDraft"),
+              (p2, "approvalRollbackWhenSecondAssignmentIsInvalid"),
+              (p2, "approvalRechecksInactiveSubjectTeacherAndRoomAtomically"),
+              (p2, "cancelledLectureMayRetainArchivedResourcesAtApproval"),
+              (p2, "sameWeekPreviewIsReadOnlyAndRejectsStaleOrScopedAccess"),
+              (p2, "previewClassifiesRoomAndAudienceWithoutChangingApproval"),
+              (roster, "mappedXlsxRoster500First"),
+              (roster, "mappedXlsxRoster500Second"),
+              (roster, "mappedXlsxRoster500Third"),
+              (p2, "approvalFreezesSubjectLabelsAndTimeAcrossRevisions"),
+              (p2, "migrationPreservesVersionOne"),
+              (p2, "scopedEnrollmentV4RoundTripAndProjection"),
+              (p2, "scopedEnrollmentV4RejectsTamperingAndRollsBack"),
+              (p2, "historicalEnrollmentV5DirectoryAndSnapshots"),
+              (p2, "historicalEnrollmentV5UnknownAndScopedProjection"),
+              (p2, "academicSplitAssignmentsApproveCopyAndRejectLegacyWire"),
+              (p2, "v6AdvancedEnrollmentFiltersAssignmentsAndRejectsTampering"),
+              (p2, "groupConfigurationOwnerOnlyAndRetained"),
+              (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
+          }
+          observed = {
+              (case.get("classname"), case.get("name"))
+              for path in Path(target).rglob("TEST-*.xml")
+              for case in ET.parse(path).iter("testcase")
+          }
+          missing = required - observed
+          if missing or result["tests"] < 90:
+              raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
+          print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
+          PY
+      - name: Upload QA reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: HADER-offline-candidate-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
+            app/build/outputs/androidTest-results/connected/
+            app/schemas/
+            app/build/qa-api35/
+            app/build/ui-evidence/
+            draft-qa/*.txt
+            draft-qa/*.json
+            dist/apk-components.json
+          if-no-files-found: warn
+
