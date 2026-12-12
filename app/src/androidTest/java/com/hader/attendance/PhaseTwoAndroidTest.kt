@@ -19,6 +19,69 @@ class PhaseTwoAndroidTest {
  private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
  @Before fun setup(){db=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).addCallback(SchemaFour.CALLBACK).build();key=DeviceIdentity();svc=Administration(db,key);svc.createGroup("Synthetic group","Synthetic owner")}
  @After fun close(){extraDbs.forEach{it.close()};db.close();val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)};testAliases.forEach{store.deleteEntry(it);store.deleteEntry(it+".encryption")}}
+ @Test fun consolidatedAttendanceBoundProofAndAuditedReview(){
+  val zone=java.time.ZoneId.systemDefault()
+  val today=LocalDate.now()
+  val day=if(today.dayOfWeek==java.time.DayOfWeek.FRIDAY)today.minusDays(1)else today
+  val clock=java.time.Clock.fixed(day.atTime(12,0).atZone(zone).toInstant(),zone)
+  val owner=Administration(db,key,clock)
+  val (_,studentKey)=other()
+  val student=owner.addStudent("طالب تجريبي","00007")
+  val absent=owner.addStudent("طالب ثان","00008")
+  val teacher=owner.addTeacher("محاضر تجريبي")
+  val term=owner.createTerm("فصل تجريبي")
+  val subject=owner.addSubject(term.id,teacher.id,"مادة تجريبية")
+  owner.setMembershipMode(subject.id,"ALL_GROUP")
+  val draft=owner.newSchedule(term.id,Rules.week(day),false)
+  val lecture=owner.putLecture(draft.id,null,subject.id,day,600,660,"قاعة","SCHEDULED")
+  owner.approve(draft.id)
+  val challenge=owner.issueDeviceLink(student.userId,false)
+  val studentService=Administration(extraDbs.last(),studentKey,clock)
+  val proof=studentService.proof(challenge)
+  assertThrows(IllegalArgumentException::class.java){owner.approveDeviceLink(student.userId,proof,true)}
+  val grant=owner.approveDeviceLink(student.userId,proof,false)
+
+  studentService.acceptGrant(grant,challenge.split("|")[2],owner.ownerFingerprint(),challenge)
+  val session=owner.openAttendance(lecture.id)
+  assertThrows(IllegalArgumentException::class.java){owner.openAttendance(lecture.id)}
+  assertThrows(IllegalArgumentException::class.java){studentService.openAttendance(lecture.id)}
+  val signed=owner.attendanceChallenge(session.id)
+  val response=studentService.respondToAttendance(signed)
+  assertThrows(IllegalArgumentException::class.java){owner.acceptAttendanceProof(session.id,response+"x")}
+  owner.acceptAttendanceProof(session.id,response)
+  assertThrows(IllegalArgumentException::class.java){owner.acceptAttendanceProof(session.id,response)}
+  owner.closeAttendance(session.id)
+  assertEquals(mapOf(student.id to AttendanceRules.PRESENT,absent.id to AttendanceRules.ABSENT),
+   owner.attendanceView(lecture.id).rows.associate{it.student.id to it.record.status})
+  owner.reviseAttendance(session.id,absent.id,AttendanceRules.EXCUSED,"عذر موثق")
+  val report=owner.attendanceReport(lecture.id,owner.actor()!!.id,AttendanceRules.EXCUSED,"00008")
+  assertEquals(absent.id,report.rows.single().student.id)
+  assertTrue(String(AttendanceReportExport.csv(report),Charsets.UTF_8).contains("00008"))
+  val revoke=owner.revokeDevice(student.userId)
+  assertThrows(IllegalArgumentException::class.java){studentService.applyMyDeviceRevocation(revoke+"x")}
+  studentService.applyMyDeviceRevocation(revoke)
+  assertNull(studentService.actor())
+ }
+
+ @Test fun consolidatedTimetableCreatesCatalogAndPreservesApproval(){
+  val term=svc.createTerm("فصل تجريبي")
+  val day=Rules.week(LocalDate.now())
+  val schedule=svc.newSchedule(term.id,day,false)
+  val csv="date,start,end,subject,teacher,room\n"+day+",08:00,09:00,مادة تجريبية,محاضر أول,قاعة أ\n"+
+   day.plusDays(1)+",09:00,10:00,مادة تجريبية,محاضر ثان,قاعة ب"
+  val review=svc.prepareCatalogReview(csv.byteInputStream(),"csv",DraftKind.TIMETABLE,term.id,schedule.id).toggle(2).toggle(3)
+  val proposal=svc.proposeTimetableCatalog(review)
+  assertEquals(listOf("محاضر أول","محاضر ثان"),proposal.teachers)
+  assertEquals(listOf("مادة تجريبية" to "محاضر ثان"),proposal.additionalLinks)
+  assertTrue(svc.teachers().isEmpty())
+  assertThrows(IllegalArgumentException::class.java){svc.commitTimetableCatalog(review,proposal.copy(additionalLinks=emptyList()))}
+  assertTrue(svc.teachers().isEmpty())
+  assertEquals(2,svc.commitTimetableCatalog(review,proposal))
+  assertEquals("DRAFT",svc.schedules(term.id).single().status)
+  assertEquals(2,svc.lectures(schedule.id).size)
+  assertEquals(2,svc.assignedTeachers(svc.subjects(term.id).single().id).size)
+  assertThrows(IllegalArgumentException::class.java){svc.commitTimetableCatalog(review,proposal)}
+ }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}
  @Test fun structuredImportPreviewDoesNotWriteAndStaleBatchRollsBack(){

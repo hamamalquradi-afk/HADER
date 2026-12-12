@@ -158,6 +158,7 @@ class MainActivity:Activity(){
    Page.SUBJECT_MEMBERS->subjectMembers(requireNotNull(r.term),requireNotNull(r.id))
    Page.SUBJECT_TEACHERS->subjectTeachers(requireNotNull(r.term),requireNotNull(r.id))
    Page.ROOMS->rooms()
+   Page.ATTENDANCE->attendance(requireNotNull(r.id),r.query)
    Page.IMPORT_PREVIEW->students()
   }
  }
@@ -166,6 +167,7 @@ class MainActivity:Activity(){
   if(r.term!=null&&service.terms().none{it.id==r.term})return false
   return when(r.page){
    Page.HOME,Page.TODAY,Page.WEEK->true
+   Page.ATTENDANCE->r.id?.let(service::canManageAttendance)==true
    Page.JOIN,Page.IMPORT_PREVIEW->false
    Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.SUBJECT_TEACHERS,Page.ROOMS->u.role==Rules.OWNER
    Page.STUDENTS,Page.CANDIDATES->service.canManage("STUDENTS")
@@ -331,35 +333,95 @@ class MainActivity:Activity(){
      prefs.edit().putBoolean("asked",true).apply();requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),19)
     }
    }
-   if(u.role==Rules.STUDENT){button("بياناتي وحالة الجهاز"){work({service.myStudent() to service.bindingStatus(u.id)}){(s,b)->showText("بياناتي",(s?.name?:"")+"\n"+(s?.universityId?:"")+"\n"+if(b)"الجهاز مرتبط محليًا" else "غير مرتبط")}};note("سجل الحضور غير مفعّل بعد")}
-   if(u.role==Rules.TEACHER){button("المواد المرتبطة بي"){subjects()};note("التقارير غير مفعّلة بعد")}
+   if(u.role==Rules.STUDENT){
+    button("بياناتي وحالة الجهاز"){work({service.myStudent() to service.bindingStatus(u.id)}){(s,b)->showText("بياناتي",(s?.name?:"")+"\n"+(s?.universityId?:"")+"\n"+if(b)"الجهاز مرتبط محليًا" else "غير مرتبط")}}
+    button("تقديم إثبات حضور"){readExchange("تحدي الحضور"){value->
+     work({service.respondToAttendance(value)}){showExchange("قدّم الإثبات للمندوب لتسجيل الحضور",it)}
+    }}
+   }
+   if(u.role==Rules.TEACHER)button("المواد المرتبطة بي"){subjects()}
    button("محاضرات اليوم"){viewSchedule(true)};button("الجدول الأسبوعي"){viewSchedule(false)}
-   if(u.role!=Rules.OWNER)note("بيانات التسجيل لقطة أولية؛ المزامنة المستمرة وتوزيع الإلغاء بين الأجهزة غير متاحة بعد.")
+   if(u.role!=Rules.OWNER){
+    button("استلام إلغاء ارتباط الجهاز"){readExchange("إلغاء ارتباط الجهاز"){value->
+     confirm("التحقق من الإشعار وتطبيق الإلغاء على هذا الجهاز؟"){work({service.applyMyDeviceRevocation(value)}){home()}}
+    }}
+    note("بيانات التسجيل لقطة أولية؛ يمكن تطبيق إشعار إلغاء موقّع على هذا الجهاز.")
+   }
   }
+ }
+ private data class QrRequest(val route:Route,val actorId:String?,val receive:(String)->Unit)
+ private var pendingQr:QrRequest?=null
+ private fun scanQr(receive:(String)->Unit){
+  if(!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA))return
+  pendingQr=QrRequest(navigation.current.route,actorId,receive)
+  try{startActivityForResult(Intent(this,QrScannerActivity::class.java),69)}
+  catch(e:Exception){pendingQr=null;error(e)}
+ }
+ private fun showExchange(title:String,value:String){
+  val bitmap=QrExchange.bitmap(value)
+  if(bitmap==null){showText(title,value);return}
+  val image=android.widget.ImageView(this).apply{
+   setImageBitmap(bitmap)
+   adjustViewBounds=true
+   contentDescription="رمز QR"
+  }
+  AlertDialog.Builder(this).setTitle(title).setView(image)
+   .setPositiveButton("نسخ النص"){_,_->showText(title,value)}
+   .setNegativeButton("إغلاق",null).show()
+ }
+ private fun readExchange(title:String,receive:(String)->Unit){
+  val paste={form(title,listOf("الصق النص" to "")){receive(it[0])}}
+  if(packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA))
+   choose(title,listOf("مسح رمز QR","لصق النص")){i->if(i==0)scanQr(receive)else paste()}
+  else paste()
  }
  private fun join(){
   screen("الانضمام إلى مجموعة",Route(Page.JOIN))
   note("اطلب تحديًا من المندوب. تحقق من بصمة مفتاحه عبر لقاء مباشر أو قناة موثوقة مستقلة. لا تختَر دورك بنفسك.")
-  button("إنشاء إثبات الجهاز"){form("تحدي المندوب",listOf("نص التحدي" to "")){v->work({service.proof(v[0])}){proof->prefs.edit().putString("challenge",v[0].trim().split("|")[2]).putString("challengeContext",v[0].trim()).apply();showText("أرسل الإثبات للمندوب",proof)}}}
+  button("إنشاء إثبات الجهاز"){readExchange("تحدي المندوب"){value->
+   work({service.proof(value)}){proof->
+    val token=value.trim()
+    prefs.edit().putString("challenge",token.split("|")[2]).putString("challengeContext",token).apply()
+    showExchange("أرسل الإثبات للمندوب",proof)
+   }
+  }}
   button("فتح ملف التفويض المشفر"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},56)}
-  button("قبول نص التفويض الموقّع"){form("تفويض التسجيل",listOf("نص التفويض" to "","بصمة المندوب الموثوقة SHA-256" to "")){v->acceptToken(v[0],v[1])}}
+  button("قبول تفويض التسجيل"){readExchange("تفويض التسجيل"){token->
+   form("تحقق من بصمة المندوب",listOf("SHA-256 من قناة موثوقة" to "")){v->acceptToken(token,v[0])}
+  }}
  }
  private fun acceptToken(token:String,fingerprint:String){
   work({service.acceptGrant(token,prefs.getString("challenge","")!!,fingerprint,prefs.getString("challengeContext",null))}){prefs.edit().remove("challenge").remove("challengeContext").apply();home()}
  }
  private fun showGrant(token:String){
-  val labels=if(token.length<32000)listOf("حفظ ملف التسجيل المشفر","نسخ التفويض")else listOf("حفظ ملف التسجيل المشفر")
+  val labels=if(token.length<32000)listOf("حفظ ملف التسجيل المشفر","عرض التفويض أو نسخ النص")else listOf("حفظ ملف التسجيل المشفر")
   choose("تفويض صالح لهذا الجهاز لمدة 10 دقائق",labels){i->
    if(i==0){pendingGrant=token;startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"HADER-enrollment.hader")},57)}
-   else showText("التفويض المشفر",token)
+   else showExchange("التفويض المشفر",token)
   }
  }
- private fun enroll(uid:String){
-  choose("اعتماد جهاز",listOf("إنشاء تحدي للتعيينات المتقدمة (V6)","اعتماد إثبات الجهاز","اعتماد جهاز بديل وإلغاء السابق محليًا","تحدي قديم (V3 — دون لقطات تاريخية)","تحدي قديم للطالب المقيد (V4)","تحدي قديم (V2)","تحدي يحفظ التاريخ والنطاق (V5)")){i->
-   if(i==0||i==3||i==4||i==5||i==6)work({service.challengeText(uid,i==3,i==4,historical=i==6,assignmentWire=i==0)}){showText("أرسل التحدي",it)}
-   else form("إثبات الجهاز",listOf("النص الموقّع" to "")){v->confirm(if(i==2)"تغيير الجهاز يلغي الاعتماد السابق محليًا؛ يلزم إيصال الإلغاء للأجهزة الأخرى." else "اعتماد الجهاز لهذا الحساب؟"){
-    work({val p=v[0].trim().split("|");require(p.size==4);service.approveDevice(p[0],p[1],p[2],p[3],i==2,uid)}){showGrant(it)}
-   }}
+ private fun enroll(uid:String):Unit=work({service.deviceLinkState(uid)}){state->
+  val actions=when(state){
+   "LINKED"->listOf("استبدال الجهاز","إلغاء ارتباط الجهاز")
+   "REVOKED"->listOf("استبدال الجهاز")
+   else->listOf("ربط الجهاز")
+  }
+  choose("إدارة ارتباط الجهاز",actions){i->
+   if(actions[i]=="إلغاء ارتباط الجهاز"){
+    confirm("إلغاء ارتباط الجهاز؟ أرسل إشعار الإلغاء الموقع إلى الجهاز السابق.") {
+     work({service.revokeDevice(uid)}){showExchange("إشعار الإلغاء الموقّع",it)}
+    }
+   }else deviceLink(uid,state!="UNLINKED")
+  }
+ }
+ private fun deviceLink(uid:String,replace:Boolean){
+  choose(if(replace)"استبدال الجهاز" else "ربط الجهاز",listOf("إرسال تحدي الربط","قبول إثبات الجهاز")){i->
+   if(i==0)work({service.issueDeviceLink(uid,replace)}){showExchange("أرسل تحدي الربط للجهاز",it)}
+   else readExchange("إثبات الجهاز"){value->
+    confirm(if(replace)"استبدال الجهاز وإلغاء الارتباط السابق؟" else "ربط الجهاز بهذا الحساب؟"){
+     work({service.approveDeviceLink(uid,value,replace)}){showGrant(it)}
+    }
+   }
   }
  }
  private fun students(query:String=""):Unit=work({Triple(service.students(query),service.boundUsers(),service.actor()?.role)}){(items,bound,role)->
@@ -376,7 +438,7 @@ class MainActivity:Activity(){
   button("تعيين أعمدة كشف الطلاب"){chooseStudentMappingSource()}
   button("المرشحون غير المعتمدين"){candidateDrafts()}
   listRows(items.map{it.name+" • "+it.universityId+(if(it.enrollmentScope==StudentEligibility.SUBJECT_ONLY)" • مقيد بمواد" else "")+(if(it.active)"" else " (معطل)")+" • "+(if(role!=Rules.OWNER)"حالة الجهاز غير متزامنة" else if(it.userId in bound)"مرتبط" else "غير مرتبط")}){i->val s=items[i]
-   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","اعتماد جهاز","سجل إلغاء الجهاز","المواد المؤهل لها")else listOf("تعديل البيانات","تغيير حالة الحساب","المواد المؤهل لها")){action->when(action){
+   choose(s.name,if(role==Rules.OWNER)listOf("تعديل البيانات","تغيير حالة الحساب","إدارة ارتباط الجهاز","سجل إلغاء الجهاز","المواد المؤهل لها")else listOf("تعديل البيانات","تغيير حالة الحساب","المواد المؤهل لها")){action->when(action){
     0->form("تعديل الطالب",listOf("الاسم" to s.name,"الرقم الجامعي" to s.universityId)){v->work({service.updateStudent(s.id,v[0],v[1],s.active)}){students(query)}}
     1->confirm("تغيير حالة الحساب دون حذف السجلات؟"){work({service.updateStudent(s.id,s.name,s.universityId,!s.active)}){students(query)}}
     2->if(role==Rules.OWNER)enroll(s.userId)else work({service.activeStudentSubjects(s.id)}){showText("المواد المؤهل لها",it.joinToString("\n"){sub->sub.name}.ifEmpty{"لا توجد مواد مؤكدة"})}
@@ -460,6 +522,27 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==70){
+   val request=pendingAttendanceExport
+   pendingAttendanceExport=null
+   val uri=data?.data
+   if(resultCode==RESULT_OK&&request!=null&&uri?.scheme==android.content.ContentResolver.SCHEME_CONTENT&&
+    request.actor==actorId&&request.route==navigation.current.route){
+    work({
+     val report=service.attendanceReport(requireNotNull(request.route.id),request.actor,request.status,request.route.query)
+     val bytes=if(request.pdf)AttendanceReportExport.pdf(report) else AttendanceReportExport.csv(report)
+     requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذر فتح وجهة التقرير"}.use{it.write(bytes)}
+    }){Toast.makeText(this,"تم حفظ تقرير الحضور",Toast.LENGTH_LONG).show()}
+   }
+   return
+  }
+  if(requestCode==69){
+   val request=pendingQr
+   pendingQr=null
+   if(resultCode==RESULT_OK&&request!=null&&request.actorId==actorId&&request.route==navigation.current.route)
+    data?.getStringExtra(QrExchange.RESULT)?.let(request.receive)
+   return
+  }
   if(requestCode==STUDENT_CSV_TEMPLATE_REQUEST){
    val request=pendingStudentCsvTemplate
    pendingStudentCsvTemplate=null
@@ -825,6 +908,21 @@ class MainActivity:Activity(){
   note("التأكيد وتقرير الأخطاء يشملان المعاينة كاملة؛ المرشح للعرض فقط.")
   button("تحديد الصفوف الصالحة"){renderCatalogReview(review.selectValid(),state)}
   button("إلغاء تحديد الجميع"){renderCatalogReview(review.clear(),state)}
+  if(kind==DraftKind.TIMETABLE&&review.draft.context.scope.actorId==actorId&&review.draft.context.ownerCanPropose){
+   button("مراجعة إنشاء الدكاترة والمواد وربطها"){work({service.proposeTimetableCatalog(review)}){proposal->
+    if(!proposal.hasChanges){note("السجلات المطلوبة موجودة؛ استخدم تأكيد الاستيراد النهائي.");return@work}
+    val items=proposal.teachers.map{"إضافة دكتور: "+it}+proposal.subjects.map{(subject,teacher)->"إضافة مادة: "+subject+" ← "+teacher}+
+     proposal.additionalLinks.map{(subject,teacher)->"ربط دكتور إضافي: "+subject+" ← "+teacher}
+    val parent=requireNotNull(navigation.previous?.route)
+    choose("راجع السجلات المقترحة ("+items.size+")",listOf("تأكيد إنشاء السجلات وحفظ المحاضرات")+items){i->
+     if(i==0)confirm("حفظ السجلات المقترحة والصفوف المحددة في المسودة؟ يعتمد الجدول بخطوة مستقلة."){
+      work({service.commitTimetableCatalog(review,proposal)}){n->
+       Toast.makeText(this,"تم حفظ "+n+" صفًا",Toast.LENGTH_LONG).show();renderRoute(parent)
+      }
+     }
+    }
+   }}
+  }
   button("تأكيد الاستيراد النهائي"){
    try{
     val plan=review.plan()
@@ -998,8 +1096,8 @@ class MainActivity:Activity(){
    work({service.activeTerm()?.let{service.subjects(it.id)}.orEmpty().filter{it.active}}){ss->
     choose("اختر المادة",ss.map{it.name}){i->
      form("المسؤول",listOf("الاسم" to "")){v->
-      choose("التفويض",listOf("جدول المادة فقط","المادة وجدولها")){x->
-       work({service.createDeputy(v[0],if(x==0)setOf("SCHEDULES")else setOf("SUBJECTS","SCHEDULES"),ss[i].id)}){admins()}
+      choose("التفويض",listOf("جدول المادة فقط","المادة وجدولها","حضور المادة فقط")){x->
+       work({service.createDeputy(v[0],when(x){0->setOf("SCHEDULES");1->setOf("SUBJECTS","SCHEDULES");else->setOf(Rules.ATTENDANCE)},ss[i].id)}){admins()}
       }
      }
     }
@@ -1008,9 +1106,9 @@ class MainActivity:Activity(){
   button("تسجيل قبول نقل المسؤولية"){form("إثبات القبول الموقع",listOf("نص الإثبات" to "")){v->work({service.verifyTransferAcceptance(v[0])}){showText("تم التحقق","القبول مسجل؛ النقل النهائي معلق حتى تسليم البيانات والتحقق من المالك الجديد.")}}}
   button("إضافة مسؤول مفوض"){form("المسؤول",listOf("الاسم" to "")){v->
    val selected=BooleanArray(Rules.permissions.size)
-   AlertDialog.Builder(this).setTitle("نطاق الصلاحيات").setMultiChoiceItems(arrayOf("الطلاب","الدكاترة","المواد","الجداول"),selected){_,i,b->selected[i]=b}.setPositiveButton("اعتماد"){_,_->work({service.createDeputy(v[0],Rules.permissions.filterIndexed{i,_->selected[i]}.toSet())}){admins()}}.setNegativeButton("إلغاء",null).show()
+   AlertDialog.Builder(this).setTitle("نطاق الصلاحيات").setMultiChoiceItems(arrayOf("الطلاب","الدكاترة","المواد","الجداول","الحضور"),selected){_,i,b->selected[i]=b}.setPositiveButton("اعتماد"){_,_->work({service.createDeputy(v[0],Rules.permissions.filterIndexed{i,_->selected[i]}.toSet())}){admins()}}.setNegativeButton("إلغاء",null).show()
   }}
-  listRows(items.map{it.name+if(it.active)"" else " (ملغى)"}){i->val u=items[i];choose(u.name,listOf("اعتماد الجهاز","إلغاء الصلاحيات","إعداد عرض نقل المسؤولية")){a->when(a){0->enroll(u.id);1->confirm("إلغاء جميع صلاحياته محليًا؟"){work({service.revokeDeputy(u.id)}){admins()}};2->confirm("إنشاء عرض موقع معلق دون نقل الملكية؟"){work({service.pendingTransfer(u.id)}){showText("عرض معلق — لا يغير الملكية",it.signedOffer)}}}}}
+  listRows(items.map{it.name+if(it.active)"" else " (ملغى)"}){i->val u=items[i];choose(u.name,listOf("إدارة ارتباط الجهاز","إلغاء الصلاحيات","إعداد عرض نقل المسؤولية")){a->when(a){0->enroll(u.id);1->confirm("إلغاء جميع صلاحياته محليًا؟"){work({service.revokeDeputy(u.id)}){admins()}};2->confirm("إنشاء عرض موقع معلق دون نقل الملكية؟"){work({service.pendingTransfer(u.id)}){showText("عرض معلق — لا يغير الملكية",it.signedOffer)}}}}}
  }
  private fun schedules(termId:String?=null):Unit=work({val t=termId?:service.activeTerm()?.id;t to (t?.let{service.schedules(it)}?:emptyList())}){(t,items)->
   screen("الجداول الأسبوعية",Route(Page.SCHEDULES,term=t))
@@ -1184,18 +1282,83 @@ class MainActivity:Activity(){
    .create()
   lectureStepDialog=dialog;dialog.show()
  }
+ private data class ScheduleAttendanceDisplay(val schedule:WeeklySchedule?,val lectures:List<Lecture>,val subjects:List<Subject>,val attendanceIds:Set<String>)
+ private data class AttendanceExportRequest(val route:Route,val actor:String,val status:String?,val pdf:Boolean)
+ private var pendingAttendanceExport:AttendanceExportRequest?=null
+ private fun chooseAttendanceExport(status:String?){
+  val route=navigation.current.route
+  val actor=actorId?:return
+  choose("تصدير تقرير الحضور",listOf("PDF","CSV")){format->
+   val pdf=format==0
+   confirm("حفظ تقرير يحتوي على أسماء الطلاب وأرقامهم وحالة الحضور في الموقع الذي تختاره؟"){
+    pendingAttendanceExport=AttendanceExportRequest(route,actor,status,pdf)
+    try{
+     startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type=if(pdf)"application/pdf" else "text/csv"
+      putExtra(Intent.EXTRA_TITLE,if(pdf)"HADER-attendance.pdf" else "HADER-attendance.csv")
+     },70)
+    }catch(e:Exception){pendingAttendanceExport=null;error(e)}
+   }
+  }
+ }
+ private fun attendance(lectureId:String,query:String=""):Unit=work({service.attendanceView(lectureId) to (service.actor()?.role==Rules.OWNER)}){(view,isOwner)->
+  val (lecture,session,rows)=view
+  screen("حضور المحاضرة",Route(Page.ATTENDANCE,id=lectureId,query=query))
+  note(lectureText(lecture))
+  if(session==null){
+   button("فتح جلسة الحضور"){confirm("فتح جلسة الحضور لهذه المحاضرة؟ فترة الحضور في الموعد 30 دقيقة.") {
+    work({service.openAttendance(lectureId)}){attendance(lectureId)}
+   }}
+   return@work
+  }
+  val open=session.status==AttendanceRules.OPEN
+  note(if(open)"الجلسة مفتوحة" else "الجلسة مغلقة")
+  if(open&&isOwner){
+   button("عرض تحدي الحضور"){work({service.attendanceChallenge(session.id)}){showExchange("رمز حضور صالح لدقيقتين",it)}}
+   button("قبول إثبات الحضور"){readExchange("إثبات الطالب"){value->
+    work({service.acceptAttendanceProof(session.id,value)}){attendance(lectureId,query)}
+   }}
+  }
+  if(!open)button("تصدير تقرير الحضور"){choose("حالات التقرير",listOf("جميع الحالات")+AttendanceRules.finalStates.map(::attendanceStatusLabel)){i->
+   chooseAttendanceExport(AttendanceRules.finalStates.getOrNull(i-1))
+  }}
+  if(open)button("إنهاء الجلسة"){confirm("إنهاء الجلسة وتسجيل الطلاب الذين لم يحضروا غائبين؟"){
+   work({service.closeAttendance(session.id)}){attendance(lectureId)}
+  }}
+  button("بحث في الحضور"){form("بحث",listOf("الاسم أو الرقم الجامعي" to query)){attendance(lectureId,it[0])}}
+  val filtered=rows.filter{Rules.matches(it.student.name,it.student.universityId,query)}
+  listRows(filtered.map{it.student.name+" • "+it.student.universityId+" • "+attendanceStatusLabel(it.record.status)}){i->
+   val row=filtered[i]
+   if(open&&row.record.status==AttendanceRules.PENDING)confirm("تسجيل حضور "+row.student.name+" يدويًا؟"){
+    work({service.markManualAttendance(session.id,row.student.id)}){attendance(lectureId,query)}
+   }
+   if(!open){
+    val choices=AttendanceRules.finalStates.filter{it!=row.record.status&&(it!=AttendanceRules.EXCUSED||row.record.status==AttendanceRules.ABSENT)}
+    choose("إعادة التحقق من حضور "+row.student.name,choices.map(::attendanceStatusLabel)){n->
+     form("توثيق تعديل الحضور",listOf("سبب التعديل" to "")){v->
+      work({service.reviseAttendance(session.id,row.student.id,choices[n],v[0])}){attendance(lectureId,query)}
+     }
+    }
+   }
+  }
+ }
  private fun viewSchedule(today:Boolean):Unit=work({
   val t=service.activeTerm()?.id
   val now=LocalDate.now();val week=Rules.week(now).toString()
   val all=t?.let{service.schedules(it)}.orEmpty().filter{it.status=="APPROVED"&&it.weekStart<=week}
   val s=all.firstOrNull();val ls=s?.let{service.lectures(it.id)}.orEmpty()
   val referenceDay=s?.let{LocalDate.parse(it.weekStart).plusDays(java.time.temporal.ChronoUnit.DAYS.between(Rules.week(now),now))}?:now
-  Triple(s,if(today)ls.filter{it.date==referenceDay.toString()}else ls,t?.let{service.subjects(it)}.orEmpty())
- }){(s,ls,ss)->
+  val visible=if(today)ls.filter{it.date==referenceDay.toString()}else ls
+  ScheduleAttendanceDisplay(s,visible,t?.let{service.subjects(it)}.orEmpty(),visible.filter{service.canManageAttendance(it.id)}.map{it.id}.toSet())
+ }){(s,ls,ss,attendanceIds)->
   screen(if(today)"محاضرات اليوم" else "الجدول الأسبوعي",Route(if(today)Page.TODAY else Page.WEEK));temporalRefresh={viewSchedule(today)}
   if(s==null)note("لا يوجد جدول معتمد")else if(s.weekStart!=Rules.week(LocalDate.now()).toString())note("تنبيه: جدول سابق للمرجع فقط، ليس جدول الأسبوع الحالي")
   s?.let{note(scheduleApprovalNote(it))}
-  ls.forEach{l->note(scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l))}
+  ls.forEach{l->
+   val label=scheduleSubjectLabel(s,l,ss)+" • "+lectureText(l)
+   if(l.id in attendanceIds)button(label+" • الحضور"){attendance(l.id)} else note(label)
+  }
   if(ls.isEmpty())note("لا توجد محاضرات متاحة")
  }
  private fun exportImportHistory(){

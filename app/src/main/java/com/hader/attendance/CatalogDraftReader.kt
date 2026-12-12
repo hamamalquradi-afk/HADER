@@ -11,7 +11,11 @@ internal enum class DraftKind { TEACHERS,SUBJECTS,TIMETABLE }
 internal data class CatalogRef(val id:String,val name:String,val teacherId:String?=null)
 internal data class CatalogContext(val scope:ImportScope,val termId:String?=null,val weekStart:LocalDate?=null,
  val teachers:List<CatalogRef> = emptyList(),val subjects:List<CatalogRef> = emptyList(),
- val schedule:WeeklySchedule?=null,val existingLectures:List<Lecture> = emptyList())
+ val schedule:WeeklySchedule?=null,val existingLectures:List<Lecture> = emptyList(),
+ val allTeachers:List<CatalogRef> = teachers,val allSubjects:List<CatalogRef> = subjects,
+ val teacherLinks:Map<String,Set<String>> = emptyMap(),val ownerCanPropose:Boolean=false){
+ fun teacherLinked(subject:CatalogRef,teacherId:String)=subject.teacherId==teacherId||teacherId in teacherLinks[subject.id].orEmpty()
+}
 internal data class CatalogCandidate(val sourceRow:Int,val fields:Map<String,String>,
  val teacherId:String?=null,val subjectId:String?=null,val issues:List<String> = emptyList(),val selected:Boolean=false)
 internal data class CatalogDraft(val kind:DraftKind,val context:CatalogContext,val rows:List<CatalogCandidate>)
@@ -71,7 +75,7 @@ internal object CatalogDraftReader {
      if((names[Rules.normalized(subject)]?:0)>1)errors.add("اسم مادة مكرر في الكشف")
      if(teacherId==null)errors.add("اختر اسم دكتور موجود ومطابق")
     }else if(ss.size!=1)errors.add("المادة تحتاج ربطًا أو تحديدًا")
-    else if(teacherId==null||ss.single().teacherId!=teacherId)errors.add("ربط المادة بالدكتور غير مؤكد")
+    else if(teacherId==null||!c.teacherLinked(ss.single(),teacherId))errors.add("ربط المادة بالدكتور غير مؤكد")
     else subjectId=ss.single().id
    }
    if(kind==DraftKind.TIMETABLE){

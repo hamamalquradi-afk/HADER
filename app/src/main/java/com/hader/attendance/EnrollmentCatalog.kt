@@ -13,6 +13,7 @@ internal object EnrollmentCatalog {
  }
  fun export(d:HaderDao,groupId:String,u:User,advanced:Boolean=false,scoped:Boolean=false,at:Long=System.currentTimeMillis(),historical:Boolean=false,assignmentWire:Boolean=false):JSONObject{
   val grants=d.delegations(u.id)
+  require(assignmentWire||grants.none{it.permissionId==Rules.ATTENDANCE}){"تفويض الحضور يحتاج تسجيلًا متوافقًا"}
   // v2/v3 receivers cannot represent SUBJECT_ONLY; fail closed rather than widen access.
   val student=d.studentForUser(u.id)
   require(if(scoped)advanced&&u.role==Rules.STUDENT&&student?.let{it.enrollmentScope==StudentEligibility.SUBJECT_ONLY&&it.active&&it.groupId==groupId}==true else student?.enrollmentScope.let{it==null||it==StudentEligibility.GROUP_REGULAR}){"تسجيل جهاز الطالب المقيد بمادة يحتاج بروتوكولًا متوافقًا"}
@@ -26,7 +27,7 @@ internal object EnrollmentCatalog {
   val subjects=candidateTerms.flatMap{d.subjects(it.id)}.filter{
    when(u.role){
     Rules.TEACHER->d.subjectTeachers(it.id).any{link->link.teacherId==teacherId&&link.validUntil==null}||d.schedules(it.termId).filter{s->s.status=="APPROVED"}.any{s->d.lectures(s.id).any{l->l.subjectId==it.id&&(l.teacherId==teacherId||assignmentWire&&d.lectureAssignments(l.id).any{row->row.teacherId==teacherId})}}
-    Rules.DEPUTY->(!historical&&scope.isEmpty())||historical&&grants.any{g->g.permissionId=="STUDENTS"&&g.subjectId==null}||grants.any{g->g.permissionId in listOf("SUBJECTS","SCHEDULES")&&(g.subjectId==null||g.subjectId==it.id)}
+    Rules.DEPUTY->(!historical&&scope.isEmpty())||historical&&grants.any{g->g.permissionId=="STUDENTS"&&g.subjectId==null}||grants.any{g->g.permissionId in Rules.subjectPermissions&&(g.subjectId==null||g.subjectId==it.id)}
     Rules.STUDENT->!scoped&&(!assignmentWire||it.membershipMode=="UNVERIFIED")||StudentEligibility.eligible(requireNotNull(student),u,it,requireNotNull(d.term(it.termId)),at,d.membershipHistory(it.id))
     else->true
    }
@@ -42,7 +43,7 @@ internal object EnrollmentCatalog {
   if(!assignmentWire)require(candidateSchedules.flatMap{d.lectures(it.id)}.none{!AcademicAssignments.isLegacy(it,d.lectureAssignments(it.id))}){"الجدول يتضمن تعيينات تحتاج بروتوكول تسجيل متوافقًا"}
   val projected=linkedMapOf<String,List<LectureAssignment>>()
   val lectures=candidateSchedules.flatMap{d.lectures(it.id)}.filter{l->
-   l.subjectId in subIds&&(!historical||u.role!=Rules.DEPUTY||grants.any{g->g.permissionId=="SCHEDULES"&&(g.subjectId==null||g.subjectId==l.subjectId)})
+   l.subjectId in subIds&&(!historical||u.role!=Rules.DEPUTY||grants.any{g->g.permissionId in setOf("SCHEDULES",Rules.ATTENDANCE)&&(g.subjectId==null||g.subjectId==l.subjectId)})
   }.mapNotNull{l->
    val all=d.lectureAssignments(l.id)
    val legacy=AcademicAssignments.isLegacy(l,all)
@@ -125,8 +126,8 @@ internal object EnrollmentCatalog {
    require(teachers.all{v->v.getString("id") in requiredTeachers||v.getString("userId")==u.id||u.role==Rules.DEPUTY&&permissions.any{(p,s)->p=="TEACHERS"&&s==null}})
    require(schedules.all{v->lectures.any{it.getString("scheduleId")==v.getString("id")}})
    if(u.role==Rules.DEPUTY){
-    require(subjects.all{v->fullRoster||permissions.any{(p,s)->p in listOf("SUBJECTS","SCHEDULES")&&(s==null||s==v.getString("id"))}})
-    require(lectures.all{v->permissions.any{(p,s)->p=="SCHEDULES"&&(s==null||s==v.getString("subjectId"))}})
+    require(subjects.all{v->fullRoster||permissions.any{(p,s)->p in Rules.subjectPermissions&&(s==null||s==v.getString("id"))}})
+    require(lectures.all{v->permissions.any{(p,s)->p in setOf("SCHEDULES",Rules.ATTENDANCE)&&(s==null||s==v.getString("subjectId"))}})
    }
   }
   if(scoped){

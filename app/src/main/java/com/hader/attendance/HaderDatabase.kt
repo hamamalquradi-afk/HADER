@@ -145,6 +145,16 @@ interface HaderDao {
  fun freezeLectureSubject(id:String,scheduleId:String,label:String):Int
  @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacherLabel, roomLabelSnapshot=:roomLabel WHERE id=:id AND lectureId=:lectureId AND EXISTS (SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lectureId AND w.status='DRAFT')")
  fun freezeAssignmentLabels(id:String,lectureId:String,teacherLabel:String,roomLabel:String):Int
+ @Insert fun attendanceSession(value:AttendanceSession)
+ @Update fun updateAttendanceSession(value:AttendanceSession)
+ @Query("SELECT * FROM AttendanceSessions WHERE id=:id") fun attendanceSession(id:String):AttendanceSession?
+ @Query("SELECT a.* FROM AttendanceSessions a JOIN Lectures l ON l.id=a.lectureId WHERE l.logicalId=:logicalId ORDER BY a.createdAt DESC")
+ fun attendanceSessions(logicalId:String):List<AttendanceSession>
+ @Insert fun attendanceRecords(values:List<AttendanceRecord>)
+ @Update fun updateAttendanceRecord(value:AttendanceRecord)
+ @Query("SELECT * FROM AttendanceRecords WHERE sessionId=:sessionId") fun attendanceRecords(sessionId:String):List<AttendanceRecord>
+ @Query("SELECT * FROM AttendanceRecords WHERE sessionId=:sessionId AND studentId=:studentId")
+ fun attendanceRecord(sessionId:String,studentId:String):AttendanceRecord?
  @Insert fun revocation(v:DeviceRevocation)
  @Query("SELECT * FROM DeviceRevocations WHERE userId=:u ORDER BY revision DESC") fun revocations(u:String):List<DeviceRevocation>
 }

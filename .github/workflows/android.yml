@@ -1,7 +1,7 @@
 name: Android build
 on:
   push:
-    branches: [main, 'fix/phase02-offline-evidence']
+    branches: [main, 'fix/phase02-offline-evidence', 'integration/v1-consolidated']
     paths-ignore:
       - 'engineering/import-spike/**'
       - '.github/workflows/import-feasibility.yml'
@@ -35,7 +35,7 @@ jobs:
           case "$MODE" in
             TEST-ONLY)
               if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-                test "$GITHUB_REF" = refs/heads/fix/phase02-offline-evidence
+                [[ "$GITHUB_REF" = refs/heads/fix/phase02-offline-evidence || "$GITHUB_REF" = refs/heads/integration/v1-consolidated ]]
                 test "$GITHUB_EVENT_NAME" = push
               fi
               ;;
