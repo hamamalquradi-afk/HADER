@@ -236,12 +236,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          out=dist/HADER-V0.2.1-debug.apk
+          out=dist/HADER-V1.0.0-debug.apk
           cp app/build/outputs/apk/debug/app-debug.apk "$out"
           test -s "$out"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/aapt" dump badging "$out" | tee dist/apk-metadata.txt
-          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" dist/apk-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" dist/apk-metadata.txt
           grep -Fx "sdkVersion:'26'" dist/apk-metadata.txt
           grep -Fx "targetSdkVersion:'35'" dist/apk-metadata.txt
           grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" dist/apk-metadata.txt
@@ -263,7 +263,7 @@ jobs:
               print(json.dumps(categories, indent=2, sort_keys=True))
           PY
           echo 'TEST-ONLY - ephemeral Android Debug' > dist/signing-mode.txt
-          (cd dist && sha256sum HADER-V0.2.1-debug.apk | tee SHA256SUMS)
+          (cd dist && sha256sum HADER-V1.0.0-debug.apk | tee SHA256SUMS)
           apk_size=$(stat -c '%s' "$out")
           printf 'APK size: %s bytes\n' "$apk_size" | tee dist/apk-size.txt
           if (( apk_size < 1 )); then
@@ -274,7 +274,7 @@ jobs:
         if: ${{ matrix.api == 26 && inputs.mode != 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-V0.2.1-TEST-ONLY
+          name: HADER-V1.0.0-TEST-ONLY
           path: dist/
           if-no-files-found: error
       - name: Fetch exact original STABLE-TEST delivery
@@ -285,6 +285,14 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 47547314544
           path: historical-apk
+      - name: Fetch exact V0.2.1 STABLE-TEST delivery
+        if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: HADER-V0.2.1-stable-test
+          github-token: ${{ github.token }}
+          run-id: 49001615333
+          path: historical-v021
       - name: Check out historical seed test source
         if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -300,7 +308,10 @@ jobs:
           cp historical-apk/HADER-V0.2.0-stable-test.apk signing-input/baseline.apk
           printf '%s  %s\n' '523dc5d1bd34fba9817b03518ef0a1a151cfabd07506f6151ac80f98eb694f05' signing-input/baseline.apk | sha256sum -c -
           test "$(stat -c '%s' signing-input/baseline.apk)" = 2095700
-          cp dist/HADER-V0.2.1-debug.apk signing-input/candidate.apk
+          cp historical-v021/HADER-V0.2.1-stable-test.apk signing-input/intermediate.apk
+          printf '%s  %s\n' 'e91611f9b6044bbcf489aecc1f36edb9444a406ab569cc86e8d6f55eeb2a47c4' signing-input/intermediate.apk | sha256sum -c -
+          test "$(stat -c '%s' signing-input/intermediate.apk)" = 2427476
+          cp dist/HADER-V1.0.0-debug.apk signing-input/candidate.apk
           gradle --no-daemon -PhaderStableUpdateQa=true :app:assembleDebugAndroidTest
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk signing-input/update-test.apk
           python3 engineering/historical-seed-qa.py
@@ -310,8 +321,8 @@ jobs:
           "$bt/aapt" dump badging signing-input/baseline.apk > "$RUNNER_TEMP/hader-baseline-metadata.txt"
           "$bt/aapt" dump badging signing-input/candidate.apk > "$RUNNER_TEMP/hader-candidate-metadata.txt"
           grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/hader-baseline-metadata.txt"
-          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
-          (cd signing-input && sha256sum baseline.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
+          grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
+          (cd signing-input && sha256sum baseline.apk intermediate.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
       - name: Upload code-only signing inputs
         if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -386,9 +397,10 @@ jobs:
           mkdir -p signed
           # Keep the original historical APK byte-for-byte. Never re-sign it.
           printf '%s  %s\n' '523dc5d1bd34fba9817b03518ef0a1a151cfabd07506f6151ac80f98eb694f05' signing-input/baseline.apk | sha256sum -c -
-          for f in baseline candidate seed-test update-test; do
-            if [[ "$f" = baseline ]]; then
-              cp signing-input/baseline.apk signed/baseline.apk
+          printf '%s  %s\n' 'e91611f9b6044bbcf489aecc1f36edb9444a406ab569cc86e8d6f55eeb2a47c4' signing-input/intermediate.apk | sha256sum -c -
+          for f in baseline intermediate candidate seed-test update-test; do
+            if [[ "$f" = baseline || "$f" = intermediate ]]; then
+              cp "signing-input/$f.apk" "signed/$f.apk"
             else
               "$bt/apksigner" sign --ks "$work/hader-test.p12" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "signed/$f.apk" "signing-input/$f.apk"
             fi
@@ -402,13 +414,15 @@ jobs:
           trap - EXIT
           unset STORE_PASS KEY_PASS KEY_ALIAS CERT_SHA
           "$bt/aapt" dump badging signed/baseline.apk > signed/baseline-metadata.txt
+          "$bt/aapt" dump badging signed/intermediate.apk > signed/intermediate-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" signed/intermediate-metadata.txt
           "$bt/aapt" dump badging signed/candidate.apk > signed/candidate-metadata.txt
           grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" signed/baseline-metadata.txt
-          grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" signed/candidate-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" signed/candidate-metadata.txt
           grep -Fx "sdkVersion:'26'" signed/candidate-metadata.txt
           grep -Fx "targetSdkVersion:'35'" signed/candidate-metadata.txt
           grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" signed/candidate-metadata.txt
-          echo 'STABLE-TEST field candidate (synthetic data only; Phase 02 incomplete)' > signed/signing-mode.txt
+          echo 'STABLE-TEST field candidate (synthetic data only)' > signed/signing-mode.txt
       - name: Encrypt signed instrumentation before public artifact handoff
         shell: bash
         env:
@@ -428,7 +442,7 @@ jobs:
             test ! -e "signed/$f.apk"
           done
           unset QA_TRANSPORT_KEY
-          (cd signed && sha256sum baseline.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg > SHA256SUMS)
+          (cd signed && sha256sum baseline.apk intermediate.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg > SHA256SUMS)
       - name: Hand off signed APKs only for update QA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -446,8 +460,16 @@ jobs:
         include:
           - api: 26
             target: default
+            path: direct
           - api: 35
             target: google_apis
+            path: direct
+          - api: 26
+            target: default
+            path: via-v021
+          - api: 35
+            target: google_apis
+            path: via-v021
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -493,6 +515,15 @@ jobs:
             grep -F "OK (1 test)" update-report/seed.txt;
             if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/seed.txt; then exit 1; fi;
             adb shell am force-stop com.hader.attendance;
+            if [[ "${{ matrix.path }}" = via-v021 ]]; then
+              adb install -r signed/intermediate.apk | tee update-report/install-v021.txt;
+              grep -Fx Success update-report/install-v021.txt;
+              adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
+              adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verifyIntermediate com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify-v021.txt;
+              grep -F "OK (1 test)" update-report/verify-v021.txt;
+              if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify-v021.txt; then exit 1; fi;
+              adb shell am force-stop com.hader.attendance;
+            fi;
             adb install -r signed/candidate.apk | tee update-report/install.txt;
             grep -Fx Success update-report/install.txt;
             adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
@@ -505,7 +536,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: HADER-stable-update-api${{ matrix.api }}
+          name: HADER-stable-update-api${{ matrix.api }}-${{ matrix.path }}
           path: update-report/
           if-no-files-found: error
   stable-delivery:
@@ -522,11 +553,11 @@ jobs:
           set -euo pipefail
           (cd signed && sha256sum -c SHA256SUMS)
           mkdir -p delivery
-          cp signed/candidate.apk delivery/HADER-V0.2.1-stable-test.apk
+          cp signed/candidate.apk delivery/HADER-V1.0.0-stable-test.apk
           cp signed/candidate-signature.txt delivery/apk-signature.txt
           cp signed/candidate-metadata.txt delivery/apk-metadata.txt
           cp signed/signing-mode.txt delivery/
-          python3 - delivery/HADER-V0.2.1-stable-test.apk <<'PY' > delivery/apk-components.json
+          python3 - delivery/HADER-V1.0.0-stable-test.apk <<'PY' > delivery/apk-components.json
           import json, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               assert z.testzip() is None
@@ -539,8 +570,8 @@ jobs:
                   total["uncompressed_bytes"] += item.file_size
               print(json.dumps(categories, indent=2, sort_keys=True))
           PY
-          (cd delivery && sha256sum HADER-V0.2.1-stable-test.apk | tee SHA256SUMS)
-          apk_size=$(stat -c '%s' delivery/HADER-V0.2.1-stable-test.apk)
+          (cd delivery && sha256sum HADER-V1.0.0-stable-test.apk | tee SHA256SUMS)
+          apk_size=$(stat -c '%s' delivery/HADER-V1.0.0-stable-test.apk)
           printf 'APK size: %s bytes\n' "$apk_size" | tee delivery/apk-size.txt
           if (( apk_size < 1 )); then
             echo "::error::APK is empty"
@@ -548,6 +579,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: HADER-V0.2.1-stable-test
+          name: HADER-V1.0.0-stable-test
           path: delivery/
           if-no-files-found: error

@@ -31,6 +31,8 @@ class MainActivity:Activity(){
  private var temporalRefresh:(()->Unit)?=null
  private var lastTemporal=""
  private var pendingGrant:String?=null
+ private data class AttendanceSyncSave(val actor:String,val token:String)
+ private var pendingAttendanceSync:AttendanceSyncSave?=null
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
  private var pendingMappedCatalog:CatalogTarget?=null
@@ -349,6 +351,7 @@ class MainActivity:Activity(){
    }
    if(u.role==Rules.TEACHER)button("المواد المرتبطة بي"){subjects()}
    if(u.role!=Rules.DEPUTY||Rules.ATTENDANCE in grants)button("سجل الحضور والتقارير"){attendanceArchive()}
+   if(u.role==Rules.TEACHER||u.role==Rules.DEPUTY&&Rules.ATTENDANCE in grants)button("استلام ملف الحضور المشفّر"){receiveAttendanceSync()}
    if(u.role==Rules.STUDENT)button("استلام إيصال الحضور"){readExchange("الإيصال الموقّع"){token->
     work({service.importAttendanceReceipt(token)}){attendanceArchive()}
    }}
@@ -394,7 +397,7 @@ class MainActivity:Activity(){
     try{
      val identity=DeviceIdentity()
      if(request.restore){
-      if(request.actor!=null)service.authorizeBackup(request.actor) else require(service.actor()==null)
+      if(request.actor!=null)service.authorizeOwner(request.actor) else require(service.actor()==null)
       val bytes=requireNotNull(contentResolver.openInputStream(uri)){"تعذر فتح ملف النسخة"}.use{DatabaseBackup.decrypt(it,password,identity)}
       val next=try{DatabaseBackup.stage(this,bytes,identity,request.actor)}finally{bytes.fill(0)}
       val old=db
@@ -403,7 +406,7 @@ class MainActivity:Activity(){
       old.close()
      }else{
       val actor=requireNotNull(request.actor)
-      val snapshot=DatabaseBackup.snapshot(this,db){service.authorizeBackup(actor)}
+      val snapshot=DatabaseBackup.snapshot(this,db){service.authorizeOwner(actor)}
       val bytes=try{DatabaseBackup.encrypt(snapshot,password,identity)}finally{snapshot.fill(0)}
       requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذر فتح وجهة النسخة"}.use{it.write(bytes)}
      }
@@ -584,6 +587,25 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==73||requestCode==74){
+   val uri=data?.data
+   val outgoing=pendingAttendanceSync
+   if(requestCode==73)pendingAttendanceSync=null
+   if(resultCode==RESULT_OK&&uri?.scheme==android.content.ContentResolver.SCHEME_CONTENT){
+    if(requestCode==73&&outgoing!=null&&outgoing.actor==actorId)work({
+     service.authorizeOwner(outgoing.actor)
+     requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذر فتح وجهة المزامنة"}.use{it.write(outgoing.token.toByteArray(Charsets.UTF_8))}
+    }){Toast.makeText(this,"تم حفظ ملف الحضور المشفّر",Toast.LENGTH_LONG).show()}
+    if(requestCode==74)work({
+     val request=requireNotNull(prefs.getString("attendanceSyncRequest",null)){"أنشئ طلب مزامنة من المحاضرة أولًا"}
+     service.importAttendanceSync(readWireFile(uri),request)
+    }){count->
+     prefs.edit().remove("attendanceSyncRequest").apply()
+     Toast.makeText(this,"تم استلام "+count+" سجل حضور",Toast.LENGTH_LONG).show();attendanceArchive()
+    }
+   }
+   return
+  }
   if(requestCode==71){
    val request=pendingDatabaseBackup
    pendingDatabaseBackup=null
@@ -1362,6 +1384,44 @@ class MainActivity:Activity(){
    .create()
   lectureStepDialog=dialog;dialog.show()
  }
+ private fun readWireFile(uri:android.net.Uri):String{
+  require(uri.scheme==android.content.ContentResolver.SCHEME_CONTENT)
+  return requireNotNull(contentResolver.openInputStream(uri)).use{input->
+   val out=java.io.ByteArrayOutputStream()
+   val buffer=ByteArray(8192)
+   while(true){
+    val n=input.read(buffer)
+    if(n<0)break
+    require(n>0&&out.size()+n<=2_000_000){"ملف المزامنة غير صالح أو كبير"}
+    out.write(buffer,0,n)
+   }
+   String(out.toByteArray(),Charsets.UTF_8)
+  }
+ }
+ private fun requestAttendanceSync(lectureId:String){
+  work({service.requestAttendanceSync(lectureId)}){token->
+   prefs.edit().putString("attendanceSyncRequest",token).apply()
+   showExchange("أرسل طلب المزامنة إلى المندوب",token)
+  }
+ }
+ private fun receiveAttendanceSync(){
+  startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
+   type="*/*";addCategory(Intent.CATEGORY_OPENABLE)
+  },74)
+ }
+ private fun sendAttendanceSync(sessionId:String){
+  val expectedActor=actorId?:return
+  readExchange("طلب مزامنة من الدكتور أو المفوض"){request->
+   confirm("إنشاء ملف مشفّر للجهاز المصرح له إذا طابق الطلب هذه الجلسة؟"){
+    work({service.exportAttendanceSync(sessionId,request)}){token->
+     pendingAttendanceSync=AttendanceSyncSave(expectedActor,token)
+     try{startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+      type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"HADER-attendance-sync.hader")
+     },73)}catch(e:Exception){pendingAttendanceSync=null;error(e)}
+    }
+   }
+  }
+ }
  private fun withAttendanceBluetooth(host:Boolean,action:()->Unit){
   if(!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE)){
    error(IllegalStateException("هذا الجهاز لا يدعم BLE؛ استخدم رمز QR"));return
@@ -1450,6 +1510,7 @@ class MainActivity:Activity(){
   val (lecture,session,rows)=view
   screen("حضور المحاضرة",Route(Page.ATTENDANCE,id=lectureId,query=query))
   note(lectureText(lecture))
+  if(!isOwner)button("طلب مزامنة حضور المحاضرة"){requestAttendanceSync(lectureId)}
   if(session==null){
    button("فتح جلسة الحضور"){confirm("فتح جلسة الحضور لهذه المحاضرة؟ فترة الحضور في الموعد 30 دقيقة.") {
     work({service.openAttendance(lectureId)}){attendance(lectureId)}
@@ -1466,6 +1527,7 @@ class MainActivity:Activity(){
     work({service.acceptAttendanceProof(session.id,value)}){attendance(lectureId,query)}
    }}
   }
+  if(!open&&isOwner)button("مزامنة الحضور مع دكتور أو مفوض"){sendAttendanceSync(session.id)}
   if(!open)button("تصدير تقرير الحضور"){choose("حالات التقرير",listOf("جميع الحالات")+AttendanceRules.finalStates.map(::attendanceStatusLabel)){i->
    chooseAttendanceExport(AttendanceRules.finalStates.getOrNull(i-1))
   }}

@@ -145,6 +145,8 @@ interface HaderDao {
  fun freezeLectureSubject(id:String,scheduleId:String,label:String):Int
  @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacherLabel, roomLabelSnapshot=:roomLabel WHERE id=:id AND lectureId=:lectureId AND EXISTS (SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lectureId AND w.status='DRAFT')")
  fun freezeAssignmentLabels(id:String,lectureId:String,teacherLabel:String,roomLabel:String):Int
+ @Query("SELECT * FROM AuditLogs WHERE actorId=:actor AND operation='IMPORT_ATTENDANCE_SYNC' AND targetId=:session ORDER BY createdAt DESC LIMIT 1")
+ fun latestAttendanceSync(actor:String,session:String):AuditLog?
  @Insert fun attendanceSession(value:AttendanceSession)
  @Update fun updateAttendanceSession(value:AttendanceSession)
  @Query("SELECT * FROM AttendanceSessions WHERE id=:id") fun attendanceSession(id:String):AttendanceSession?

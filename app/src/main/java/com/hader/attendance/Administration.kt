@@ -3,7 +3,8 @@ package com.hader.attendance
 import java.time.LocalDate
 import java.util.UUID
 
-class Administration(private val db:HaderDatabase, private val identity:DeviceIdentity, private val clock:java.time.Clock=java.time.Clock.systemDefaultZone()) {
+class Administration(private val db:HaderDatabase, private val identity:DeviceIdentity, private val clock:java.time.Clock) {
+ constructor(db:HaderDatabase,identity:DeviceIdentity):this(db,identity,java.time.Clock.systemDefaultZone())
  private val d=db.dao()
  private fun id()=UUID.randomUUID().toString()
  private fun now()=clock.millis()
@@ -30,7 +31,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   d.user(u);d.binding(DeviceBinding(id(),u.id,identity.publicKey,1,now()));audit(u,"CREATE_GROUP",g.id)
   u
  }
- internal fun authorizeBackup(expectedActor:String){
+ internal fun authorizeOwner(expectedActor:String){
   require(owner().id==expectedActor){"تغير حساب المندوب"}
  }
  fun studentCount():Int{val a=requireAccess("STUDENTS");return d.studentCount(a.groupId)}
@@ -243,6 +244,100 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    require(time>previous.createdAt||time==previous.createdAt&&previous.status==p[6]){"الإيصال قديم أو متعارض"}
    if(time>previous.createdAt)d.updateAttendanceRecord(previous.copy(status=p[6],createdAt=time))
   }
+ }
+ internal fun requestAttendanceSync(lectureId:String):String=tx{
+  val a=current();require(a.role in setOf(Rules.DEPUTY,Rules.TEACHER))
+  attendanceLecture(a,lectureId)
+  val binding=requireNotNull(d.binding(a.id))
+  val wire=listOf("HADER-ATTEND-SYNC-REQUEST-v1",a.groupId,a.id,lectureId,binding.revision,now()+600_000L,DeviceIdentity.nonce(),identity.encryptionKey).joinToString("|")
+  wire+"|"+identity.sign(wire)
+ }
+ internal fun exportAttendanceSync(sessionId:String,request:String):String=tx{
+  val a=owner()
+  val p=request.trim().also{require(it.length in 1..1800)}.split("|")
+  require(p.size==9&&p[0]=="HADER-ATTEND-SYNC-REQUEST-v1"&&p[1]==a.groupId){"طلب المزامنة غير صالح"}
+  val user=requireNotNull(d.user(p[2]));val binding=requireNotNull(d.binding(user.id))
+  require(user.active&&user.groupId==a.groupId&&user.role in setOf(Rules.TEACHER,Rules.DEPUTY)&&binding.active&&
+   binding.publicKey==user.publicKey&&binding.revision==p[4].toLongOrNull()){"الجهاز غير معتمد للمزامنة"}
+  val issued=now()
+  val expiration=requireNotNull(p[5].toLongOrNull())
+  require(expiration>issued&&expiration-issued<=600_000L&&DeviceIdentity.verify(binding.publicKey,p.take(8).joinToString("|"),p[8])){"طلب المزامنة منتهي أو غير موثق"}
+  val session=requireNotNull(d.attendanceSession(sessionId))
+  require(session.lectureId==p[3]&&session.status==AttendanceRules.CLOSED){"جلسة الحضور لا تطابق الطلب"}
+  attendanceLecture(user,session.lectureId)
+  val rows=d.attendanceRecords(session.id)
+  require(rows.size in 1..5000)
+  val payload=org.json.JSONObject().apply{
+   put("request",p[6]);put("group",a.groupId);put("recipient",user.id);put("revision",binding.revision)
+   put("lecture",session.lectureId);put("session",session.id);put("opened",session.createdAt);put("issued",issued);put("expires",expiration)
+   put("rows",org.json.JSONArray(rows.map{row->
+    val student=ownedStudent(a,row.studentId)
+    org.json.JSONObject().apply{
+     put("id",student.id);put("user",student.userId);put("name",student.name);put("number",student.universityId)
+     put("status",row.status);put("scope",student.enrollmentScope)
+    }
+   }))
+  }
+  val encrypted=DeviceIdentity.encryptGrant(identity.publicKey,binding.publicKey,p[7],payload.toString(),"HADER-ATTEND-SYNC-v1")
+  require(encrypted.length<2_000_000){"ملف المزامنة كبير جدًا"}
+  encrypted+"|"+identity.sign(encrypted)
+ }
+ internal fun importAttendanceSync(token:String,request:String):Int=tx{
+  val a=current();require(a.role in setOf(Rules.TEACHER,Rules.DEPUTY))
+  val binding=requireNotNull(d.binding(a.id))
+  val q=request.trim().also{require(it.length in 1..1800)}.split("|")
+  require(q.size==9&&q[0]=="HADER-ATTEND-SYNC-REQUEST-v1"&&q[1]==a.groupId&&q[2]==a.id&&q[4].toLongOrNull()==binding.revision&&
+   q[7]==identity.encryptionKey&&DeviceIdentity.verify(identity.publicKey,q.take(8).joinToString("|"),q[8])){"أنشئ طلب مزامنة من هذا الجهاز"}
+  val p=token.trim().also{require(it.length in 1..2_000_000)}.split("|")
+  val ownerKey=requireNotNull(d.group(a.groupId)).ownerKey
+  require(p.size==6&&p[0]=="HADER-ATTEND-SYNC-v1"&&p[1]==ownerKey&&
+   DeviceIdentity.verify(ownerKey,p.take(5).joinToString("|"),p[5])){"توقيع ملف الحضور غير موثق"}
+  val j=org.json.JSONObject(identity.decryptGrant(ownerKey,p[2],p[3],p[4],p[0]))
+  val issued=j.getLong("issued");val expiration=j.getLong("expires");val opened=j.getLong("opened")
+  require(j.getString("request")==q[6]&&j.getString("recipient")==a.id&&j.getString("group")==a.groupId&&
+   j.getLong("revision")==binding.revision&&j.getString("lecture")==q[3]&&expiration==q[5].toLongOrNull()&&now()<expiration&&issued in opened until expiration){"ملف المزامنة لا يطابق الطلب أو انتهت صلاحيته"}
+  val sessionId=j.getString("session")
+  val lectureId=j.getString("lecture")
+  attendanceLecture(a,lectureId)
+  val rows=j.getJSONArray("rows")
+  require(rows.length() in 1..5000&&sessionId.isNotBlank())
+  val session=d.attendanceSession(sessionId)
+  val previous=d.latestAttendanceSync(a.id,sessionId)
+  val digest=fingerprint(java.util.Base64.getEncoder().encodeToString(j.toString().toByteArray(Charsets.UTF_8)))
+  if(previous!=null){
+   if(previous.createdAt==issued&&previous.reason==digest)return@tx rows.length()
+   require(issued>previous.createdAt){"ملف المزامنة قديم أو متعارض"}
+  }
+  if(session==null){
+   require(previous==null&&d.attendanceSessions(requireNotNull(d.lecture(lectureId)).logicalId).isEmpty()){"يوجد سجل حضور محلي؛ يلزم مراجعته أولًا"}
+   d.attendanceSession(AttendanceSession(sessionId,lectureId,opened,AttendanceRules.CLOSED))
+  }else require(previous!=null&&session.lectureId==lectureId&&session.createdAt==opened&&session.status==AttendanceRules.CLOSED){"الحضور المحلي يتعارض مع النسخة الموقعة"}
+  val studentIds=mutableSetOf<String>()
+  val userIds=mutableSetOf<String>()
+  val original=d.attendanceRecords(sessionId).associateBy{it.studentId}
+  val newRows=ArrayList<AttendanceRecord>()
+  val occupied=d.students(a.groupId).associateBy{StudentReviewRules.idKey(it.universityId)}
+  for(i in 0 until rows.length()){
+   val row=rows.getJSONObject(i)
+   val studentId=row.getString("id");val uid=row.getString("user");val status=row.getString("status")
+   val name=Rules.name(row.getString("name"));val number=Rules.universityId(row.getString("number"))
+   val scope=row.getString("scope")
+   require(studentId.isNotBlank()&&uid.isNotBlank()&&studentIds.add(studentId)&&userIds.add(uid)&&
+    status in AttendanceRules.finalStates&&scope in setOf(StudentEligibility.GROUP_REGULAR,StudentEligibility.SUBJECT_ONLY)){"بيانات سجل الحضور غير صالحة"}
+   val local=d.student(studentId)
+   if(local==null){
+    require(occupied[StudentReviewRules.idKey(number)]==null&&d.user(uid)==null){"هوية طالب متعارضة؛ راجع بيانات المجموعة"}
+    d.user(User(uid,a.groupId,name,Rules.STUDENT,null,false,issued))
+    d.student(Student(studentId,uid,a.groupId,name,number,false,scope))
+   }else require(local.groupId==a.groupId&&local.userId==uid&&local.universityId==number&&local.enrollmentScope==scope){"هوية طالب متعارضة؛ راجع بيانات المجموعة"}
+   val existing=original[studentId]
+   if(existing==null)newRows.add(AttendanceRecord(id(),sessionId,studentId,status,issued))
+   else d.updateAttendanceRecord(existing.copy(status=status,createdAt=issued))
+  }
+  require(previous==null||studentIds==original.keys){"تغيرت قائمة الجلسة؛ يلزم مراجعتها"}
+  if(newRows.isNotEmpty())d.attendanceRecords(newRows)
+  d.audit(AuditLog(id(),a.id,"IMPORT_ATTENDANCE_SYNC",sessionId,digest,issued))
+  rows.length()
  }
  internal fun attendanceArchive(filter:String):List<AttendanceArchiveEntry> =tx{
   val a=current()

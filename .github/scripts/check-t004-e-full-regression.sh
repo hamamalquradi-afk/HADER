@@ -65,7 +65,7 @@ test -s "$testapk"
 
 tools="$ANDROID_HOME/build-tools/35.0.0"
 "$tools/aapt" dump badging "$apk" > draft-qa/apk-badging.txt
-grep -F "package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" draft-qa/apk-badging.txt
+grep -F "package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" draft-qa/apk-badging.txt
 grep -Fx "sdkVersion:'26'" draft-qa/apk-badging.txt
 grep -Fx "targetSdkVersion:'35'" draft-qa/apk-badging.txt
 if grep -Fq 'android.permission.INTERNET' draft-qa/apk-badging.txt; then exit 1; fi

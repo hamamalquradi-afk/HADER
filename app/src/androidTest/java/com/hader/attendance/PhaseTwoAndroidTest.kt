@@ -62,6 +62,20 @@ class PhaseTwoAndroidTest {
   val report=owner.attendanceReport(lecture.id,owner.actor()!!.id,AttendanceRules.EXCUSED,"00008")
   assertEquals(absent.id,report.rows.single().student.id)
   assertTrue(String(AttendanceReportExport.csv(report),Charsets.UTF_8).contains("00008"))
+  val (_,teacherKey)=other()
+  val teacherService=Administration(extraDbs.last(),teacherKey,clock)
+  val teacherChallenge=owner.issueDeviceLink(teacher.userId,false)
+  val teacherProof=teacherService.proof(teacherChallenge)
+  val teacherGrant=owner.approveDeviceLink(teacher.userId,teacherProof,false)
+  teacherService.acceptGrant(teacherGrant,teacherChallenge.split("|")[2],owner.ownerFingerprint(),teacherChallenge)
+  assertTrue(teacherService.attendanceView(lecture.id).rows.isEmpty())
+  val sync=teacherService.requestAttendanceSync(lecture.id)
+  assertThrows(IllegalArgumentException::class.java){owner.exportAttendanceSync(session.id,sync+"x")}
+  val file=owner.exportAttendanceSync(session.id,sync)
+  assertThrows(IllegalArgumentException::class.java){teacherService.importAttendanceSync(file+"x",sync)}
+  assertEquals(2,teacherService.importAttendanceSync(file,sync))
+  assertEquals(2,teacherService.importAttendanceSync(file,sync))
+  assertEquals(AttendanceRules.EXCUSED,teacherService.attendanceView(lecture.id).rows.single{it.student.id==absent.id}.record.status)
   val revoke=owner.revokeDevice(student.userId)
   assertThrows(IllegalArgumentException::class.java){studentService.applyMyDeviceRevocation(revoke+"x")}
   studentService.applyMyDeviceRevocation(revoke)
@@ -119,7 +133,7 @@ class PhaseTwoAndroidTest {
    val original=Administration(source,key)
    val actor=original.createGroup("Synthetic backup group","Owner")
    original.addStudent("طالب نسخ تجريبي","00050")
-   val data=DatabaseBackup.snapshot(testContext,source){original.authorizeBackup(actor.id)}
+   val data=DatabaseBackup.snapshot(testContext,source){original.authorizeOwner(actor.id)}
    val encrypted=DatabaseBackup.encrypt(data,pass,key)
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),pass,foreignKey)}
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),"wrong passphrase value".toCharArray(),key)}
