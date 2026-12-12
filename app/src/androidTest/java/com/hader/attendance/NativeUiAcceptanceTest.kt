@@ -78,12 +78,11 @@ class NativeUiAcceptanceTest {
  private fun openPdfPicker(name:String,action:String="حفظ قالب PDF للطلاب"){
   click(action)
   waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
-  // On stock Oreo DocumentsUI, its root toolbar title is set only at the top level.
-  // Reopening the root already shown can push a duplicate entry onto the system stack.
-  if(android.os.Build.VERSION.SDK_INT==26)waitNode{n->
-   n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled
-  }
-  val alreadyAtDownloads=android.os.Build.VERSION.SDK_INT==26&&nodes(automation.rootInActiveWindow).any{n->
+  // Wait for the actual CREATE_DOCUMENT form, not an early window event.
+  // Do not reopen the Downloads root if it is already selected (all API levels).
+  waitNode{n->n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled&&
+   n.packageName?.toString()?.contains("documentsui",true)==true}
+  val alreadyAtDownloads=nodes(automation.rootInActiveWindow).any{n->
    n.isVisibleToUser&&n.text?.toString()?.equals("Downloads",true)==true&&
     generateSequence(n){it.parent}.take(7).any{it.className=="android.widget.Toolbar"||
      it.viewIdResourceName?.endsWith(":id/toolbar")==true}
@@ -112,26 +111,63 @@ class NativeUiAcceptanceTest {
   waitNode{n->n.className=="android.widget.EditText"&&n.isVisibleToUser&&n.isEnabled&&
    nodes(automation.rootInActiveWindow).none{it.viewIdResourceName?.endsWith(":id/roots_list")==true&&it.isVisibleToUser}}
   enter(0,name)
+  waitNode{n->n.className=="android.widget.EditText"&&n.text?.toString()==name&&n.isVisibleToUser}
+ }
+ private fun pickerState(expectedScreen:String,expectedDetail:String):String{
+  val root=automation.rootInActiveWindow
+  val ui=nodes(root)
+  val info=automation.serviceInfo
+  val windows=if(info.flags and android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS!=0)
+   automation.windows.joinToString(","){w->"${w.type}:${w.isActive}:${w.isFocused}"} else "unavailable"
+  var resumed=false
+  inst.runOnMainSync{resumed=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).any{it is MainActivity}}
+  // Synthetic diagnostics only: no arbitrary node text, filenames or student values.
+  return "pkg=${root?.packageName} class=${root?.className} resumed=$resumed windows=$windows "+
+   "drawer=${ui.any{it.isVisibleToUser&&it.viewIdResourceName?.endsWith(":id/roots_list")==true}} "+
+   "edit=${ui.any{it.isVisibleToUser&&it.className=="android.widget.EditText"}} "+
+   "screen=${ui.any{it.text?.toString()==expectedScreen}} detail=${ui.any{it.text?.toString()==expectedDetail}}"
  }
  private fun dismissPdfPicker(expectedScreen:String="إدارة الطلاب",expectedDetail:String="عدد النتائج: 1"){
-  val now=android.os.SystemClock.elapsedRealtime()
-  val deadline=now+15000
+  val service=automation.serviceInfo
+  val oldFlags=service.flags
+  service.flags=oldFlags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+  automation.serviceInfo=service
+  val deadline=android.os.SystemClock.elapsedRealtime()+20000
   var sent=0
-  var nextBackAt=now
-  while(android.os.SystemClock.elapsedRealtime()<deadline){
-   val root=automation.rootInActiveWindow
-   val ui=nodes(root)
-   if(ui.any{it.text?.toString()==expectedScreen}&&ui.any{it.text?.toString()==expectedDetail})return
-   val elapsed=android.os.SystemClock.elapsedRealtime()
-   if(elapsed>=nextBackAt&&sent<3&&root?.packageName?.toString()?.contains("documentsui",true)==true){
-    assertTrue("DocumentsUI back action was not delivered",
-     automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-    sent++
-    nextBackAt=elapsed+1250
+  var last=""
+  try{
+   while(android.os.SystemClock.elapsedRealtime()<deadline){
+    val root=automation.rootInActiveWindow
+    val ui=nodes(root)
+    if(root?.packageName?.toString()==inst.targetContext.packageName&&
+     ui.any{it.text?.toString()==expectedScreen}&&ui.any{it.text?.toString()==expectedDetail}){
+     android.util.Log.i("HADER-QA-PICKER","cancel returned; back actions=$sent")
+     return
+    }
+    val state=pickerState(expectedScreen,expectedDetail)
+    if(state!=last){android.util.Log.i("HADER-QA-PICKER",state);last=state}
+    val ime=automation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD&&it.isActive}
+    val picker=root?.packageName?.toString()?.contains("documentsui",true)==true
+    // Do not send Back to HADER: a late extra Back would pop the student route.
+    // Input keyevent is synchronous; unlike global accessibility Back on API35
+    // it follows the same system key path used by the other navigation tests.
+    if(sent<4&&(picker||(ime&&root?.packageName?.toString()!=inst.targetContext.packageName))){
+     val now=android.os.SystemClock.uptimeMillis()
+     assertTrue("DocumentsUI Back down failed",automation.injectInputEvent(android.view.KeyEvent(now,now,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_BACK,0),true))
+     assertTrue("DocumentsUI Back up failed",automation.injectInputEvent(android.view.KeyEvent(now,android.os.SystemClock.uptimeMillis(),android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_BACK,0),true))
+     sent++
+     android.util.Log.i("HADER-QA-PICKER","cancel Back $sent")
+     // Let the current window transition finish before observing another Back.
+     try{automation.waitForIdle(300,3000)}catch(_:java.util.concurrent.TimeoutException){android.util.Log.i("HADER-QA-PICKER","window did not become idle; re-observe")}
+    }
+    android.os.SystemClock.sleep(200)
    }
-   android.os.SystemClock.sleep(120)
+   throw AssertionError("PDF cancellation did not return to expected screen; back actions=$sent; "+pickerState(expectedScreen,expectedDetail))
+  }finally{
+   val restored=automation.serviceInfo
+   restored.flags=oldFlags
+   automation.serviceInfo=restored
   }
-  throw AssertionError("PDF cancellation did not return to the student screen; back actions="+sent)
  }
  private fun saveAndInspectPdf(name:String){
   assertTrue(readQaDownload(name).isEmpty())
@@ -257,6 +293,7 @@ class NativeUiAcceptanceTest {
    openPdfPicker("hader-qa-template-cancel.pdf")
    dismissPdfPicker()
    text("إدارة الطلاب");text("عدد النتائج: 1")
+   waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
    saveAndInspectPdf("hader-qa-template-repeat.pdf")
    // SAF cancellation: no file selected, no import preview or DB write.
