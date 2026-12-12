@@ -30,6 +30,9 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   d.user(u);d.binding(DeviceBinding(id(),u.id,identity.publicKey,1,now()));audit(u,"CREATE_GROUP",g.id)
   u
  }
+ internal fun authorizeBackup(expectedActor:String){
+  require(owner().id==expectedActor){"تغير حساب المندوب"}
+ }
  fun studentCount():Int{val a=requireAccess("STUDENTS");return d.studentCount(a.groupId)}
  fun boundUsers():Set<String>{val a=requireAccess("STUDENTS");return d.activeBindingUsers(a.groupId).toSet()}
  fun importHistory():List<ImportBatch>{val a=owner();return d.importBatches(a.groupId)}
@@ -205,6 +208,55 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(record.status==AttendanceRules.PENDING){"سجل حضور الطالب موجود"}
   d.updateAttendanceRecord(record.copy(status=AttendanceRules.status(session.createdAt,time),createdAt=time))
   audit(a,"ACCEPT_ATTENDANCE_PROOF",record.id)
+ }
+ internal fun attendanceReceipt(sessionId:String,studentId:String):String=tx{
+  val a=owner()
+  val session=requireNotNull(d.attendanceSession(sessionId))
+  attendanceLecture(a,session.lectureId)
+  val st=ownedStudent(a,studentId)
+  val binding=requireNotNull(d.binding(st.userId))
+  val row=requireNotNull(d.attendanceRecord(sessionId,studentId))
+  require(st.active&&binding.active&&row.status in AttendanceRules.finalStates){"لا توجد حالة مسجلة لجهاز نشط"}
+  val message=listOf("HADER-ATTEND-RECEIPT-v1",a.groupId,st.id,binding.revision,sessionId,session.lectureId,row.status,now()).joinToString("|")
+  message+"|"+identity.sign(message)
+ }
+ internal fun importAttendanceReceipt(value:String)=tx{
+  val a=current();require(a.role==Rules.STUDENT)
+  val p=value.trim().also{require(it.length in 1..1400)}.split("|")
+  val student=requireNotNull(d.studentForUser(a.id));val binding=requireNotNull(d.binding(a.id))
+  require(p.size==9&&p[0]=="HADER-ATTEND-RECEIPT-v1"&&p[1]==a.groupId&&p[2]==student.id&&p[3].toLongOrNull()==binding.revision&&
+   p[6] in AttendanceRules.finalStates&&p[4].isNotBlank()){"إيصال الحضور لا يخص هذا الحساب أو الجهاز"}
+  val time=requireNotNull(p[7].toLongOrNull())
+  require(time>0&&time<=now()+120_000L){"وقت إيصال الحضور غير صالح"}
+  val ownerKey=requireNotNull(d.group(a.groupId)).ownerKey
+  require(DeviceIdentity.verify(ownerKey,p.take(8).joinToString("|"),p[8])){"إيصال الحضور غير موثق"}
+  val lecture=requireNotNull(d.lecture(p[5])){"المحاضرة غير متاحة في الجدول المحلي"}
+  val schedule=requireNotNull(d.schedule(lecture.scheduleId))
+  termFor(a,schedule.termId)
+  require(lecture.eventType=="LECTURE"&&lecture.status!="CANCELLED"&&schedule.status in setOf("APPROVED","SUPERSEDED"))
+  val session=d.attendanceSession(p[4])
+  if(session==null)d.attendanceSession(AttendanceSession(p[4],lecture.id,time,AttendanceRules.CLOSED))
+  else require(session.lectureId==lecture.id)
+  val previous=d.attendanceRecord(p[4],student.id)
+  if(previous==null)d.attendanceRecords(listOf(AttendanceRecord(id(),p[4],student.id,p[6],time)))
+  else{
+   require(time>previous.createdAt||time==previous.createdAt&&previous.status==p[6]){"الإيصال قديم أو متعارض"}
+   if(time>previous.createdAt)d.updateAttendanceRecord(previous.copy(status=p[6],createdAt=time))
+  }
+ }
+ internal fun attendanceArchive(filter:String):List<AttendanceArchiveEntry> =tx{
+  val a=current()
+  val student=if(a.role==Rules.STUDENT)requireNotNull(d.studentForUser(a.id))else null
+  d.attendanceSessionsForGroup(a.groupId).mapNotNull{session->
+   if(session.status!=AttendanceRules.CLOSED)return@mapNotNull null
+   val lecture=d.lecture(session.lectureId)?:return@mapNotNull null
+   val label=lecture.subjectLabelSnapshot?:d.subject(lecture.subjectId)?.name?:return@mapNotNull null
+   if(!Rules.matches(label,lecture.date,filter))return@mapNotNull null
+   if(student!=null){
+    val status=d.attendanceRecord(session.id,student.id)?.status?:return@mapNotNull null
+    AttendanceArchiveEntry(lecture,label,session,status)
+   }else if(canManageAttendance(lecture.id))AttendanceArchiveEntry(lecture,label,session)else null
+  }
  }
  internal fun reviseAttendance(sessionId:String,studentId:String,status:String,reason:String)=tx{
   val a=current();val session=requireNotNull(d.attendanceSession(sessionId))
@@ -560,7 +612,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    if(kind==DraftKind.TEACHERS)teachers else activeTeachers,subjects,s,s?.let{d.lectures(it.id).sortedBy{l->l.id}}?:emptyList(),
    if(kind==DraftKind.TIMETABLE&&a.role==Rules.OWNER)teachers else activeTeachers,
    if(kind==DraftKind.TIMETABLE&&a.role==Rules.OWNER)termSubjects.map{CatalogRef(it.id,it.name,it.teacherId)}.sortedBy{it.id} else subjects,
-   if(kind==DraftKind.TIMETABLE)subjects.associate{ref->ref.id to d.subjectTeachers(ref.id).filter{it.validUntil==null}.map{it.teacherId}.toSet()} else emptyMap(),kind==DraftKind.TIMETABLE&&a.role==Rules.OWNER)
+   if(kind==DraftKind.TIMETABLE)subjects.associate{ref->ref.id to d.subjectTeachers(ref.id).filter{it.validUntil==null}.map{it.teacherId}.toSet()} else emptyMap(),kind==DraftKind.TIMETABLE&&a.role==Rules.OWNER,
+   if(kind==DraftKind.TIMETABLE&&a.role==Rules.OWNER)d.rooms(a.groupId).filter{it.active}.map{CatalogRef(it.id,it.labelKey)}.sortedBy{it.id} else emptyList())
 
  }
  internal fun prepareCatalogMapping(input:java.io.InputStream,format:String,kind:DraftKind,termId:String?=null,scheduleId:String?=null):CatalogMappingDraft=tx{
@@ -595,13 +648,14 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   for((subject,teacher) in proposal.additionalLinks)setAdditionalTeacher(subjectIds.getValue(subject),teacherIds.getValue(teacher),true)
   val updated=catalogContext(DraftKind.TIMETABLE,termId,context.schedule?.id)
   require(updated.scope.actorId==a.id)
-  commitCatalogReview(review.copy(draft=review.draft.copy(context=updated)))
+  commitCatalogReview(review.copy(draft=review.draft.copy(context=updated)),allowJoint=true)
  }
- internal fun commitCatalogReview(review:CatalogReview)=tx{
+ internal fun commitCatalogReview(review:CatalogReview):Int=commitCatalogReview(review,allowJoint=false)
+ private fun commitCatalogReview(review:CatalogReview,allowJoint:Boolean):Int=tx{
   val original=review.draft.context;val kind=review.draft.kind
   val current=catalogContext(kind,original.termId,original.schedule?.id)
   require(current==original){"تغير الحساب أو البيانات؛ أعد المعاينة"}
-  val plan=review.plan()
+  val plan=review.plan(allowJoint)
   val a=requireAccess(catalogPermission(kind))
   if(kind==DraftKind.TEACHERS){
    val all=d.teachers(a.groupId).map{Rules.normalized(it.name)}.toSet()
@@ -613,7 +667,20 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }
   val source=requireNotNull(review.source)
   // Existing domain methods run inside the enclosing transaction. No approval call.
-  val items=plan.map{row->
+  val items=if(kind==DraftKind.TIMETABLE&&allowJoint){
+   require(a.role==Rules.OWNER)
+   plan.groupBy{it.fields-"teacher"}.values.flatMap{rows->
+    val first=rows.first()
+    val lecture=putLecture(requireNotNull(original.schedule).id,null,requireNotNull(first.subjectId),
+     LocalDate.parse(first.fields.getValue("date")),Rules.minute(first.fields.getValue("start")),Rules.minute(first.fields.getValue("end")),
+     first.fields.getValue("room"),"SCHEDULED",requireNotNull(first.teacherId))
+    if(rows.size>1){
+     val room=original.activeRooms.single{it.name==first.fields.getValue("room")}
+     configureAcademicAssignments(a.id,lecture.id,rows.map{AcademicAssignmentChoice(requireNotNull(it.teacherId),room.id,null)},"LECTURE")
+    }
+    rows.map{importedItem(it.sourceRow,lecture=lecture.id)}
+   }
+  }else plan.map{row->
    when(kind){
     DraftKind.TEACHERS->importedItem(row.sourceRow,teacher=addTeacher(row.fields.getValue("teacher")).id)
     DraftKind.SUBJECTS->importedItem(row.sourceRow,subject=addSubject(requireNotNull(original.termId),requireNotNull(row.teacherId),row.fields.getValue("subject")).id)
@@ -971,7 +1038,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val old=d.binding(u.id);require(old==null||allowReplacement){"يلزم اعتماد تغيير الجهاز"}
   if(c.nonce.startsWith("v6.link.")||c.nonce.startsWith("v6.replace.")){
    require(allowReplacement==c.nonce.startsWith("v6.replace.")&&allowReplacement==(old!=null)&&
-    c.nonce.split('.').getOrNull(2)?.toLongOrNull()==(old?.revision?:0)){"تغير ارتباط الجهاز؛ أنشئ تحديًا جديدًا"}
+    c.nonce.split('.').getOrNull(2)?.toLongOrNull()==(old?.revision?:0L)){"تغير ارتباط الجهاز؛ أنشئ تحديًا جديدًا"}
    require(old?.publicKey!=key){"الجهاز البديل يجب أن يستخدم هوية جهاز مختلفة"}
   }
   val revision=(old?.revision?:0)+1
@@ -1015,7 +1082,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val issued=challenge(userId)
   // V6 supports both student scopes and preserves assignment and historical data.
   val operation=if(replace)"replace" else "link"
-  val c=issued.copy(nonce="v6."+operation+"."+(previous?.revision?:0)+"."+issued.nonce)
+  val c=issued.copy(nonce="v6."+operation+"."+(previous?.revision?:0L)+"."+issued.nonce)
   d.updateChallenge(c)
   listOf(a.groupId,c.userId,c.id,c.nonce,"CATALOG-v6",c.expiresAt).joinToString("|")
  }

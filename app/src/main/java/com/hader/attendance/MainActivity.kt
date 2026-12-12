@@ -20,6 +20,9 @@ import java.util.concurrent.Executors
 
 class MainActivity:Activity(){
  private val worker=Executors.newSingleThreadExecutor()
+ private val bluetoothController=lazy{BluetoothAttendance(this,worker)}
+ private val bluetoothAttendance by bluetoothController
+ private var pendingBluetoothPermission:(()->Unit)?=null
  private lateinit var service:Administration
  private lateinit var db:HaderDatabase
  private lateinit var root:LinearLayout
@@ -159,6 +162,7 @@ class MainActivity:Activity(){
    Page.SUBJECT_TEACHERS->subjectTeachers(requireNotNull(r.term),requireNotNull(r.id))
    Page.ROOMS->rooms()
    Page.ATTENDANCE->attendance(requireNotNull(r.id),r.query)
+   Page.ATTENDANCE_ARCHIVE->attendanceArchive(r.query)
    Page.IMPORT_PREVIEW->students()
   }
  }
@@ -166,7 +170,7 @@ class MainActivity:Activity(){
   if(u==null)return r.page==Page.HOME||r.page==Page.JOIN
   if(r.term!=null&&service.terms().none{it.id==r.term})return false
   return when(r.page){
-   Page.HOME,Page.TODAY,Page.WEEK->true
+   Page.HOME,Page.TODAY,Page.WEEK,Page.ATTENDANCE_ARCHIVE->true
    Page.ATTENDANCE->r.id?.let(service::canManageAttendance)==true
    Page.JOIN,Page.IMPORT_PREVIEW->false
    Page.TERMS,Page.ADMINS,Page.AUDIT,Page.IMPORT_HISTORY,Page.SUBGROUPS,Page.SUBGROUP_MEMBERS,Page.SUBJECT_MEMBERS,Page.SUBJECT_TEACHERS,Page.ROOMS->u.role==Rules.OWNER
@@ -210,7 +214,7 @@ class MainActivity:Activity(){
   val f=IntentFilter().apply{addAction(Intent.ACTION_DATE_CHANGED);addAction(Intent.ACTION_TIME_CHANGED);addAction(Intent.ACTION_TIMEZONE_CHANGED)}
   if(Build.VERSION.SDK_INT>=33)registerReceiver(clockReceiver,f,Context.RECEIVER_NOT_EXPORTED)else registerReceiver(clockReceiver,f)
  }
- override fun onStop(){if(Build.VERSION.SDK_INT>=33)unregisterPlatformBack();unregisterReceiver(clockReceiver);super.onStop()}
+ override fun onStop(){if(bluetoothController.isInitialized())bluetoothAttendance.close();if(Build.VERSION.SDK_INT>=33)unregisterPlatformBack();unregisterReceiver(clockReceiver);super.onStop()}
  override fun onResume(){super.onResume();refreshTemporal()}
  private fun refreshTemporal(){
   val t=LocalDate.now().toString()+"|"+java.time.ZoneId.systemDefault().id
@@ -219,6 +223,7 @@ class MainActivity:Activity(){
  override fun onDestroy(){activeFormDialog?.dismiss();lectureStepDialog?.dismiss();studentDraftReader=null;pendingStudentDraft=null;lectureDraftReader=null;activeLectureDraft=null;pendingLectureDraft=null;worker.execute{if(::db.isInitialized)db.close()};worker.shutdown();super.onDestroy()}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun screen(title:String,route:Route){
+  if(bluetoothController.isInitialized()&&navigation.current.route.page==Page.ATTENDANCE&&route.page!=Page.ATTENDANCE)bluetoothAttendance.close()
   activeLectureDraft=null;lectureDraftReader=null
   activeImportErrorPreview=null
   subjectReviewControl=null
@@ -313,6 +318,7 @@ class MainActivity:Activity(){
   if(u==null){
    button("إنشاء مجموعة دراسية جديدة"){form("إنشاء مجموعة",listOf("اسم المجموعة" to "","اسم المندوب" to "")){v->work({service.createGroup(v[0],v[1])}){home()}}}
    button("الانضمام إلى مجموعة موجودة"){join()}
+   button("استعادة نسخة المندوب"){chooseDatabaseBackup(true)}
   }else{
    note("المجموعة: "+g+"\nالحساب: "+u.name+"\n"+when(u.role){Rules.OWNER->"المندوب الرئيسي";Rules.DEPUTY->"مسؤول مفوض";Rules.STUDENT->"طالب";else->"دكتور"})
    note("الفصل النشط: "+(t?.name?:"غير محدد")+"\nالتاريخ: "+LocalDate.now())
@@ -327,6 +333,7 @@ class MainActivity:Activity(){
     button("إعدادات البرنامج والمستوى"){work({service.groupConfiguration()}){g->
      form("إعدادات المجموعة",listOf("البرنامج" to g.program.orEmpty(),"المستوى" to g.level.orEmpty())){v->work({service.setGroupConfiguration(v[0],v[1])}){home()}}
     }}
+    button("نسخ احتياطي واستعادة"){choose("بيانات حاضر",listOf("حفظ نسخة مشفّرة","استعادة نسخة المندوب")){i->chooseDatabaseBackup(i==1)}}
     button("الإعدادات وبصمة المندوب"){work({service.ownerFingerprint()}){showText("بصمة المندوب — تحقق منها مباشرة",it)}}
     FridayReminder.schedule(this)
     if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("asked",false)){
@@ -335,11 +342,16 @@ class MainActivity:Activity(){
    }
    if(u.role==Rules.STUDENT){
     button("بياناتي وحالة الجهاز"){work({service.myStudent() to service.bindingStatus(u.id)}){(s,b)->showText("بياناتي",(s?.name?:"")+"\n"+(s?.universityId?:"")+"\n"+if(b)"الجهاز مرتبط محليًا" else "غير مرتبط")}}
+    button("إثبات الحضور عبر البلوتوث"){findBluetoothAttendance()}
     button("تقديم إثبات حضور"){readExchange("تحدي الحضور"){value->
      work({service.respondToAttendance(value)}){showExchange("قدّم الإثبات للمندوب لتسجيل الحضور",it)}
     }}
    }
    if(u.role==Rules.TEACHER)button("المواد المرتبطة بي"){subjects()}
+   if(u.role!=Rules.DEPUTY||Rules.ATTENDANCE in grants)button("سجل الحضور والتقارير"){attendanceArchive()}
+   if(u.role==Rules.STUDENT)button("استلام إيصال الحضور"){readExchange("الإيصال الموقّع"){token->
+    work({service.importAttendanceReceipt(token)}){attendanceArchive()}
+   }}
    button("محاضرات اليوم"){viewSchedule(true)};button("الجدول الأسبوعي"){viewSchedule(false)}
    if(u.role!=Rules.OWNER){
     button("استلام إلغاء ارتباط الجهاز"){readExchange("إلغاء ارتباط الجهاز"){value->
@@ -347,6 +359,56 @@ class MainActivity:Activity(){
     }}
     note("بيانات التسجيل لقطة أولية؛ يمكن تطبيق إشعار إلغاء موقّع على هذا الجهاز.")
    }
+  }
+ }
+ private data class DatabaseBackupRequest(val actor:String?,val restore:Boolean)
+ private var pendingDatabaseBackup:DatabaseBackupRequest?=null
+ private fun chooseDatabaseBackup(restore:Boolean){
+  val request=DatabaseBackupRequest(actorId,restore)
+  val intent=Intent(if(restore)Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply{
+   type=if(restore)"*/*" else "application/octet-stream"
+   addCategory(Intent.CATEGORY_OPENABLE)
+   if(!restore)putExtra(Intent.EXTRA_TITLE,"HADER-backup.hader")
+  }
+  pendingDatabaseBackup=request
+  try{startActivityForResult(intent,71)}catch(e:Exception){pendingDatabaseBackup=null;error(e)}
+ }
+ private fun databaseBackupPassword(request:DatabaseBackupRequest,uri:android.net.Uri){
+  val pass=EditText(this).apply{
+   inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+   hint="12 حرفًا على الأقل"
+   isSaveEnabled=false
+  }
+  val dialog=AlertDialog.Builder(this).setTitle(if(request.restore)"استعادة نسخة مشفّرة" else "احفظ كلمة مرور النسخة")
+   .setMessage(if(request.restore)"تُستعاد نسخة موقّعة من هوية المندوب على هذا التثبيت. تُحتفظ قاعدة البيانات الحالية على الجهاز." else "تحتوي النسخة على بيانات المجموعة. يمكن استعادتها بهوية هذا التثبيت وكلمة المرور.")
+   .setView(pass).setPositiveButton(if(request.restore)"استعادة" else "حفظ",null).setNegativeButton("إلغاء",null).create()
+  dialog.show()
+  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+   if(busy)return@setOnClickListener
+   val value=pass.text
+   if(value.length !in 12..256){pass.error="أدخل كلمة مرور من 12 إلى 256 حرفًا";return@setOnClickListener}
+   val password=CharArray(value.length){value[it]}
+   value.clear()
+   dialog.dismiss()
+   work({
+    try{
+     val identity=DeviceIdentity()
+     if(request.restore){
+      if(request.actor!=null)service.authorizeBackup(request.actor) else require(service.actor()==null)
+      val bytes=requireNotNull(contentResolver.openInputStream(uri)){"تعذر فتح ملف النسخة"}.use{DatabaseBackup.decrypt(it,password,identity)}
+      val next=try{DatabaseBackup.stage(this,bytes,identity,request.actor)}finally{bytes.fill(0)}
+      val old=db
+      db=next
+      service=Administration(next,identity)
+      old.close()
+     }else{
+      val actor=requireNotNull(request.actor)
+      val snapshot=DatabaseBackup.snapshot(this,db){service.authorizeBackup(actor)}
+      val bytes=try{DatabaseBackup.encrypt(snapshot,password,identity)}finally{snapshot.fill(0)}
+      requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذر فتح وجهة النسخة"}.use{it.write(bytes)}
+     }
+    }finally{password.fill('\u0000')}
+   }){Toast.makeText(this,if(request.restore)"تمت استعادة النسخة" else "تم حفظ النسخة المشفرة",Toast.LENGTH_LONG).show();home()}
   }
  }
  private data class QrRequest(val route:Route,val actorId:String?,val receive:(String)->Unit)
@@ -522,6 +584,14 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==71){
+   val request=pendingDatabaseBackup
+   pendingDatabaseBackup=null
+   val uri=data?.data
+   if(resultCode==RESULT_OK&&request!=null&&uri?.scheme==android.content.ContentResolver.SCHEME_CONTENT&&request.actor==actorId&&navigation.current.route.page==Page.HOME)
+    databaseBackupPassword(request,uri)
+   return
+  }
   if(requestCode==70){
    val request=pendingAttendanceExport
    pendingAttendanceExport=null
@@ -909,10 +979,11 @@ class MainActivity:Activity(){
   button("تحديد الصفوف الصالحة"){renderCatalogReview(review.selectValid(),state)}
   button("إلغاء تحديد الجميع"){renderCatalogReview(review.clear(),state)}
   if(kind==DraftKind.TIMETABLE&&review.draft.context.scope.actorId==actorId&&review.draft.context.ownerCanPropose){
-   button("مراجعة إنشاء الدكاترة والمواد وربطها"){work({service.proposeTimetableCatalog(review)}){proposal->
+   button("مراجعة السجلات والتعيينات المقترحة"){work({service.proposeTimetableCatalog(review)}){proposal->
     if(!proposal.hasChanges){note("السجلات المطلوبة موجودة؛ استخدم تأكيد الاستيراد النهائي.");return@work}
     val items=proposal.teachers.map{"إضافة دكتور: "+it}+proposal.subjects.map{(subject,teacher)->"إضافة مادة: "+subject+" ← "+teacher}+
-     proposal.additionalLinks.map{(subject,teacher)->"ربط دكتور إضافي: "+subject+" ← "+teacher}
+     proposal.additionalLinks.map{(subject,teacher)->"ربط دكتور إضافي: "+subject+" ← "+teacher}+
+     proposal.jointLectures.map{"محاضرة مشتركة: "+it}
     val parent=requireNotNull(navigation.previous?.route)
     choose("راجع السجلات المقترحة ("+items.size+")",listOf("تأكيد إنشاء السجلات وحفظ المحاضرات")+items){i->
      if(i==0)confirm("حفظ السجلات المقترحة والصفوف المحددة في المسودة؟ يعتمد الجدول بخطوة مستقلة."){
@@ -1116,7 +1187,7 @@ class MainActivity:Activity(){
   button("إنشاء جدول الأسبوع القادم"){work({service.newSchedule(t,Rules.nextWeek(LocalDate.now()),false)}){schedules(t)}}
   button("نسخ الأسبوع السابق كمسودة"){work({service.newSchedule(t,Rules.nextWeek(LocalDate.now()),true)}){schedules(t)}}
   button("إنشاء جدول الأسبوع الحالي"){work({service.newSchedule(t,Rules.week(LocalDate.now()),false)}){schedules(t)}}
-  listRows(items.map{it.weekStart+" • v"+it.revision+" • "+it.status}){i->scheduleDetail(items[i])}
+  listRows(items.map{it.weekStart+" • الإصدار "+it.revision+" • "+scheduleStateLabel(it.status)}){i->scheduleDetail(items[i])}
  }
  private data class ScheduleState(val schedule:WeeklySchedule,val lectures:List<Lecture>,val subjects:List<Subject>,val approve:Boolean,val assignments:Map<String,List<LectureAssignment>>?)
  private fun scheduleDetail(s:WeeklySchedule):Unit=scheduleDetail(s.termId,s.id)
@@ -1124,7 +1195,7 @@ class MainActivity:Activity(){
   val s=requireNotNull(service.schedules(termId).firstOrNull{it.id==id}){"الجدول غير متاح"}
   ScheduleState(s,service.lectures(s.id),service.subjects(s.termId),service.canApproveSchedule(),if(service.actor()?.role==Rules.OWNER)service.academicDisplayRows(s.id)else null)
  }){(s,ls,ss,approve,assignments)->
-  screen("جدول "+s.weekStart,Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id));note(if(s.status=="DRAFT")"مسودة غير معتمدة" else s.status)
+  screen("جدول "+s.weekStart,Route(Page.SCHEDULE_DETAIL,term=s.termId,id=s.id));note(scheduleStateLabel(s.status))
   if(s.status!="DRAFT")note(scheduleApprovalNote(s))
   if(s.status=="APPROVED"&&approve)button("نسخ الجدول المعتمد للتعديل"){work({service.reviseApproved(s.id)}){scheduleDetail(it)}}
   if(s.status=="DRAFT"){button("إضافة محاضرة"){editLecture(s,null,ss)};if(approve)button("استيراد محاضرات المسودة"){catalogImport(DraftKind.TIMETABLE,s.termId,s.id)};if(approve)button("اعتماد الجدول"){confirm("اعتماد بعد فحص التعارض؟"){work({service.approve(s.id)}){schedules(s.termId)}}}}
@@ -1201,11 +1272,20 @@ class MainActivity:Activity(){
  }
  private fun scheduleSubjectLabel(s:WeeklySchedule?,l:Lecture,ss:List<Subject>):String =
   ScheduleHistory.subjectLabel(s?.status=="DRAFT",l.subjectLabelSnapshot,ss.find{it.id==l.subjectId}?.name)
+ private fun scheduleStateLabel(status:String)=when(status){
+  "APPROVED"->"معتمد"
+  "SUPERSEDED"->"استُبدل بإصدار أحدث"
+  else->"مسودة غير معتمدة"
+ }
  private fun scheduleApprovalNote(s:WeeklySchedule):String =
-  s.approvedAt?.let{"وقت الاعتماد: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}
+  s.approvedAt?.let{"وقت الاعتماد: "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT,java.util.Locale.forLanguageTag("ar")).format(java.util.Date(it))}
    ?:"وقت الاعتماد غير موثق؛ التسميات المحفوظة تعكس البيانات المتاحة عند حفظها أو ترحيلها"
  private fun time(m:Int)=String.format(java.util.Locale.ROOT,"%02d:%02d",m/60,m%60)
- private fun lectureText(l:Lecture)=l.date+" "+time(l.startMinute)+"–"+time(l.endMinute)+" "+l.room+" "+l.status
+ private fun lectureText(l:Lecture)=l.date+" "+time(l.startMinute)+"–"+time(l.endMinute)+" "+l.room+" "+when(l.status){
+  "CANCELLED"->"ملغاة"
+  "MAKEUP"->"تعويضية"
+  else->"مجدولة"
+ }
  private fun editLecture(s:WeeklySchedule,l:Lecture?,ss:List<Subject>){
   val actor=actorId?:return
   val route=navigation.current.route
@@ -1282,6 +1362,70 @@ class MainActivity:Activity(){
    .create()
   lectureStepDialog=dialog;dialog.show()
  }
+ private fun withAttendanceBluetooth(host:Boolean,action:()->Unit){
+  if(!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE)){
+   error(IllegalStateException("هذا الجهاز لا يدعم BLE؛ استخدم رمز QR"));return
+  }
+  val permissions=if(Build.VERSION.SDK_INT>=31)listOf(android.Manifest.permission.BLUETOOTH_CONNECT,
+   if(host)android.Manifest.permission.BLUETOOTH_ADVERTISE else android.Manifest.permission.BLUETOOTH_SCAN)
+   else if(host)emptyList() else listOf(android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION)
+  val missing=permissions.filter{checkSelfPermission(it)!=android.content.pm.PackageManager.PERMISSION_GRANTED}
+  if(missing.isEmpty()){action();return}
+  val route=navigation.current.route
+  val actor=actorId
+  pendingBluetoothPermission={if(route==navigation.current.route&&actor==actorId)action()}
+  requestPermissions(permissions.toTypedArray(),72)
+ }
+ override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+  super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+  if(requestCode!=72)return
+  val next=pendingBluetoothPermission
+  pendingBluetoothPermission=null
+  if(grantResults.isNotEmpty()&&grantResults.all{it==android.content.pm.PackageManager.PERMISSION_GRANTED})next?.invoke()
+  else Toast.makeText(this,"إذن البلوتوث غير متاح؛ استخدم رمز QR",Toast.LENGTH_LONG).show()
+ }
+ private fun hostBluetoothAttendance(sessionId:String){
+  val expectedActor=actorId
+  val route=navigation.current.route
+  withAttendanceBluetooth(true){
+   try{bluetoothAttendance.host(
+    issue={require(service.actor()?.id==expectedActor);service.attendanceChallenge(sessionId)},
+    accept={proof->require(service.actor()?.id==expectedActor);service.acceptAttendanceProof(sessionId,proof)},
+    events={message->if(route==navigation.current.route)Toast.makeText(this,message,Toast.LENGTH_SHORT).show()}
+   )}catch(e:Exception){bluetoothAttendance.close();error(e)}
+  }
+ }
+ @android.annotation.SuppressLint("MissingPermission")
+ private fun findBluetoothAttendance(){
+  val route=navigation.current.route
+  val actor=actorId
+  withAttendanceBluetooth(false){
+   Toast.makeText(this,"جارٍ البحث عن جلسة حضور قريبة",Toast.LENGTH_SHORT).show()
+   try{bluetoothAttendance.find(found={devices->
+    if(route!=navigation.current.route||actor!=actorId)return@find
+    if(devices.isEmpty()){error(IllegalStateException("لم تُعثر على جلسة قريبة؛ استخدم رمز QR"));return@find}
+    choose("اختر جهاز المندوب",devices.map{"جهاز قريب • "+it.address.takeLast(8)}){i->
+     try{bluetoothAttendance.submit(devices[i],{token->
+      require(service.actor()?.id==actor)
+      service.respondToAttendance(token)
+     }){ok->
+      if(route==navigation.current.route)Toast.makeText(this,
+       if(ok)"أكد جهاز المندوب تسجيل الحضور" else "تعذر إثبات الحضور؛ استخدم رمز QR أو اسأل المندوب",
+       Toast.LENGTH_LONG).show()
+     }}catch(e:Exception){bluetoothAttendance.close();error(e)}
+    }
+   },failed={error(IllegalStateException(it))})}catch(e:Exception){bluetoothAttendance.close();error(e)}
+  }
+ }
+ private fun attendanceArchive(query:String=""):Unit=work({service.attendanceArchive(query)}){rows->
+  screen("سجل الحضور",Route(Page.ATTENDANCE_ARCHIVE,query=query))
+  button("تصفية حسب المادة أو التاريخ"){form("بحث في سجل الحضور",listOf("اسم المادة أو التاريخ" to query)){attendanceArchive(it[0])}}
+  if(rows.isEmpty())note("لا توجد سجلات مطابقة")
+  listRows(rows.map{it.subject+" • "+it.lecture.date+(it.ownStatus?.let{status->" • "+attendanceStatusLabel(status)}?:"")}){i->
+   val row=rows[i]
+   if(row.ownStatus==null)attendance(row.lecture.id)
+  }
+ }
  private data class ScheduleAttendanceDisplay(val schedule:WeeklySchedule?,val lectures:List<Lecture>,val subjects:List<Subject>,val attendanceIds:Set<String>)
  private data class AttendanceExportRequest(val route:Route,val actor:String,val status:String?,val pdf:Boolean)
  private var pendingAttendanceExport:AttendanceExportRequest?=null
@@ -1315,6 +1459,8 @@ class MainActivity:Activity(){
   val open=session.status==AttendanceRules.OPEN
   note(if(open)"الجلسة مفتوحة" else "الجلسة مغلقة")
   if(open&&isOwner){
+   button("بدء الحضور عبر البلوتوث"){hostBluetoothAttendance(session.id)}
+   button("إيقاف الحضور عبر البلوتوث"){bluetoothAttendance.close();Toast.makeText(this,"توقف إعلان البلوتوث",Toast.LENGTH_SHORT).show()}
    button("عرض تحدي الحضور"){work({service.attendanceChallenge(session.id)}){showExchange("رمز حضور صالح لدقيقتين",it)}}
    button("قبول إثبات الحضور"){readExchange("إثبات الطالب"){value->
     work({service.acceptAttendanceProof(session.id,value)}){attendance(lectureId,query)}
@@ -1324,6 +1470,7 @@ class MainActivity:Activity(){
    chooseAttendanceExport(AttendanceRules.finalStates.getOrNull(i-1))
   }}
   if(open)button("إنهاء الجلسة"){confirm("إنهاء الجلسة وتسجيل الطلاب الذين لم يحضروا غائبين؟"){
+   bluetoothAttendance.close()
    work({service.closeAttendance(session.id)}){attendance(lectureId)}
   }}
   button("بحث في الحضور"){form("بحث",listOf("الاسم أو الرقم الجامعي" to query)){attendance(lectureId,it[0])}}
@@ -1334,12 +1481,17 @@ class MainActivity:Activity(){
     work({service.markManualAttendance(session.id,row.student.id)}){attendance(lectureId,query)}
    }
    if(!open){
-    val choices=AttendanceRules.finalStates.filter{it!=row.record.status&&(it!=AttendanceRules.EXCUSED||row.record.status==AttendanceRules.ABSENT)}
-    choose("إعادة التحقق من حضور "+row.student.name,choices.map(::attendanceStatusLabel)){n->
-     form("توثيق تعديل الحضور",listOf("سبب التعديل" to "")){v->
-      work({service.reviseAttendance(session.id,row.student.id,choices[n],v[0])}){attendance(lectureId,query)}
+    fun reviewRecord(){
+     val choices=AttendanceRules.finalStates.filter{it!=row.record.status&&(it!=AttendanceRules.EXCUSED||row.record.status==AttendanceRules.ABSENT)}
+     choose("إعادة التحقق من حضور "+row.student.name,choices.map(::attendanceStatusLabel)){n->
+      form("توثيق تعديل الحضور",listOf("سبب التعديل" to "")){v->
+       work({service.reviseAttendance(session.id,row.student.id,choices[n],v[0])}){attendance(lectureId,query)}
+      }
      }
     }
+    if(isOwner)choose(row.student.name,listOf("إعادة التحقق","إصدار إيصال للطالب")){action->
+     if(action==0)reviewRecord() else work({service.attendanceReceipt(session.id,row.student.id)}){showExchange("إيصال الحضور الموقّع",it)}
+    }else reviewRecord()
    }
   }
  }

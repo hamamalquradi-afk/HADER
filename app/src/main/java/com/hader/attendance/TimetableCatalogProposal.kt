@@ -4,8 +4,9 @@ internal data class TimetableCatalogProposal(
  val teachers:List<String>,
  val subjects:List<Pair<String,String>>,
  val additionalLinks:List<Pair<String,String>>,
+ val jointLectures:List<String>,
 ){
- val hasChanges get()=teachers.isNotEmpty()||subjects.isNotEmpty()||additionalLinks.isNotEmpty()
+ val hasChanges get()=teachers.isNotEmpty()||subjects.isNotEmpty()||additionalLinks.isNotEmpty()||jointLectures.isNotEmpty()
 }
 
 internal object TimetableCatalogReview {
@@ -42,7 +43,15 @@ internal object TimetableCatalogReview {
   }
   require(newTeachers.groupBy(Rules::normalized).values.none{it.size>1}&&
    newSubjects.keys.groupBy(Rules::normalized).values.none{it.size>1}){"راجع الأسماء الجديدة المتشابهة في الصفوف المحددة"}
-  val proposal=TimetableCatalogProposal(newTeachers.toList(),newSubjects.toList(),links.toList())
+  val joint=chosen.groupBy{it.fields-"teacher"}.values.filter{it.size>1}.map{rows->
+   require(rows.size<=32&&rows.map{it.fields.getValue("teacher")}.distinct().size==rows.size){"صف مشترك مكرر أو عدد دكاترة كبير"}
+   val fields=rows.first().fields
+   val room=fields.getValue("room")
+   require(context.activeRooms.count{it.name==room}==1){"اختر قاعة نشطة ومعرّفة للمحاضرة المشتركة: "+room}
+   listOf(fields.getValue("subject"),fields.getValue("date"),fields.getValue("start"),room,
+    rows.joinToString("، "){it.fields.getValue("teacher")}).joinToString(" • ")
+  }
+  val proposal=TimetableCatalogProposal(newTeachers.toList(),newSubjects.toList(),links.toList(),joint)
   val virtualTeachers=context.teachers+proposal.teachers.mapIndexed{i,name->CatalogRef("proposal-teacher-"+i,name)}
   val byTeacher=virtualTeachers.associateBy{it.name.trim()}
   val virtualSubjects=context.subjects+proposal.subjects.mapIndexed{i,(name,teacher)->
@@ -55,7 +64,7 @@ internal object TimetableCatalogReview {
    projectedLinks[subjectId]=projectedLinks[subjectId].orEmpty()+byTeacher.getValue(teacher).id
   }
   val projected=context.copy(teachers=virtualTeachers,subjects=virtualSubjects,teacherLinks=projectedLinks)
-  review.copy(draft=review.draft.copy(context=projected)).plan()
+  review.copy(draft=review.draft.copy(context=projected)).plan(allowJoint=true)
   return proposal
  }
 }

@@ -20,3 +20,5 @@ internal object AttendanceRules {
 
 internal data class AttendanceEntry(val student:Student,val record:AttendanceRecord)
 internal data class AttendanceView(val lecture:Lecture,val session:AttendanceSession?,val rows:List<AttendanceEntry>)
+
+internal data class AttendanceArchiveEntry(val lecture:Lecture,val subject:String,val session:AttendanceSession,val ownStatus:String?=null)

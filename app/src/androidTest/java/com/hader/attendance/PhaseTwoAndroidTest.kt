@@ -51,6 +51,11 @@ class PhaseTwoAndroidTest {
   owner.acceptAttendanceProof(session.id,response)
   assertThrows(IllegalArgumentException::class.java){owner.acceptAttendanceProof(session.id,response)}
   owner.closeAttendance(session.id)
+  val receipt=owner.attendanceReceipt(session.id,student.id)
+  assertThrows(IllegalArgumentException::class.java){studentService.importAttendanceReceipt(receipt+"x")}
+  studentService.importAttendanceReceipt(receipt)
+  studentService.importAttendanceReceipt(receipt)
+  assertEquals(AttendanceRules.PRESENT,studentService.attendanceArchive("").single().ownStatus)
   assertEquals(mapOf(student.id to AttendanceRules.PRESENT,absent.id to AttendanceRules.ABSENT),
    owner.attendanceView(lecture.id).rows.associate{it.student.id to it.record.status})
   owner.reviseAttendance(session.id,absent.id,AttendanceRules.EXCUSED,"عذر موثق")
@@ -81,6 +86,58 @@ class PhaseTwoAndroidTest {
   assertEquals(2,svc.lectures(schedule.id).size)
   assertEquals(2,svc.assignedTeachers(svc.subjects(term.id).single().id).size)
   assertThrows(IllegalArgumentException::class.java){svc.commitTimetableCatalog(review,proposal)}
+ }
+ @Test fun consolidatedTimetableJointAssignmentsRequireExplicitConfirmation(){
+  val term=svc.createTerm("فصل تجريبي")
+  val day=Rules.week(LocalDate.now())
+  val schedule=svc.newSchedule(term.id,day,false)
+  svc.addRoom("قاعة مشتركة")
+  val csv="date,start,end,subject,teacher,room\n"+day+",08:00,09:00,مادة,محاضر أول,قاعة مشتركة\n"+
+   day+",08:00,09:00,مادة,محاضر ثان,قاعة مشتركة"
+  val review=svc.prepareCatalogReview(csv.byteInputStream(),"csv",DraftKind.TIMETABLE,term.id,schedule.id).toggle(2).toggle(3)
+  assertThrows(IllegalArgumentException::class.java){svc.commitCatalogReview(review)}
+  val proposal=svc.proposeTimetableCatalog(review)
+  assertEquals(1,proposal.jointLectures.size)
+  assertEquals(2,svc.commitTimetableCatalog(review,proposal))
+  val lecture=svc.lectures(schedule.id).single()
+  assertEquals(2,svc.academicDisplayRows(schedule.id).getValue(lecture.id).size)
+  svc.approve(schedule.id)
+  assertEquals("APPROVED",svc.schedules(term.id).single().status)
+ }
+
+ @Test fun consolidatedBackupAuthenticatesAndRestoresOnSameIdentity(){
+  val testName="qa-backup-"+java.util.UUID.randomUUID()+".db"
+  val prefName=testName+"-prefs"
+  val testContext=object:android.content.ContextWrapper(context){
+   override fun getSharedPreferences(name:String,mode:Int)=super.getSharedPreferences(prefName,mode)
+  }
+  val (_,foreignKey)=other()
+  val source=HaderDatabase.openNamed(testContext,testName)
+  var restored:HaderDatabase?=null
+  val pass="synthetic test passphrase".toCharArray()
+  try{
+   val original=Administration(source,key)
+   val actor=original.createGroup("Synthetic backup group","Owner")
+   original.addStudent("طالب نسخ تجريبي","00050")
+   val data=DatabaseBackup.snapshot(testContext,source){original.authorizeBackup(actor.id)}
+   val encrypted=DatabaseBackup.encrypt(data,pass,key)
+   assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),pass,foreignKey)}
+   assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),"wrong passphrase value".toCharArray(),key)}
+   val corrupted=encrypted.copyOf()
+   corrupted[corrupted.lastIndex]=(corrupted.last().toInt() xor 1).toByte()
+   assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(corrupted.inputStream(),pass,key)}
+   val verified=DatabaseBackup.decrypt(encrypted.inputStream(),pass,key)
+   assertArrayEquals(data,verified)
+   restored=DatabaseBackup.stage(testContext,verified,key,actor.id)
+   assertEquals("00050",Administration(restored,key).students().single().universityId)
+   assertEquals("00050",original.students().single().universityId)
+  }finally{
+   restored?.let{val name=it.openHelper.databaseName;it.close();if(name!=null)context.deleteDatabase(name)}
+   source.close()
+   context.deleteDatabase(testName)
+   context.deleteSharedPreferences(prefName)
+   pass.fill('\u0000')
+  }
  }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}

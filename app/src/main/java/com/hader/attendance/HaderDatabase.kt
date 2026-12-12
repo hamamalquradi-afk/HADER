@@ -150,6 +150,8 @@ interface HaderDao {
  @Query("SELECT * FROM AttendanceSessions WHERE id=:id") fun attendanceSession(id:String):AttendanceSession?
  @Query("SELECT a.* FROM AttendanceSessions a JOIN Lectures l ON l.id=a.lectureId WHERE l.logicalId=:logicalId ORDER BY a.createdAt DESC")
  fun attendanceSessions(logicalId:String):List<AttendanceSession>
+ @Query("SELECT a.* FROM AttendanceSessions a JOIN Lectures l ON l.id=a.lectureId JOIN WeeklySchedules w ON w.id=l.scheduleId JOIN AcademicTerms t ON t.id=w.termId WHERE t.groupId=:groupId ORDER BY l.date DESC, l.startMinute DESC, a.createdAt DESC")
+ fun attendanceSessionsForGroup(groupId:String):List<AttendanceSession>
  @Insert fun attendanceRecords(values:List<AttendanceRecord>)
  @Update fun updateAttendanceRecord(value:AttendanceRecord)
  @Query("SELECT * FROM AttendanceRecords WHERE sessionId=:sessionId") fun attendanceRecords(sessionId:String):List<AttendanceRecord>
@@ -185,6 +187,12 @@ abstract class HaderDatabase:RoomDatabase(){
     SchemaFive.install(db)
    }
   }
-  fun open(context:Context)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,"hader.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
+  fun open(context:Context)=openNamed(context,context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)?:"hader.db")
+  internal fun openNamed(context:Context,name:String)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,name)
+   .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
+  internal fun activate(context:Context,name:String){
+   require(name.matches(Regex("hader-restored-[0-9a-f-]{36}\\.db")))
+   check(context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).edit().putString("active",name).commit()){"تعذر اعتماد النسخة المستعادة"}
+  }
  }
 }

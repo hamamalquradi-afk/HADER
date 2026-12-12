@@ -38,6 +38,7 @@ assert ("com.hader.attendance.ImportSourceGuardTest","contentAndMetadataMustAgre
 assert ("com.hader.attendance.ImportSourceGuardTest","binaryAndUnsupportedSourcesNeverReachStructuredParser") in seen
 assert ("com.hader.attendance.ImportSourceGuardTest","sniffingPreservesEveryByteAndLeadingZeroes") in seen
 assert ("com.hader.attendance.ImportSourceGuardTest","zeroProgressStreamIsRejected") in seen
+assert ("com.hader.attendance.AttendanceRulesTest","thirtyMinuteBoundaryAndRollback") in seen
 lint=ET.parse("app/build/reports/lint-results-debug.xml").getroot()
 assert lint.tag=="issues"
 issues=lint.findall("issue")
