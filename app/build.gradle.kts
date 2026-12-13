@@ -3,7 +3,7 @@ android {
     namespace = "com.hader.attendance"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.hader.attendance"; minSdk = 26; targetSdk = 35; versionCode = 3; versionName = "0.2.1"
+        applicationId = "com.hader.attendance"; minSdk = 26; targetSdk = 35; versionCode = 4; versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -23,6 +23,7 @@ android {
 kapt { arguments { arg("room.schemaLocation", "$projectDir/schemas") } }
 dependencies {
     implementation("androidx.room:room-runtime:2.7.2")
+    implementation("com.google.zxing:core:3.5.4")
     kapt("androidx.room:room-compiler:2.7.2")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")

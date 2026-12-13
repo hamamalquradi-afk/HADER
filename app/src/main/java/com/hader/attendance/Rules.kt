@@ -8,7 +8,9 @@ import java.util.Locale
 object Rules {
  const val OWNER="OWNER"; const val DEPUTY="DEPUTY"; const val STUDENT="STUDENT"; const val TEACHER="TEACHER"
  val roles=listOf(OWNER,DEPUTY,STUDENT,TEACHER)
- val permissions=listOf("STUDENTS","TEACHERS","SUBJECTS","SCHEDULES")
+ const val ATTENDANCE="ATTENDANCE"
+ val permissions=listOf("STUDENTS","TEACHERS","SUBJECTS","SCHEDULES",ATTENDANCE)
+ val subjectPermissions=setOf("SUBJECTS","SCHEDULES",ATTENDANCE)
  fun allowed(role:String, permission:String, grants:List<Pair<String,String?>>, subject:String?=null):Boolean =
   role==OWNER || (role==DEPUTY && permission in permissions && grants.any { it.first==permission && (it.second==null || it.second==subject) })
  fun week(date:LocalDate):LocalDate=date.with(TemporalAdjusters.previousOrSame(DayOfWeek.SATURDAY))

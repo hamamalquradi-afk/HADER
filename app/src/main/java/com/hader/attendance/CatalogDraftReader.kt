@@ -11,7 +11,11 @@ internal enum class DraftKind { TEACHERS,SUBJECTS,TIMETABLE }
 internal data class CatalogRef(val id:String,val name:String,val teacherId:String?=null)
 internal data class CatalogContext(val scope:ImportScope,val termId:String?=null,val weekStart:LocalDate?=null,
  val teachers:List<CatalogRef> = emptyList(),val subjects:List<CatalogRef> = emptyList(),
- val schedule:WeeklySchedule?=null,val existingLectures:List<Lecture> = emptyList())
+ val schedule:WeeklySchedule?=null,val existingLectures:List<Lecture> = emptyList(),
+ val allTeachers:List<CatalogRef> = teachers,val allSubjects:List<CatalogRef> = subjects,
+ val teacherLinks:Map<String,Set<String>> = emptyMap(),val ownerCanPropose:Boolean=false,val activeRooms:List<CatalogRef> = emptyList()){
+ fun teacherLinked(subject:CatalogRef,teacherId:String)=subject.teacherId==teacherId||teacherId in teacherLinks[subject.id].orEmpty()
+}
 internal data class CatalogCandidate(val sourceRow:Int,val fields:Map<String,String>,
  val teacherId:String?=null,val subjectId:String?=null,val issues:List<String> = emptyList(),val selected:Boolean=false)
 internal data class CatalogDraft(val kind:DraftKind,val context:CatalogContext,val rows:List<CatalogCandidate>)
@@ -46,7 +50,7 @@ internal object CatalogDraftReader {
   if(!s.matches(Regex("[0-9]{2}:[0-9]{2}")))null else Rules.minute(s)
  }catch(_:IllegalArgumentException){null}
  private fun date(s:String):LocalDate?=try{LocalDate.parse(s)}catch(_:java.time.DateTimeException){null}
- internal fun validate(kind:DraftKind,c:CatalogContext,raw:List<CatalogCandidate>,allowCreate:Boolean=false):List<CatalogCandidate>{
+ internal fun validate(kind:DraftKind,c:CatalogContext,raw:List<CatalogCandidate>,allowCreate:Boolean=false,allowJoint:Boolean=false):List<CatalogCandidate>{
   val counts=raw.groupingBy{it.fields}.eachCount()
   val names=raw.groupingBy{Rules.normalized(it.fields[if(kind==DraftKind.TEACHERS)"teacher" else "subject"].orEmpty())}.eachCount()
   val rows=raw.map{r->
@@ -71,12 +75,14 @@ internal object CatalogDraftReader {
      if((names[Rules.normalized(subject)]?:0)>1)errors.add("اسم مادة مكرر في الكشف")
      if(teacherId==null)errors.add("اختر اسم دكتور موجود ومطابق")
     }else if(ss.size!=1)errors.add("المادة تحتاج ربطًا أو تحديدًا")
-    else if(teacherId==null||ss.single().teacherId!=teacherId)errors.add("ربط المادة بالدكتور غير مؤكد")
+    else if(teacherId==null||!c.teacherLinked(ss.single(),teacherId))errors.add("ربط المادة بالدكتور غير مؤكد")
     else subjectId=ss.single().id
    }
    if(kind==DraftKind.TIMETABLE){
     val day=date(r.fields["date"].orEmpty());val start=minute(r.fields["start"].orEmpty());val end=minute(r.fields["end"].orEmpty())
-    if(day==null||!Rules.validDay(requireNotNull(c.weekStart),day))errors.add("تاريخ خارج الأسبوع المحدد أو غير صالح")
+    val week=requireNotNull(c.weekStart)
+    if(day==null)errors.add("تاريخ غير صالح؛ استخدم YYYY-MM-DD")
+    else if(!Rules.validDay(week,day))errors.add("التاريخ خارج أسبوع المسودة: "+week+" إلى "+week.plusDays(5))
     if(start==null||end==null||start>=end)errors.add("وقت غير صالح؛ استخدم HH:mm")
     val room=r.fields["room"].orEmpty();if(!validName(room)||room.length>100)errors.add("القاعة تحتاج تحديدًا (100 حرف كحد أقصى)")
     if(day!=null&&start!=null&&end!=null&&c.existingLectures.any{
@@ -90,7 +96,9 @@ internal object CatalogDraftReader {
   // Schema 3 does not model subgroup assignments. Conservatively flag every
   // intersecting interval on the same day, with no auto-approval or merging.
   val conflicts=mutableSetOf<Int>()
-  val dated=rows.groupBy{it.fields["date"]}
+  val eventRows=if(allowJoint)rows.groupBy{it.fields-"teacher"}.values else rows.map{listOf(it)}
+  val members=eventRows.associate{it.first().sourceRow to it.map(CatalogCandidate::sourceRow)}
+  val dated=eventRows.map{it.first()}.groupBy{it.fields["date"]}
   for(group in dated.values){
    val sorted=group.mapNotNull{r->
     val s=minute(r.fields["start"].orEmpty());val e=minute(r.fields["end"].orEmpty())
@@ -102,6 +110,7 @@ internal object CatalogDraftReader {
     if(e>maxEnd){maxEnd=e;maxRow=r.sourceRow}
    }
   }
-  return rows.map{if(it.sourceRow in conflicts)it.copy(issues=it.issues+"تعارض وقت؛ يحتاج مراجعة")else it}
+  val conflictingRows=conflicts.flatMap{members.getValue(it)}.toSet()
+  return rows.map{if(it.sourceRow in conflictingRows)it.copy(issues=it.issues+"تعارض وقت؛ يحتاج مراجعة")else it}
  }
 }

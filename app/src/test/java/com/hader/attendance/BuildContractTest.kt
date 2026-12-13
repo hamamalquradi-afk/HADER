@@ -7,8 +7,8 @@ import org.junit.Test
 class BuildContractTest {
     @Test fun applicationIdentityMatchesBaseline() {
         assertEquals("com.hader.attendance", BuildConfig.APPLICATION_ID)
-        assertEquals("0.2.1", BuildConfig.VERSION_NAME)
-        assertEquals(3, BuildConfig.VERSION_CODE)
+        assertEquals("1.0.0", BuildConfig.VERSION_NAME)
+        assertEquals(4, BuildConfig.VERSION_CODE)
     }
 
     @Test fun debugBuildUsesDebugConfiguration() {

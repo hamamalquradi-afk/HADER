@@ -59,8 +59,9 @@ class StableUpdateQaTest {
    put("audit",logs.map{it.id+":"+it.operation+":"+it.targetId}.sorted().joinToString("|"))
   }
  }
- @Test fun verify(){
-  assertEquals(3,versionCode(context))
+ @Test fun verify(){assertEquals(4,versionCode(context));verifyRetained()}
+ @Test fun verifyIntermediate(){assertEquals(3,versionCode(context));verifyRetained()}
+ private fun verifyRetained(){
   assertTrue("Private seed must survive install -r",snapshotFile.isFile)
   val expected=JSONObject(snapshotFile.readText(Charsets.UTF_8))
   val key=DeviceIdentity()

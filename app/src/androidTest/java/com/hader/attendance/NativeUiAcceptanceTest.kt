@@ -272,7 +272,7 @@ class NativeUiAcceptanceTest {
    click("الفصول الدراسية");click("إنشاء فصل نشط");enter(0,"QA Term");click("حفظ")
    click("QA Term • ACTIVE");click("عرض الجداول")
    click("إنشاء جدول الأسبوع الحالي")
-   val draft=waitNode{it.text?.toString()?.contains("• v1 • DRAFT")==true}
+   val draft=waitNode{it.text?.toString()?.contains("• الإصدار 1 • مسودة غير معتمدة")==true}
    assertTrue(draft.performAction(AccessibilityNodeInfo.ACTION_CLICK))
    text("مسودة غير معتمدة")
    activity=recreate(activity);text("مسودة غير معتمدة")
@@ -413,7 +413,7 @@ class NativeUiAcceptanceTest {
    val room=svc.addRoom("قاعة مؤرشفة للاختبار");svc.setRoomActive(room.id,false)
    val week=Rules.week(java.time.LocalDate.now()).minusWeeks(3)
    val draft=svc.newSchedule(term.id,week,false)
-   click("إدارة الجداول");clickMatching("editor draft"){it.text?.toString()=="$week • v1 • DRAFT"}
+   click("إدارة الجداول");clickMatching("editor draft"){it.text?.toString()=="$week • الإصدار 1 • مسودة غير معتمدة"}
    click("إضافة محاضرة");click(subject.name)
    enter(1,"10:00");enter(2,"09:00");enter(3,room.label);click("حفظ")
    text("تاريخ أو وقت غير صالح");click("حسنًا")
@@ -459,7 +459,7 @@ class NativeUiAcceptanceTest {
    val proposed=svc.lectures(draft.id)
    val audit=svc.auditLogs()
    click("إدارة الجداول")
-   clickMatching("revision 2"){it.text?.toString()=="$week • v2 • DRAFT"}
+   clickMatching("revision 2"){it.text?.toString()=="$week • الإصدار 2 • مسودة غير معتمدة"}
    text("مسودة غير معتمدة")
    click("معاينة فروق الجدول")
    text("معاينة فروق الجدول")
