@@ -501,35 +501,46 @@ jobs:
             (cd "$RUNNER_TEMP/hader-qa" && sha256sum -c "$GITHUB_WORKSPACE/signed/$f.sha256")
           done
           unset QA_TRANSPORT_KEY
+      - name: Prepare standalone upgrade QA script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/hader-upgrade-qa.sh" <<'HADER_UPGRADE_QA'
+          set -euo pipefail
+          [[ "$HADER_UPGRADE_PATH" = direct || "$HADER_UPGRADE_PATH" = via-v021 ]]
+          adb install signed/baseline.apk;
+          adb install "$RUNNER_TEMP/hader-qa/seed-test.apk";
+          adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#seed com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/seed.txt;
+          grep -F "OK (1 test)" update-report/seed.txt;
+          if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/seed.txt; then exit 1; fi;
+          adb shell am force-stop com.hader.attendance;
+          if [[ "$HADER_UPGRADE_PATH" = via-v021 ]]; then
+            adb install -r signed/intermediate.apk | tee update-report/install-v021.txt;
+            grep -Fx Success update-report/install-v021.txt;
+            adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
+            adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verifyIntermediate com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify-v021.txt;
+            grep -F "OK (1 test)" update-report/verify-v021.txt;
+            if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify-v021.txt; then exit 1; fi;
+            adb shell am force-stop com.hader.attendance;
+          fi;
+          adb install -r signed/candidate.apk | tee update-report/install.txt;
+          grep -Fx Success update-report/install.txt;
+          adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
+          adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verify com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify.txt;
+          grep -F "OK (1 test)" update-report/verify.txt;
+          if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify.txt; then exit 1; fi
+          HADER_UPGRADE_QA
+          bash -n "$RUNNER_TEMP/hader-upgrade-qa.sh"
       - name: Real APK upgrade and retained data test
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          HADER_UPGRADE_PATH: ${{ matrix.path }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
-          script: >-
-            bash -euo pipefail -c 'adb install signed/baseline.apk;
-            adb install "$RUNNER_TEMP/hader-qa/seed-test.apk";
-            adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#seed com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/seed.txt;
-            grep -F "OK (1 test)" update-report/seed.txt;
-            if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/seed.txt; then exit 1; fi;
-            adb shell am force-stop com.hader.attendance;
-            if [[ "${{ matrix.path }}" = via-v021 ]]; then
-              adb install -r signed/intermediate.apk | tee update-report/install-v021.txt;
-              grep -Fx Success update-report/install-v021.txt;
-              adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
-              adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verifyIntermediate com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify-v021.txt;
-              grep -F "OK (1 test)" update-report/verify-v021.txt;
-              if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify-v021.txt; then exit 1; fi;
-              adb shell am force-stop com.hader.attendance;
-            fi;
-            adb install -r signed/candidate.apk | tee update-report/install.txt;
-            grep -Fx Success update-report/install.txt;
-            adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
-            adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verify com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify.txt;
-            grep -F "OK (1 test)" update-report/verify.txt;
-            if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify.txt; then exit 1; fi'
+          script: bash "$RUNNER_TEMP/hader-upgrade-qa.sh"
       - name: Delete decrypted QA instrumentation
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/hader-qa"
