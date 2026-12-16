@@ -51,6 +51,10 @@ class DeviceIdentity internal constructor(private val alias:String="hader.instal
    return String(plain,Charsets.UTF_8)
   }finally{raw.fill(0)}
  }
+ internal fun openOwnershipSnapshot(wire:ByteArray,acceptedReceipt:String,expectedOwner:String):ByteArray =
+  OwnershipSnapshotWire.open(wire,acceptedReceipt,store.getKey(encAlias,null)){message,signature->
+   verify(expectedOwner,message,signature)
+  }
  companion object {
   private val oaep=OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA1,PSource.PSpecified.DEFAULT)
   private fun b64(bytes:ByteArray)=Base64.getEncoder().encodeToString(bytes)

@@ -1296,7 +1296,7 @@ class PhaseTwoAndroidTest {
   first.acceptGrant(svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false),proof[0],svc.ownerFingerprint())
   val oldOffer=svc.pendingTransfer(deputy.id)
   val oldAcceptance=first.signTransferAcceptance(oldOffer.signedOffer)
-  val (replacement,_)=other()
+  val (replacement,replacementKey)=other()
   val replacementChallenge=svc.challengeText(deputy.id)
   val replacementProof=replacement.proof(replacementChallenge).split("|")
   replacement.acceptGrant(svc.approveDevice(replacementProof[0],replacementProof[1],replacementProof[2],replacementProof[3],true),replacementProof[0],svc.ownerFingerprint())
@@ -1307,6 +1307,12 @@ class PhaseTwoAndroidTest {
   val prepared=replacement.signTransferAcceptance(currentOffer.signedOffer,prepareRecipient=true)
   assertNotNull(OwnershipAcceptance.parse(prepared)?.recipientKey)
   svc.verifyTransferAcceptance(prepared)
+  val synthetic=byteArrayOf(1,2,3,4)
+  val envelope=OwnershipSnapshotWire.seal(synthetic,prepared,key::sign)
+  assertArrayEquals(synthetic,replacementKey.openOwnershipSnapshot(envelope,prepared,key.publicKey))
+  assertThrows(IllegalArgumentException::class.java){
+   replacementKey.openOwnershipSnapshot(envelope,prepared,replacementKey.publicKey)
+  }
   assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(currentOffer.id)!!.status)
   assertEquals(Rules.DEPUTY,replacement.actor()!!.role)
  }
