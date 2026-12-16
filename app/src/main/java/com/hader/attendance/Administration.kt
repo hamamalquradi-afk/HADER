@@ -1320,20 +1320,36 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val accept=OwnershipAcceptance.message(p[4],digest,binding.revision,identity.encryptionKey)
   return accept+"|"+identity.sign(accept)
  }
- fun verifyTransferAcceptance(acceptance:String)=tx{
-  val a=owner()
+ private fun validateOwnershipAcceptance(a:User,acceptance:String,requiredStatus:String):Pair<OwnershipTransfer,OwnershipAcceptance.Proof>{
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات القبول غير صالح"}
-  val t=requireNotNull(d.transfer(proof.transferId));require(t.groupId==a.groupId&&t.status=="PENDING"&&now()-t.createdAt in 0L..86400000L)
+  val t=requireNotNull(d.transfer(proof.transferId))
+  val checkedAt=now()
+  require(t.groupId==a.groupId&&t.status==requiredStatus&&checkedAt-t.createdAt in 0L..86400000L)
   val u=requireNotNull(d.user(t.candidateId));val b=requireNotNull(d.binding(u.id))
   val offer=t.signedOffer.split("|")
   require(u.groupId==a.groupId&&u.active&&u.role==Rules.DEPUTY&&b.active&&
-   OwnershipOffer.matches(offer,a.groupId,u.id,b.publicKey,t.id,now())&&
+   OwnershipOffer.matches(offer,a.groupId,u.id,b.publicKey,t.id,checkedAt)&&
    DeviceIdentity.verify(identity.publicKey,offer.take(6).joinToString("|"),offer[6])&&
    proof.matches(fingerprintText(t.signedOffer),b.revision)&&DeviceIdentity.verify(b.publicKey,proof.signedMessage,proof.signature)){
    "عرض نقل المسؤولية غير صالح؛ أنشئ عرضًا جديدًا إذا تغير الجهاز المرتبط"
   }
+  return t to proof
+ }
+ fun verifyTransferAcceptance(acceptance:String)=tx{
+  val a=owner()
+  val (t,proof)=validateOwnershipAcceptance(a,acceptance,"PENDING")
   require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا"}
   d.updateTransfer(t.copy(status="ACCEPTED_PENDING_HANDOVER"));audit(a,"ACCEPT_TRANSFER_PENDING",t.id)
+  if(proof.recipientKey!=null)audit(a,"BIND_TRANSFER_PREPARE",t.id,fingerprintText(acceptance.trim()))
+ }
+ // No data disclosure or ownership transition; export must authorize again at the snapshot boundary.
+ internal fun authorizeOwnershipPreparation(acceptance:String):String=tx{
+  val a=owner()
+  val (t,proof)=validateOwnershipAcceptance(a,acceptance,"ACCEPTED_PENDING_HANDOVER")
+  require(proof.recipientKey!=null&&d.hasOwnershipPreparationReceipt(a.id,t.id,fingerprintText(acceptance.trim()))){
+   "إثبات تجهيز النقل غير مطابق للقبول المسجل؛ ألغِ العرض وأنشئ عرضًا جديدًا"
+  }
+  t.id
  }
  private fun fingerprintText(value:String)=java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
 }

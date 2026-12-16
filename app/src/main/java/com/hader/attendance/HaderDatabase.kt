@@ -90,6 +90,8 @@ interface HaderDao {
  @Query("SELECT * FROM Lectures WHERE scheduleId=:s ORDER BY date,startMinute") fun lectures(s:String):List<Lecture>
  @Query("SELECT * FROM Lectures WHERE id=:id") fun lecture(id:String):Lecture?
  @Insert fun audit(v:AuditLog)
+ @Query("SELECT EXISTS(SELECT 1 FROM AuditLogs WHERE actorId=:actor AND operation='BIND_TRANSFER_PREPARE' AND targetId=:transfer AND reason=:digest)")
+ fun hasOwnershipPreparationReceipt(actor:String,transfer:String,digest:String):Boolean
  @Insert fun bulkStudentAudits(v:List<AuditLog>)
  @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC, AuditLogs.id DESC LIMIT 100 OFFSET :offset") fun audit(g:String,offset:Int):List<AuditLog>
  @Insert fun challenge(v:EnrollmentChallenge)

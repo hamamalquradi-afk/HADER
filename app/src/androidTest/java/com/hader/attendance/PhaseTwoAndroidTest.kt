@@ -1306,7 +1306,11 @@ class PhaseTwoAndroidTest {
   val currentOffer=svc.pendingTransfer(deputy.id)
   val prepared=replacement.signTransferAcceptance(currentOffer.signedOffer,prepareRecipient=true)
   assertNotNull(OwnershipAcceptance.parse(prepared)?.recipientKey)
+  val anotherProof=replacement.signTransferAcceptance(currentOffer.signedOffer,prepareRecipient=true)
+  assertThrows(IllegalArgumentException::class.java){svc.authorizeOwnershipPreparation(prepared)}
   svc.verifyTransferAcceptance(prepared)
+  assertEquals(currentOffer.id,svc.authorizeOwnershipPreparation(prepared))
+  assertThrows(IllegalArgumentException::class.java){svc.authorizeOwnershipPreparation(anotherProof)}
   val synthetic=byteArrayOf(1,2,3,4)
   val envelope=OwnershipSnapshotWire.seal(synthetic,prepared,key::sign)
   assertArrayEquals(synthetic,replacementKey.openOwnershipSnapshot(envelope,prepared,key.publicKey))
@@ -1315,6 +1319,8 @@ class PhaseTwoAndroidTest {
   }
   assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(currentOffer.id)!!.status)
   assertEquals(Rules.DEPUTY,replacement.actor()!!.role)
+  svc.cancelOwnershipTransfer(currentOffer.id)
+  assertThrows(IllegalArgumentException::class.java){svc.authorizeOwnershipPreparation(prepared)}
  }
  @Test fun acceptedOwnershipOfferSerializesHandoverAndCanBeCancelledByOwner(){
   fun deputy(name:String):Pair<User,Administration>{
