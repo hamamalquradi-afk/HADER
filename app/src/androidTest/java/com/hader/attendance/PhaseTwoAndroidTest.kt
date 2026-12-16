@@ -1264,6 +1264,26 @@ class PhaseTwoAndroidTest {
   assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(offer.id)!!.status);assertEquals(Rules.OWNER,svc.actor()!!.role);assertEquals(Rules.DEPUTY,remote.actor()!!.role)
   assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(proof)}
  }
+ @Test fun ownershipOfferMustBeRenewedAfterDeputyDeviceReplacement(){
+  val deputy=svc.createDeputy("Synthetic deputy",setOf("STUDENTS"))
+  val (first,_)=other()
+  val challenge=svc.challengeText(deputy.id)
+  val proof=first.proof(challenge).split("|")
+  first.acceptGrant(svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false),proof[0],svc.ownerFingerprint())
+  val oldOffer=svc.pendingTransfer(deputy.id)
+  val oldAcceptance=first.signTransferAcceptance(oldOffer.signedOffer)
+  val (replacement,_)=other()
+  val replacementChallenge=svc.challengeText(deputy.id)
+  val replacementProof=replacement.proof(replacementChallenge).split("|")
+  replacement.acceptGrant(svc.approveDevice(replacementProof[0],replacementProof[1],replacementProof[2],replacementProof[3],true),replacementProof[0],svc.ownerFingerprint())
+  assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(oldAcceptance)}
+  assertEquals("PENDING",db.dao().transfer(oldOffer.id)!!.status)
+  assertEquals(Rules.OWNER,svc.actor()!!.role)
+  val currentOffer=svc.pendingTransfer(deputy.id)
+  svc.verifyTransferAcceptance(replacement.signTransferAcceptance(currentOffer.signedOffer))
+  assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(currentOffer.id)!!.status)
+  assertEquals(Rules.DEPUTY,replacement.actor()!!.role)
+ }
  @Test fun closedTermAndReactivation(){val t=svc.createTerm("Term");svc.closeTerm(t.id);assertNull(svc.activeTerm());svc.activateTerm(t.id);assertEquals(t.id,svc.activeTerm()!!.id);svc.archiveTerm(t.id);assertNull(svc.activeTerm())}
  @Test fun migrationPreservesVersionOne(){
   val name="hader-migration-"+java.util.UUID.randomUUID()+".db"

@@ -1307,7 +1307,13 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val p=acceptance.trim().split("|");require(p.size==4&&p[0]=="HADER-TRANSFER-ACCEPT-v1")
   val t=requireNotNull(d.transfer(p[1]));require(t.groupId==a.groupId&&t.status=="PENDING"&&now()-t.createdAt in 0L..86400000L)
   val u=requireNotNull(d.user(t.candidateId));val b=requireNotNull(d.binding(u.id))
-  require(u.active&&u.role==Rules.DEPUTY&&b.active&&p[2]==fingerprintText(t.signedOffer)&&DeviceIdentity.verify(b.publicKey,p.take(3).joinToString("|"),p[3]))
+  val offer=t.signedOffer.split("|")
+  require(u.groupId==a.groupId&&u.active&&u.role==Rules.DEPUTY&&b.active&&
+   OwnershipOffer.matches(offer,a.groupId,u.id,b.publicKey,t.id,now())&&
+   DeviceIdentity.verify(identity.publicKey,offer.take(6).joinToString("|"),offer[6])&&
+   p[2]==fingerprintText(t.signedOffer)&&DeviceIdentity.verify(b.publicKey,p.take(3).joinToString("|"),p[3])){
+   "عرض نقل المسؤولية غير صالح؛ أنشئ عرضًا جديدًا إذا تغير الجهاز المرتبط"
+  }
   d.updateTransfer(t.copy(status="ACCEPTED_PENDING_HANDOVER"));audit(a,"ACCEPT_TRANSFER_PENDING",t.id)
  }
  private fun fingerprintText(value:String)=java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
