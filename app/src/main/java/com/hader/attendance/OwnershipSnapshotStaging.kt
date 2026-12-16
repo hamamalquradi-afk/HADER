@@ -1,0 +1,57 @@
+package com.hader.attendance
+
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
+/** Store only authenticated ciphertext; these files are not active databases or authorization. */
+internal object OwnershipSnapshotStaging {
+ private const val folder="ownership-prepared"
+ private const val suffix=".sealed"
+ private const val MAX_FILES=4
+
+ @Synchronized fun persist(root:File,groupId:String,userId:String,transferId:String,envelope:ByteArray,
+  expectedDigest:String,syncDirectory:(File)->Unit){
+  require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize&&
+   OwnershipSnapshotReceipt.digest(envelope)==expectedDigest)
+  val space=File(root,folder)
+  require((space.isDirectory||space.mkdir())&&space.isDirectory){"تعذّر تجهيز مساحة نقل الملكية"}
+  // A restored database cannot redirect or roll back this app-private, no-backup directory.
+  syncDirectory(root)
+  val slot=OwnershipSnapshotReceipt.digest(
+   listOf(groupId,userId,transferId).joinToString(""){"${it.length}:$it"}.toByteArray(Charsets.UTF_8))
+  val target=File(space,slot+suffix)
+  val scratch=File(space,"pending.tmp")
+  if(target.exists()){
+   require(matches(target,envelope.size,expectedDigest)){"حُفظ ملف آخر لهذا النقل بالفعل"}
+  }else{
+   val files=requireNotNull(space.listFiles())
+   require(files.count{it.name.endsWith(suffix)}<MAX_FILES){"لا توجد مساحة لنقل ملكية جديد"}
+   try{
+    FileOutputStream(scratch).use{stream->stream.write(envelope);stream.fd.sync()}
+    Files.move(scratch.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE)
+   }finally{if(scratch.exists())scratch.delete()}
+  }
+  syncDirectory(space)
+  require(matches(target,envelope.size,expectedDigest)){"تعذّر التحقق من ملف النقل المحفوظ"}
+ }
+
+ private fun matches(file:File,length:Int,digest:String):Boolean{
+  if(!file.isFile||file.length()!=length.toLong())return false
+  val hash=MessageDigest.getInstance("SHA-256")
+  val block=ByteArray(8192)
+  file.inputStream().use{input->
+   var remaining=length
+   while(remaining>0){
+    val n=input.read(block,0,minOf(remaining,block.size))
+    if(n<1)return false
+    remaining-=n
+    hash.update(block,0,n)
+   }
+   if(input.read()!=-1)return false
+  }
+  return OwnershipSnapshotReceipt.hex(hash.digest())==digest
+ }
+}

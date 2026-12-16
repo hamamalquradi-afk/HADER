@@ -1376,26 +1376,49 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }finally{compact.fill(0)}
  }
  /** A read-only check: it never installs this database or acknowledges durable receipt. */
- internal fun inspectOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{
-  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
+ private fun ownershipSnapshotRecipient(proof:OwnershipAcceptance.Proof,acceptance:String):OwnershipSnapshotSanitizer.Recipient{
   require(proof.recipientKey==identity.encryptionKey){"ملف التجهيز ليس لهذا الجهاز"}
-  fun currentRecipient():OwnershipSnapshotSanitizer.Recipient{
-   val a=current()
-   val binding=requireNotNull(d.binding(a.id))
-   require(a.role==Rules.DEPUTY&&proof.revision==binding.revision&&binding.active&&
-    DeviceIdentity.verify(identity.publicKey,proof.signedMessage,proof.signature)){"إثبات تجهيز النائب غير صالح"}
-   return OwnershipSnapshotSanitizer.Recipient(a.groupId,requireNotNull(d.group(a.groupId)).ownerKey,
-    a.id,identity.publicKey,binding.revision,proof.transferId,fingerprintText(acceptance.trim()))
-  }
-  val scope=tx{currentRecipient()}
+  val a=current()
+  val binding=requireNotNull(d.binding(a.id))
+  require(a.role==Rules.DEPUTY&&proof.revision==binding.revision&&binding.active&&
+   DeviceIdentity.verify(identity.publicKey,proof.signedMessage,proof.signature)){"إثبات تجهيز النائب غير صالح"}
+  return OwnershipSnapshotSanitizer.Recipient(a.groupId,requireNotNull(d.group(a.groupId)).ownerKey,
+   a.id,identity.publicKey,binding.revision,proof.transferId,fingerprintText(acceptance.trim()))
+ }
+
+ private fun verifyOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
+  proof:OwnershipAcceptance.Proof,scope:OwnershipSnapshotSanitizer.Recipient):String{
   val prepared=identity.openOwnershipSnapshot(envelope,acceptance,scope.ownerKey)
   val signedOffer=try{OwnershipSnapshotSanitizer.inspect(context,prepared,scope)}finally{prepared.fill(0)}
   val fields=signedOffer.split("|")
   require(OwnershipOffer.matches(fields,scope.groupId,scope.userId,scope.signingKey,scope.transferId,now())&&
    proof.matches(fingerprintText(signedOffer),scope.revision)&&
    DeviceIdentity.verify(scope.ownerKey,fields.take(6).joinToString("|"),fields[6])){"عرض النسخة لا يطابق إثبات القبول"}
-  tx{require(currentRecipient()==scope){"تغيّر اعتماد الجهاز أثناء التحقق"}}
-  return java.security.MessageDigest.getInstance("SHA-256").digest(envelope).joinToString(""){"%02x".format(it.toInt() and 255)}
+  tx{require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء التحقق"}}
+  return OwnershipSnapshotReceipt.digest(envelope)
+ }
+
+ internal fun inspectOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
+  val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}
+  return verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope)
+ }
+
+ internal fun stageOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{
+  require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize)
+  val copy=envelope.copyOf()
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
+  val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}
+  val digest=verifyOwnershipSnapshot(context,copy,acceptance,proof,scope)
+  val message=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,digest)
+  OwnershipSnapshotStaging.persist(context.noBackupFilesDir,scope.groupId,scope.userId,scope.transferId,copy,digest){folder->
+   val fd=android.system.Os.open(folder.absolutePath,android.system.OsConstants.O_RDONLY,0)
+   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+  }
+  return tx{
+   require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء الحفظ"}
+   "$message|${identity.sign(message)}"
+  }
  }
 
  private fun fingerprintText(value:String)=java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}

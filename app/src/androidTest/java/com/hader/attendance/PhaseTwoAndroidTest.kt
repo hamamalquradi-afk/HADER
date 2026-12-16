@@ -186,6 +186,11 @@ class PhaseTwoAndroidTest {
  }
  @Test fun preparesEncryptedSnapshotOnlyForAcceptedActiveRecipient(){
   val name="qa-ownership-prepare-"+java.util.UUID.randomUUID()+".db"
+  val storage=java.io.File(context.noBackupFilesDir,name)
+  assertTrue(storage.mkdir())
+  val stagingContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=storage
+  }
   val source=HaderDatabase.openNamed(context,name)
   try{
    val owner=Administration(source,key)
@@ -206,6 +211,16 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipSnapshot(context,envelope,receipt)}
    val damaged=envelope.copyOf().also{it[it.lastIndex]=(it.last().toInt() xor 1).toByte()}
    assertThrows(IllegalArgumentException::class.java){remote.inspectOwnershipSnapshot(context,damaged,receipt)}
+   val signed=remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)
+   val saved=requireNotNull(OwnershipSnapshotReceipt.parse(signed))
+   assertEquals(offer.id,saved.transferId)
+   assertEquals(digest,saved.snapshotDigest)
+   assertTrue(DeviceIdentity.verify(recipient.publicKey,saved.message,saved.signature))
+   val retry=requireNotNull(OwnershipSnapshotReceipt.parse(remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)))
+   assertEquals(saved.message,retry.message)
+   assertThrows(IllegalArgumentException::class.java){remote.stageOwnershipSnapshot(stagingContext,damaged,receipt)}
+   val another=owner.prepareOwnershipSnapshot(context,receipt,actor.id)
+   assertThrows(IllegalArgumentException::class.java){remote.stageOwnershipSnapshot(stagingContext,another,receipt)}
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
    try{assertTrue(SqliteSnapshotHeader.isComplete(prepared))}finally{prepared.fill(0)}
    assertEquals("00072",owner.students().single().universityId)
@@ -214,7 +229,7 @@ class PhaseTwoAndroidTest {
    assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
    owner.cancelOwnershipTransfer(offer.id)
    assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,actor.id)}
-  }finally{source.close();context.deleteDatabase(name)}
+  }finally{source.close();context.deleteDatabase(name);storage.deleteRecursively()}
  }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}
