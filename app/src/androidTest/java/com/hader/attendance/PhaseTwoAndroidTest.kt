@@ -134,6 +134,13 @@ class PhaseTwoAndroidTest {
    val actor=original.createGroup("Synthetic backup group","Owner")
    original.addStudent("طالب نسخ تجريبي","00050")
    val data=DatabaseBackup.snapshot(testContext,source){original.authorizeOwner(actor.id)}
+   val compact=OwnershipSnapshotSanitizer.compact(testContext,data,actor.groupId,key.publicKey)
+   try{
+    assertTrue(SqliteSnapshotHeader.isComplete(compact))
+    assertThrows(IllegalArgumentException::class.java){
+     OwnershipSnapshotSanitizer.compact(testContext,data,"wrong-synthetic-group",key.publicKey)
+    }
+   }finally{compact.fill(0)}
    val encrypted=DatabaseBackup.encrypt(data,pass,key)
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),pass,foreignKey)}
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),"wrong passphrase value".toCharArray(),key)}
