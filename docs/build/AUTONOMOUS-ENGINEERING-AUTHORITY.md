@@ -50,3 +50,9 @@ Baseline `f8f5e44b5d78ec197a7a487a52b1350bdb31c0bc`, [STABLE-TEST #38](https://g
 - Separate production-signature data transition from ordinary backup. Verify it on disposable synthetic fixtures, with data/authority integrity and interrupted-transfer recovery, before any recommendation involving a certificate change.
 
 **Source review:** Queued host-side GATT replies could throw after Bluetooth or permission changes. Protect the GATT response boundary without changing proof validation. No new build or real-device acceptance has been recorded for the staging change.
+
+### V3.0 scope reconciliation — local exchange and responsibility transfer
+
+In the original owner requirements, automatic attendance can use Bluetooth **or** Wi-Fi. The owner consolidated contract requires authorized local synchronization, and does not specify Wi-Fi as an additional concurrent transport. Current source uses BLE for automatic attendance and explicitly exchanged signed/encrypted attendance files for local synchronization. Do not describe either as direct Wi-Fi synchronization. Keep physical BLE and two-phone exchange checks pending; do not add INTERNET permission or a parallel transport under this interpretation.
+
+The original Phase 02 owner authorization permits signed offer and pending acceptance only as a temporary state until local communication is available. It requires data preservation and revocation of the outgoing owner's authority for completed handover. No later verified deferral waives these criteria. Current verification remains `ACCEPTED_PENDING_HANDOVER`; it does not activate the incoming owner or transfer full records. Keep final handover pending, separately from cross-signing migration. Do not promote the recipient by changing a role field alone, silently drop records, export device keys, or claim global revocation before other offline devices apply the verified transition.

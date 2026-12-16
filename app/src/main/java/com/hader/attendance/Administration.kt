@@ -279,8 +279,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }))
   }
   val encrypted=DeviceIdentity.encryptGrant(identity.publicKey,binding.publicKey,p[7],payload.toString(),"HADER-ATTEND-SYNC-v1")
-  require(encrypted.length<2_000_000){"ملف المزامنة كبير جدًا"}
-  encrypted+"|"+identity.sign(encrypted)
+  require(encrypted.length<AttendanceSyncWire.MAX_BYTES){"ملف المزامنة كبير جدًا"}
+  AttendanceSyncWire.complete(encrypted,identity.sign(encrypted))
  }
  internal fun importAttendanceSync(token:String,request:String):Int=tx{
   val a=current();require(a.role in setOf(Rules.TEACHER,Rules.DEPUTY))
@@ -288,7 +288,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val q=request.trim().also{require(it.length in 1..1800)}.split("|")
   require(q.size==9&&q[0]=="HADER-ATTEND-SYNC-REQUEST-v1"&&q[1]==a.groupId&&q[2]==a.id&&q[4].toLongOrNull()==binding.revision&&
    q[7]==identity.encryptionKey&&DeviceIdentity.verify(identity.publicKey,q.take(8).joinToString("|"),q[8])){"أنشئ طلب مزامنة من هذا الجهاز"}
-  val p=token.trim().also{require(it.length in 1..2_000_000)}.split("|")
+  val p=token.trim().also{require(it.length in 1..AttendanceSyncWire.MAX_BYTES)}.split("|")
   val ownerKey=requireNotNull(d.group(a.groupId)).ownerKey
   require(p.size==6&&p[0]=="HADER-ATTEND-SYNC-v1"&&p[1]==ownerKey&&
    DeviceIdentity.verify(ownerKey,p.take(5).joinToString("|"),p[5])){"توقيع ملف الحضور غير موثق"}

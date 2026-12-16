@@ -1392,7 +1392,7 @@ class MainActivity:Activity(){
    while(true){
     val n=input.read(buffer)
     if(n<0)break
-    require(n>0&&out.size()+n<=2_000_000){"ملف المزامنة غير صالح أو كبير"}
+    require(AttendanceSyncWire.canAppend(out.size(),n)){"ملف المزامنة غير صالح أو كبير"}
     out.write(buffer,0,n)
    }
    String(out.toByteArray(),Charsets.UTF_8)
