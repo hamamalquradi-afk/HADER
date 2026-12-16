@@ -1284,6 +1284,33 @@ class PhaseTwoAndroidTest {
   assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(currentOffer.id)!!.status)
   assertEquals(Rules.DEPUTY,replacement.actor()!!.role)
  }
+ @Test fun acceptedOwnershipOfferSerializesHandoverAndCanBeCancelledByOwner(){
+  fun deputy(name:String):Pair<User,Administration>{
+   val u=svc.createDeputy(name,setOf("STUDENTS"))
+   val (remote,_)=other()
+   val challenge=svc.challengeText(u.id)
+   val proof=remote.proof(challenge).split("|")
+   remote.acceptGrant(svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false),proof[0],svc.ownerFingerprint())
+   return u to remote
+  }
+  val (first,firstDevice)=deputy("First synthetic deputy")
+  val (second,secondDevice)=deputy("Second synthetic deputy")
+  val offer1=svc.pendingTransfer(first.id)
+  val offer2=svc.pendingTransfer(second.id)
+  val acceptance1=firstDevice.signTransferAcceptance(offer1.signedOffer)
+  val acceptance2=secondDevice.signTransferAcceptance(offer2.signedOffer)
+  svc.verifyTransferAcceptance(acceptance1)
+  assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(acceptance2)}
+  assertThrows(IllegalArgumentException::class.java){svc.pendingTransfer(second.id)}
+  assertThrows(IllegalArgumentException::class.java){firstDevice.cancelOwnershipTransfer(offer1.id)}
+  svc.cancelOwnershipTransfer(offer1.id)
+  assertEquals("CANCELLED",db.dao().transfer(offer1.id)!!.status)
+  assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(acceptance1)}
+  svc.verifyTransferAcceptance(acceptance2)
+  assertEquals(listOf(offer2.id),svc.openOwnershipTransfers().map{it.first.id})
+  assertEquals(Rules.OWNER,svc.actor()!!.role)
+  assertEquals(Rules.DEPUTY,secondDevice.actor()!!.role)
+ }
  @Test fun closedTermAndReactivation(){val t=svc.createTerm("Term");svc.closeTerm(t.id);assertNull(svc.activeTerm());svc.activateTerm(t.id);assertEquals(t.id,svc.activeTerm()!!.id);svc.archiveTerm(t.id);assertNull(svc.activeTerm())}
  @Test fun migrationPreservesVersionOne(){
   val name="hader-migration-"+java.util.UUID.randomUUID()+".db"

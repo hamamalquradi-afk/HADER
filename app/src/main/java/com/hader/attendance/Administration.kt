@@ -1287,8 +1287,19 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   audit(a,"APPLY_DEVICE_REVOCATION",a.id,parts[5])
  }
  fun signedRevocations(uid:String):List<String>{val a=owner();require(d.user(uid)?.groupId==a.groupId);return d.revocations(uid).map{it.signedNotice}}
+ internal fun openOwnershipTransfers():List<Pair<OwnershipTransfer,String>> =tx{
+  val a=owner()
+  d.openOwnershipTransfers(a.groupId).map{it to requireNotNull(d.user(it.candidateId)).name}
+ }
+ internal fun cancelOwnershipTransfer(transferId:String)=tx{
+  val a=owner();val t=requireNotNull(d.transfer(transferId))
+  require(t.groupId==a.groupId&&t.status in setOf("PENDING","ACCEPTED_PENDING_HANDOVER")){"عرض النقل غير قابل للإلغاء"}
+  d.updateTransfer(t.copy(status="CANCELLED"));audit(a,"CANCEL_TRANSFER",t.id)
+ }
  fun pendingTransfer(candidateId:String)=tx{
-  val a=owner();val candidate=requireNotNull(d.user(candidateId));require(candidate.groupId==a.groupId&&candidate.role==Rules.DEPUTY&&candidate.active)
+  val a=owner()
+  require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا قبل إصدار عرض آخر"}
+  val candidate=requireNotNull(d.user(candidateId));require(candidate.groupId==a.groupId&&candidate.role==Rules.DEPUTY&&candidate.active)
   val key=requireNotNull(d.binding(candidateId)).also{require(it.active)}.publicKey;val transferId=id()
   val offer="HADER-TRANSFER-v1|"+a.groupId+"|"+candidateId+"|"+key+"|"+transferId+"|"+now()
   OwnershipTransfer(transferId,a.groupId,candidateId,offer+"|"+identity.sign(offer),"PENDING",now()).also{d.transfer(it);audit(a,"OFFER_TRANSFER",it.id)}
@@ -1314,6 +1325,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    p[2]==fingerprintText(t.signedOffer)&&DeviceIdentity.verify(b.publicKey,p.take(3).joinToString("|"),p[3])){
    "عرض نقل المسؤولية غير صالح؛ أنشئ عرضًا جديدًا إذا تغير الجهاز المرتبط"
   }
+  require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا"}
   d.updateTransfer(t.copy(status="ACCEPTED_PENDING_HANDOVER"));audit(a,"ACCEPT_TRANSFER_PENDING",t.id)
  }
  private fun fingerprintText(value:String)=java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}

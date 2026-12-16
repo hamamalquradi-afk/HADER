@@ -1197,6 +1197,19 @@ class MainActivity:Activity(){
    }
   }
   button("تسجيل قبول نقل المسؤولية"){form("إثبات القبول الموقع",listOf("نص الإثبات" to "")){v->work({service.verifyTransferAcceptance(v[0])}){showText("تم التحقق","القبول مسجل؛ النقل النهائي معلق حتى تسليم البيانات والتحقق من المالك الجديد.")}}}
+  button("إدارة عروض نقل المسؤولية"){
+   work({service.openOwnershipTransfers()}){offers->
+    if(offers.isEmpty())Toast.makeText(this,"لا توجد عروض نقل مفتوحة",Toast.LENGTH_SHORT).show()
+    else choose("إلغاء عرض قبل التسليم",offers.map{(t,name)->
+     name+" • "+if(t.status=="ACCEPTED_PENDING_HANDOVER")"قبول معلق" else "عرض معلق"
+    }){index->
+     val id=offers[index].first.id
+     confirm("إلغاء العرض؟ يبقى المندوب الحالي مسؤولًا عن المجموعة."){
+      work({service.cancelOwnershipTransfer(id)}){admins()}
+     }
+    }
+   }
+  }
   button("إضافة مسؤول مفوض"){form("المسؤول",listOf("الاسم" to "")){v->
    val selected=BooleanArray(Rules.permissions.size)
    AlertDialog.Builder(this).setTitle("نطاق الصلاحيات").setMultiChoiceItems(arrayOf("الطلاب","الدكاترة","المواد","الجداول","الحضور"),selected){_,i,b->selected[i]=b}.setPositiveButton("اعتماد"){_,_->work({service.createDeputy(v[0],Rules.permissions.filterIndexed{i,_->selected[i]}.toSet())}){admins()}}.setNegativeButton("إلغاء",null).show()

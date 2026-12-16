@@ -98,6 +98,8 @@ interface HaderDao {
  @Insert fun transfer(v:OwnershipTransfer)
  @Update fun updateTransfer(v:OwnershipTransfer)
  @Query("SELECT * FROM OwnershipTransfers WHERE id=:id") fun transfer(id:String):OwnershipTransfer?
+ @Query("SELECT * FROM OwnershipTransfers WHERE groupId=:groupId AND status IN ('PENDING','ACCEPTED_PENDING_HANDOVER') ORDER BY createdAt DESC, id") fun openOwnershipTransfers(groupId:String):List<OwnershipTransfer>
+ @Query("SELECT EXISTS(SELECT 1 FROM OwnershipTransfers WHERE groupId=:groupId AND status='ACCEPTED_PENDING_HANDOVER')") fun hasAcceptedOwnershipTransfer(groupId:String):Boolean
  @Insert fun subgroup(v:Subgroup)
  @Update fun updateSubgroup(v:Subgroup)
  @Query("SELECT * FROM Subgroups WHERE termId=:t ORDER BY label,id") fun subgroups(t:String):List<Subgroup>
