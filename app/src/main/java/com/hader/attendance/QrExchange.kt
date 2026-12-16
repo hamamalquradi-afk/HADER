@@ -25,10 +25,8 @@ import java.util.concurrent.Executors
 
 internal object QrExchange {
  const val RESULT="com.hader.attendance.QR_TEXT"
- const val MAX_TEXT=2300
-
  fun bitmap(value:String):Bitmap? {
-  if(value.length !in 1..MAX_TEXT||value.any{it.code !in 32..126})return null
+  if(!QrInput.accepts(value))return null
   val size=768
   val matrix=try{QRCodeWriter().encode(value,BarcodeFormat.QR_CODE,size,size)}catch(_:WriterException){return null}
    catch(_:IllegalArgumentException){return null}
@@ -101,7 +99,12 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
   if(camera!==c||!resumed)return
   val size=c.parameters.previewSize
   c.setOneShotPreviewCallback{bytes,source->
-   if(camera!==source||!resumed||isFinishing||bytes==null)return@setOneShotPreviewCallback
+   if(camera!==source||!resumed||isFinishing)return@setOneShotPreviewCallback
+   if(bytes==null||!QrInput.hasUsableFrame(size.width,size.height,bytes.size)){
+    // A rejected frame must not consume the only registered callback.
+    scan(c)
+    return@setOneShotPreviewCallback
+   }
    decoder.execute{
     val text=try{
      val yuv=PlanarYUVLuminanceSource(bytes,size.width,size.height,0,0,size.width,size.height,false)
@@ -109,7 +112,7 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
     }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
     runOnUiThread{
      if(!isFinishing&&camera===c&&resumed){
-      if(text!=null&&text.length in 1..QrExchange.MAX_TEXT){
+      if(text!=null&&QrInput.accepts(text)){
        setResult(RESULT_OK,Intent().putExtra(QrExchange.RESULT,text))
        finish()
       }else scan(c)
