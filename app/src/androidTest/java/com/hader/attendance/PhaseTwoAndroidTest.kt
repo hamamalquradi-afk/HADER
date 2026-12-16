@@ -1304,7 +1304,9 @@ class PhaseTwoAndroidTest {
   assertEquals("PENDING",db.dao().transfer(oldOffer.id)!!.status)
   assertEquals(Rules.OWNER,svc.actor()!!.role)
   val currentOffer=svc.pendingTransfer(deputy.id)
-  svc.verifyTransferAcceptance(replacement.signTransferAcceptance(currentOffer.signedOffer))
+  val prepared=replacement.signTransferAcceptance(currentOffer.signedOffer,prepareRecipient=true)
+  assertNotNull(OwnershipAcceptance.parse(prepared)?.recipientKey)
+  svc.verifyTransferAcceptance(prepared)
   assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(currentOffer.id)!!.status)
   assertEquals(Rules.DEPUTY,replacement.actor()!!.role)
  }

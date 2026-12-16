@@ -1304,25 +1304,32 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val offer="HADER-TRANSFER-v1|"+a.groupId+"|"+candidateId+"|"+key+"|"+transferId+"|"+now()
   OwnershipTransfer(transferId,a.groupId,candidateId,offer+"|"+identity.sign(offer),"PENDING",now()).also{d.transfer(it);audit(a,"OFFER_TRANSFER",it.id)}
  }
- fun signTransferAcceptance(offer:String):String{
+ fun signTransferAcceptance(offer:String,prepareRecipient:Boolean=false):String{
   val a=current();require(a.role==Rules.DEPUTY&&offer.length<3000)
   val p=offer.trim().split("|");require(p.size==7&&p[0]=="HADER-TRANSFER-v1"&&p[1]==a.groupId&&p[2]==a.id&&p[3]==identity.publicKey)
   val time=p[5].toLong();require(now()>=time&&now()-time<=86400000)
   val ownerKey=requireNotNull(d.group(a.groupId)).ownerKey
   require(DeviceIdentity.verify(ownerKey,p.take(6).joinToString("|"),p[6])){"عرض غير موثوق"}
-  val accept="HADER-TRANSFER-ACCEPT-v1|"+p[4]+"|"+fingerprintText(offer.trim())
+  val digest=fingerprintText(offer.trim())
+  if(!prepareRecipient){
+   val legacy="HADER-TRANSFER-ACCEPT-v1|"+p[4]+"|"+digest
+   return legacy+"|"+identity.sign(legacy)
+  }
+  val binding=requireNotNull(d.binding(a.id))
+  require(binding.active&&binding.publicKey==identity.publicKey){"اعتماد جهاز النائب غير صالح"}
+  val accept=OwnershipAcceptance.message(p[4],digest,binding.revision,identity.encryptionKey)
   return accept+"|"+identity.sign(accept)
  }
  fun verifyTransferAcceptance(acceptance:String)=tx{
-  val a=owner();require(acceptance.length<2000)
-  val p=acceptance.trim().split("|");require(p.size==4&&p[0]=="HADER-TRANSFER-ACCEPT-v1")
-  val t=requireNotNull(d.transfer(p[1]));require(t.groupId==a.groupId&&t.status=="PENDING"&&now()-t.createdAt in 0L..86400000L)
+  val a=owner()
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات القبول غير صالح"}
+  val t=requireNotNull(d.transfer(proof.transferId));require(t.groupId==a.groupId&&t.status=="PENDING"&&now()-t.createdAt in 0L..86400000L)
   val u=requireNotNull(d.user(t.candidateId));val b=requireNotNull(d.binding(u.id))
   val offer=t.signedOffer.split("|")
   require(u.groupId==a.groupId&&u.active&&u.role==Rules.DEPUTY&&b.active&&
    OwnershipOffer.matches(offer,a.groupId,u.id,b.publicKey,t.id,now())&&
    DeviceIdentity.verify(identity.publicKey,offer.take(6).joinToString("|"),offer[6])&&
-   p[2]==fingerprintText(t.signedOffer)&&DeviceIdentity.verify(b.publicKey,p.take(3).joinToString("|"),p[3])){
+   proof.matches(fingerprintText(t.signedOffer),b.revision)&&DeviceIdentity.verify(b.publicKey,proof.signedMessage,proof.signature)){
    "عرض نقل المسؤولية غير صالح؛ أنشئ عرضًا جديدًا إذا تغير الجهاز المرتبط"
   }
   require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا"}
