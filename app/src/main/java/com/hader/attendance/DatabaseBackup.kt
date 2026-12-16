@@ -96,7 +96,18 @@ internal object DatabaseBackup {
   })
  }
 
- fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?):HaderDatabase{
+ fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?):HaderDatabase =
+  withCheckedSnapshot(context,snapshot){name,candidate->
+   val actor=Administration(candidate,identity).actor()
+   require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
+   HaderDatabase.activate(context,name)
+   candidate
+  }
+
+ // Storage and schema checks do not activate the candidate or grant any authority.
+ private fun withCheckedSnapshot(
+  context:Context,snapshot:ByteArray,accept:(String,HaderDatabase)->HaderDatabase
+ ):HaderDatabase{
   require(snapshot.size in 1..MAX_DATABASE&&SqliteSnapshotHeader.isComplete(snapshot)){"قاعدة النسخة تالفة أو غير مكتملة"}
   val name="hader-restored-"+UUID.randomUUID()+".db"
   val file=context.getDatabasePath(name)
@@ -113,10 +124,11 @@ internal object DatabaseBackup {
    }
    val candidate=HaderDatabase.openNamed(context,name)
    db=candidate
-   val actor=Administration(candidate,identity).actor()
-   require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
-   HaderDatabase.activate(context,name)
-   return candidate
+   // Room opens lazily; check the migrated schema before it can replace the live database.
+   candidate.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{
+    require(!it.moveToFirst()){"علاقات قاعدة النسخة غير سليمة بعد الترحيل"}
+   }
+   return accept(name,candidate)
   }catch(e:Exception){
    try{db?.close()}finally{context.deleteDatabase(name)}
    throw e

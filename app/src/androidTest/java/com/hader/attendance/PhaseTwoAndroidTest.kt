@@ -149,6 +149,12 @@ class PhaseTwoAndroidTest {
    }
    assertEquals(before,prefs.getString("active",null))
    assertEquals("00050",original.students().single().universityId)
+   val databasesBefore=context.databaseList().toSet()
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,"synthetic-other-owner")
+   }
+   assertEquals(before,prefs.getString("active",null))
+   assertEquals(databasesBefore,context.databaseList().toSet())
    restored=DatabaseBackup.stage(testContext,verified,key,actor.id)
    assertEquals("00050",Administration(restored,key).students().single().universityId)
    assertEquals("00050",original.students().single().universityId)
