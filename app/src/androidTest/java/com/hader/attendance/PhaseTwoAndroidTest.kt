@@ -201,6 +201,11 @@ class PhaseTwoAndroidTest {
    owner.verifyTransferAcceptance(receipt)
    assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,"wrong-owner")}
    val envelope=owner.prepareOwnershipSnapshot(context,receipt,actor.id)
+   val digest=remote.inspectOwnershipSnapshot(context,envelope,receipt)
+   assertTrue(digest.matches(Regex("[0-9a-f]{64}")))
+   assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipSnapshot(context,envelope,receipt)}
+   val damaged=envelope.copyOf().also{it[it.lastIndex]=(it.last().toInt() xor 1).toByte()}
+   assertThrows(IllegalArgumentException::class.java){remote.inspectOwnershipSnapshot(context,damaged,receipt)}
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
    try{assertTrue(SqliteSnapshotHeader.isComplete(prepared))}finally{prepared.fill(0)}
    assertEquals("00072",owner.students().single().universityId)
