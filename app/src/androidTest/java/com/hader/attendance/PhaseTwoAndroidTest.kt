@@ -142,6 +142,13 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(corrupted.inputStream(),pass,key)}
    val verified=DatabaseBackup.decrypt(encrypted.inputStream(),pass,key)
    assertArrayEquals(data,verified)
+   val prefs=testContext.getSharedPreferences("hader-database",0)
+   val before=prefs.getString("active",null)
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified.copyOf(verified.size-1),key,actor.id)
+   }
+   assertEquals(before,prefs.getString("active",null))
+   assertEquals("00050",original.students().single().universityId)
    restored=DatabaseBackup.stage(testContext,verified,key,actor.id)
    assertEquals("00050",Administration(restored,key).students().single().universityId)
    assertEquals("00050",original.students().single().universityId)

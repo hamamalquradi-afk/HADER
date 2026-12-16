@@ -97,7 +97,7 @@ internal object DatabaseBackup {
  }
 
  fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?):HaderDatabase{
-  require(snapshot.size in 1..MAX_DATABASE)
+  require(snapshot.size in 1..MAX_DATABASE&&SqliteSnapshotHeader.isComplete(snapshot)){"قاعدة النسخة تالفة أو غير مكتملة"}
   val name="hader-restored-"+UUID.randomUUID()+".db"
   val file=context.getDatabasePath(name)
   val parent=requireNotNull(file.parentFile)
