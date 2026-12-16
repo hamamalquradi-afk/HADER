@@ -51,6 +51,17 @@ class OwnershipSnapshotStagingTest{
   assertEquals(4,sealedFiles().size)
  }
 
+ @Test fun outgoingCopiesAreSeparatedAndReloadedExactly(){
+  save("transfer",other)
+  assertNull(OwnershipSnapshotStaging.readOutgoing(folder.root,"group","deputy","transfer"){})
+  OwnershipSnapshotStaging.persist(folder.root,"group","deputy","transfer",initial,
+   OwnershipSnapshotReceipt.digest(initial),outgoing=true){}
+  assertArrayEquals(initial,OwnershipSnapshotStaging.readOutgoing(folder.root,"group","deputy","transfer"){})
+  assertNull(OwnershipSnapshotStaging.readOutgoing(folder.root,"other","deputy","transfer"){})
+  assertNull(OwnershipSnapshotStaging.readOutgoing(folder.root,"group","other","transfer"){})
+  assertEquals(2,sealedFiles().size)
+ }
+
  @Test fun receiptBindsExactAcceptanceRevisionAndCiphertext(){
   val acceptance=OwnershipSnapshotReceipt.digest(byteArrayOf(20))
   val snapshot=OwnershipSnapshotReceipt.digest(initial)
@@ -80,6 +91,6 @@ class OwnershipSnapshotStagingTest{
 
  private fun sealedFiles()=folder.root.walkTopDown().filter{it.name.endsWith(".sealed")}.toList()
  private fun save(id:String,bytes:ByteArray,sync:(File)->Unit={}){
-  OwnershipSnapshotStaging.persist(folder.root,"group","deputy",id,bytes,OwnershipSnapshotReceipt.digest(bytes),sync)
+  OwnershipSnapshotStaging.persist(folder.root,"group","deputy",id,bytes,OwnershipSnapshotReceipt.digest(bytes),syncDirectory=sync)
  }
 }

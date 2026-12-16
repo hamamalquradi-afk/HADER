@@ -47,6 +47,19 @@ internal object OwnershipSnapshotWire {
  }
 
  fun open(wire:ByteArray,acceptedReceipt:String,recipientPrivateKey:Key,verify:(String,String)->Boolean):ByteArray{
+  val start=verifyEnvelope(wire,acceptedReceipt,verify)
+  val wrappedStart=start+magic.size+32
+  val ivStart=wrappedStart+WRAPPED
+  val body=start+headerSize
+  val secret=rsa(Cipher.DECRYPT_MODE,recipientPrivateKey).doFinal(wire,wrappedStart,WRAPPED)
+  try{
+   require(secret.size==32)
+   return gcm(Cipher.DECRYPT_MODE,secret,wire.copyOfRange(ivStart,body),wire.copyOfRange(start,body))
+    .doFinal(wire,body,wire.size-body)
+  }finally{secret.fill(0)}
+ }
+
+ internal fun verifyEnvelope(wire:ByteArray,acceptedReceipt:String,verify:(String,String)->Boolean):Int{
   require(wire.size in (2+1+headerSize+TAG+1)..maxWireSize)
   val signatureSize=ByteBuffer.wrap(wire).short.toInt()
   val start=2+signatureSize
@@ -57,14 +70,7 @@ internal object OwnershipSnapshotWire {
   val signature=String(wire,2,signatureSize,Charsets.US_ASCII)
   // Confirm trusted owner and exact ciphertext before touching the private key.
   require(verify(signatureMessage(wire,start),signature)){"توقيع ملف تجهيز النقل غير صالح"}
-  val ivStart=wrappedStart+WRAPPED
-  val body=start+headerSize
-  val secret=rsa(Cipher.DECRYPT_MODE,recipientPrivateKey).doFinal(wire,wrappedStart,WRAPPED)
-  try{
-   require(secret.size==32)
-   return gcm(Cipher.DECRYPT_MODE,secret,wire.copyOfRange(ivStart,body),wire.copyOfRange(start,body))
-    .doFinal(wire,body,wire.size-body)
-  }finally{secret.fill(0)}
+  return start
  }
 
  private fun scope(receipt:String):ByteArray{

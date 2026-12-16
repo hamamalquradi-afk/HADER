@@ -8,21 +8,20 @@ import java.security.MessageDigest
 
 /** Store only authenticated ciphertext; these files are not active databases or authorization. */
 internal object OwnershipSnapshotStaging {
- private const val folder="ownership-prepared"
+ private const val incomingFolder="ownership-prepared"
+ private const val outgoingFolder="ownership-outgoing"
  private const val suffix=".sealed"
  private const val MAX_FILES=4
 
  @Synchronized fun persist(root:File,groupId:String,userId:String,transferId:String,envelope:ByteArray,
-  expectedDigest:String,syncDirectory:(File)->Unit){
+  expectedDigest:String,outgoing:Boolean=false,syncDirectory:(File)->Unit){
   require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize&&
    OwnershipSnapshotReceipt.digest(envelope)==expectedDigest)
-  val space=File(root,folder)
+  val space=File(root,if(outgoing)outgoingFolder else incomingFolder)
   require((space.isDirectory||space.mkdir())&&space.isDirectory){"تعذّر تجهيز مساحة نقل الملكية"}
   // A restored database cannot redirect or roll back this app-private, no-backup directory.
   syncDirectory(root)
-  val slot=OwnershipSnapshotReceipt.digest(
-   listOf(groupId,userId,transferId).joinToString(""){"${it.length}:$it"}.toByteArray(Charsets.UTF_8))
-  val target=File(space,slot+suffix)
+  val target=target(space,groupId,userId,transferId)
   val scratch=File(space,"pending.tmp")
   if(target.exists()){
    require(matches(target,envelope.size,expectedDigest)){"حُفظ ملف آخر لهذا النقل بالفعل"}
@@ -36,6 +35,29 @@ internal object OwnershipSnapshotStaging {
   }
   syncDirectory(space)
   require(matches(target,envelope.size,expectedDigest)){"تعذّر التحقق من ملف النقل المحفوظ"}
+ }
+
+ @Synchronized fun readOutgoing(root:File,groupId:String,userId:String,transferId:String,
+  syncDirectory:(File)->Unit):ByteArray?{
+  val space=File(root,outgoingFolder)
+  val file=target(space,groupId,userId,transferId)
+  if(!file.exists())return null
+  val length=file.length()
+  require(file.isFile&&length in 1..OwnershipSnapshotWire.maxWireSize.toLong()){"ملف النقل المحفوظ غير صالح"}
+  syncDirectory(root)
+  syncDirectory(space)
+  val bytes=ByteArray(length.toInt())
+  java.io.DataInputStream(file.inputStream()).use{input->
+   input.readFully(bytes)
+   require(input.read()==-1){"تغيّر حجم ملف النقل المحفوظ"}
+  }
+  return bytes
+ }
+
+ private fun target(space:File,groupId:String,userId:String,transferId:String):File{
+  val slot=OwnershipSnapshotReceipt.digest(
+   listOf(groupId,userId,transferId).joinToString(""){"${it.length}:$it"}.toByteArray(Charsets.UTF_8))
+  return File(space,slot+suffix)
  }
 
  private fun matches(file:File,length:Int,digest:String):Boolean{

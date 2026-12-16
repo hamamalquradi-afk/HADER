@@ -202,10 +202,10 @@ class PhaseTwoAndroidTest {
    remote.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),request[0],owner.ownerFingerprint())
    val offer=owner.pendingTransfer(deputy.id)
    val receipt=remote.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
-   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
    owner.verifyTransferAcceptance(receipt)
-   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,"wrong-owner")}
-   val envelope=owner.prepareOwnershipSnapshot(context,receipt,actor.id)
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,"wrong-owner")}
+   val envelope=owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)
    val digest=remote.inspectOwnershipSnapshot(context,envelope,receipt)
    assertTrue(digest.matches(Regex("[0-9a-f]{64}")))
    assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipSnapshot(context,envelope,receipt)}
@@ -219,8 +219,10 @@ class PhaseTwoAndroidTest {
    val retry=requireNotNull(OwnershipSnapshotReceipt.parse(remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)))
    assertEquals(saved.message,retry.message)
    assertThrows(IllegalArgumentException::class.java){remote.stageOwnershipSnapshot(stagingContext,damaged,receipt)}
-   val another=owner.prepareOwnershipSnapshot(context,receipt,actor.id)
-   assertThrows(IllegalArgumentException::class.java){remote.stageOwnershipSnapshot(stagingContext,another,receipt)}
+   assertArrayEquals(envelope,owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id))
+   assertEquals(digest,owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id))
+   val altered=signed.replace(digest,OwnershipSnapshotReceipt.digest(damaged))
+   assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,altered,actor.id)}
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
    try{assertTrue(SqliteSnapshotHeader.isComplete(prepared))}finally{prepared.fill(0)}
    assertEquals("00072",owner.students().single().universityId)
@@ -228,7 +230,8 @@ class PhaseTwoAndroidTest {
    assertEquals(Rules.DEPUTY,remote.actor()!!.role)
    assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
    owner.cancelOwnershipTransfer(offer.id)
-   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
   }finally{source.close();context.deleteDatabase(name);storage.deleteRecursively()}
  }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}

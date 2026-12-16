@@ -1352,29 +1352,70 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return t.id
  }
 
+ private data class OutgoingOwnership(val ownerId:String,val groupId:String,val transferId:String,
+  val deviceKey:String,val revision:Long)
+
+ private fun outgoingOwnership(acceptance:String,expectedOwnerId:String):OutgoingOwnership{
+  val source=owner()
+  require(source.id==expectedOwnerId){"تغير حساب المندوب"}
+  val transferId=requireOwnershipPreparation(source,acceptance)
+  val transfer=requireNotNull(d.transfer(transferId))
+  val binding=requireNotNull(d.binding(transfer.candidateId))
+  return OutgoingOwnership(source.id,source.groupId,transferId,binding.publicKey,binding.revision)
+ }
+
+ private fun syncOwnershipDirectory(folder:java.io.File){
+  val fd=android.system.Os.open(folder.absolutePath,android.system.OsConstants.O_RDONLY,0)
+  try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+ }
+
+ private fun readOutgoingOwnership(context:android.content.Context,source:OutgoingOwnership,acceptance:String):ByteArray?{
+  val saved=OwnershipSnapshotStaging.readOutgoing(context.noBackupFilesDir,source.groupId,source.ownerId,
+   source.transferId,::syncOwnershipDirectory)?:return null
+  OwnershipSnapshotWire.verifyEnvelope(saved,acceptance){msg,sig->DeviceIdentity.verify(identity.publicKey,msg,sig)}
+  return saved
+ }
+
  /** File preparation only. This does not publish the file, freeze the owner, or activate another database. */
  internal fun prepareOwnershipSnapshot(context:android.content.Context,acceptance:String,expectedOwnerId:String):ByteArray{
-  val source=tx{
-   owner().also{a->
-    require(a.id==expectedOwnerId){"تغير حساب المندوب"}
-    requireOwnershipPreparation(a,acceptance)
-   }
-  }
+  val source=tx{outgoingOwnership(acceptance,expectedOwnerId)}
   fun verifySource(){
-   val a=owner()
-   require(a.id==source.id&&a.groupId==source.groupId){"تغير حساب المندوب أو المجموعة"}
-   requireOwnershipPreparation(a,acceptance)
+   require(outgoingOwnership(acceptance,expectedOwnerId)==source){"تغير اعتماد نقل الملكية أثناء التجهيز"}
+  }
+  readOutgoingOwnership(context,source,acceptance)?.let{saved->
+   tx{verifySource()}
+   return saved
   }
   val raw=DatabaseBackup.snapshot(context,db,::verifySource)
   val compact=try{
    OwnershipSnapshotSanitizer.compact(context,raw,source.groupId,identity.publicKey)
   }finally{raw.fill(0)}
-  return try{
+  try{
    val sealed=OwnershipSnapshotWire.seal(compact,acceptance,identity::sign)
    tx{verifySource()}
-   sealed
+   OwnershipSnapshotStaging.persist(context.noBackupFilesDir,source.groupId,source.ownerId,source.transferId,
+    sealed,OwnershipSnapshotReceipt.digest(sealed),outgoing=true,syncDirectory=::syncOwnershipDirectory)
+   tx{verifySource()}
+   return sealed
   }finally{compact.fill(0)}
  }
+
+ /** Verifies receipt of the exact persisted package. No authority change or permission to activate. */
+ internal fun verifyOwnershipSnapshotReceipt(context:android.content.Context,acceptance:String,receipt:String,
+  expectedOwnerId:String):String{
+  val source=tx{outgoingOwnership(acceptance,expectedOwnerId)}
+  val prepared=requireNotNull(readOutgoingOwnership(context,source,acceptance)){"لا توجد نسخة صادرة محفوظة لهذا العرض"}
+  val digest=OwnershipSnapshotReceipt.digest(prepared)
+  val proof=requireNotNull(OwnershipSnapshotReceipt.parse(receipt)){"إقرار الاستلام غير صالح"}
+  return tx{
+   require(outgoingOwnership(acceptance,expectedOwnerId)==source&&
+    proof.transferId==source.transferId&&proof.revision==source.revision&&
+    proof.acceptanceDigest==fingerprintText(acceptance.trim())&&proof.snapshotDigest==digest&&
+    DeviceIdentity.verify(source.deviceKey,proof.message,proof.signature)){"إقرار الاستلام لا يطابق النسخة المجهزة"}
+   digest
+  }
+ }
+
  /** A read-only check: it never installs this database or acknowledges durable receipt. */
  private fun ownershipSnapshotRecipient(proof:OwnershipAcceptance.Proof,acceptance:String):OwnershipSnapshotSanitizer.Recipient{
   require(proof.recipientKey==identity.encryptionKey){"ملف التجهيز ليس لهذا الجهاز"}
@@ -1412,8 +1453,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val digest=verifyOwnershipSnapshot(context,copy,acceptance,proof,scope)
   val message=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,digest)
   OwnershipSnapshotStaging.persist(context.noBackupFilesDir,scope.groupId,scope.userId,scope.transferId,copy,digest){folder->
-   val fd=android.system.Os.open(folder.absolutePath,android.system.OsConstants.O_RDONLY,0)
-   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+   syncOwnershipDirectory(folder)
   }
   return tx{
    require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء الحفظ"}
