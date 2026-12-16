@@ -184,6 +184,33 @@ class PhaseTwoAndroidTest {
    pass.fill('\u0000')
   }
  }
+ @Test fun preparesEncryptedSnapshotOnlyForAcceptedActiveRecipient(){
+  val name="qa-ownership-prepare-"+java.util.UUID.randomUUID()+".db"
+  val source=HaderDatabase.openNamed(context,name)
+  try{
+   val owner=Administration(source,key)
+   val actor=owner.createGroup("Synthetic group","Synthetic owner")
+   owner.addStudent("طالب نقل تجريبي","00072")
+   val deputy=owner.createDeputy("Synthetic deputy",setOf("STUDENTS"))
+   val (remote,recipient)=other()
+   val request=remote.proof(owner.challengeText(deputy.id)).split("|")
+   remote.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),request[0],owner.ownerFingerprint())
+   val offer=owner.pendingTransfer(deputy.id)
+   val receipt=remote.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,actor.id)}
+   owner.verifyTransferAcceptance(receipt)
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,"wrong-owner")}
+   val envelope=owner.prepareOwnershipSnapshot(context,receipt,actor.id)
+   val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
+   try{assertTrue(SqliteSnapshotHeader.isComplete(prepared))}finally{prepared.fill(0)}
+   assertEquals("00072",owner.students().single().universityId)
+   assertEquals(Rules.OWNER,owner.actor()!!.role)
+   assertEquals(Rules.DEPUTY,remote.actor()!!.role)
+   assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
+   owner.cancelOwnershipTransfer(offer.id)
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(context,receipt,actor.id)}
+  }finally{source.close();context.deleteDatabase(name)}
+ }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}
  @Test fun structuredImportPreviewDoesNotWriteAndStaleBatchRollsBack(){

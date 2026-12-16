@@ -193,7 +193,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  internal fun acceptAttendanceProof(sessionId:String,token:String)=tx{
   val a=owner()
-  val p=token.trim().also{require(it.length in 1..QrExchange.MAX_TEXT)}.split("|")
+  val p=token.trim().also{require(it.length in 1..QrInput.MAX_TEXT)}.split("|")
   require(p.size==12&&p[0]=="HADER-ATTEND-PROOF-v1"&&p[3]==sessionId){"الإثبات لا يخص هذه الجلسة"}
   val time=now()
   val lecture=checkedAttendanceChallenge(p.subList(1,9),a,time)
@@ -1343,13 +1343,37 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   if(proof.recipientKey!=null)audit(a,"BIND_TRANSFER_PREPARE",t.id,fingerprintText(acceptance.trim()))
  }
  // No data disclosure or ownership transition; export must authorize again at the snapshot boundary.
- internal fun authorizeOwnershipPreparation(acceptance:String):String=tx{
-  val a=owner()
+ internal fun authorizeOwnershipPreparation(acceptance:String):String=tx{requireOwnershipPreparation(owner(),acceptance)}
+ private fun requireOwnershipPreparation(a:User,acceptance:String):String{
   val (t,proof)=validateOwnershipAcceptance(a,acceptance,"ACCEPTED_PENDING_HANDOVER")
   require(proof.recipientKey!=null&&d.hasOwnershipPreparationReceipt(a.id,t.id,fingerprintText(acceptance.trim()))){
    "إثبات تجهيز النقل غير مطابق للقبول المسجل؛ ألغِ العرض وأنشئ عرضًا جديدًا"
   }
-  t.id
+  return t.id
+ }
+
+ /** File preparation only. This does not publish the file, freeze the owner, or activate another database. */
+ internal fun prepareOwnershipSnapshot(context:android.content.Context,acceptance:String,expectedOwnerId:String):ByteArray{
+  val source=tx{
+   owner().also{a->
+    require(a.id==expectedOwnerId){"تغير حساب المندوب"}
+    requireOwnershipPreparation(a,acceptance)
+   }
+  }
+  fun verifySource(){
+   val a=owner()
+   require(a.id==source.id&&a.groupId==source.groupId){"تغير حساب المندوب أو المجموعة"}
+   requireOwnershipPreparation(a,acceptance)
+  }
+  val raw=DatabaseBackup.snapshot(context,db,::verifySource)
+  val compact=try{
+   OwnershipSnapshotSanitizer.compact(context,raw,source.groupId,identity.publicKey)
+  }finally{raw.fill(0)}
+  return try{
+   val sealed=OwnershipSnapshotWire.seal(compact,acceptance,identity::sign)
+   tx{verifySource()}
+   sealed
+  }finally{compact.fill(0)}
  }
  private fun fingerprintText(value:String)=java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
 }

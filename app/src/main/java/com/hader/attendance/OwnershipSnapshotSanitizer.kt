@@ -14,9 +14,15 @@ internal object OwnershipSnapshotSanitizer {
  )
  private val allowedTables=groupTables+setOf("room_master_table","android_metadata")
 
- fun compact(context:Context,bytes:ByteArray,groupId:String,ownerKey:String):ByteArray{
+ // Only this process writes these randomly named files, and calls are serialized.
+ @Synchronized fun compact(context:Context,bytes:ByteArray,groupId:String,ownerKey:String):ByteArray{
   require(bytes.size in 1..OwnershipSnapshotWire.MAX_SNAPSHOT&&SqliteSnapshotHeader.isComplete(bytes)){"ملف تجهيز النقل غير مكتمل"}
-  val staged=File.createTempFile("hader-ownership-",".db",context.noBackupFilesDir)
+  val scratch=File(context.noBackupFilesDir,"ownership-scratch")
+  check(scratch.isDirectory||scratch.mkdirs()){"تعذر إنشاء مجلد تجهيز النقل"}
+  val leftovers=requireNotNull(scratch.listFiles()){"تعذر قراءة مجلد تجهيز النقل"}
+  leftovers.filter{it.isFile&&it.name.startsWith("hader-ownership-")&&it.name.endsWith(".db")}
+   .forEach{check(SQLiteDatabase.deleteDatabase(it)){"تعذر تنظيف ملف تجهيز نقل مؤقت"}}
+  val staged=File.createTempFile("hader-ownership-",".db",scratch)
   try{
    staged.outputStream().use{it.write(bytes)}
    SQLiteDatabase.openDatabase(staged.path,null,SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
