@@ -157,6 +157,17 @@ class PhaseTwoAndroidTest {
    assertEquals(databasesBefore,context.databaseList().toSet())
    restored=DatabaseBackup.stage(testContext,verified,key,actor.id)
    assertEquals("00050",Administration(restored,key).students().single().universityId)
+   val reopened=HaderDatabase.open(testContext)
+   try{
+    assertEquals("00050",Administration(reopened,key).students().single().universityId)
+   }finally{reopened.close()}
+   val missing="hader-restored-"+java.util.UUID.randomUUID()+".db"
+   val live=prefs.getString("active",null)
+   assertTrue(prefs.edit().putString("active",missing).commit())
+   try{
+    assertThrows(IllegalStateException::class.java){HaderDatabase.open(testContext)}
+    assertFalse(testContext.getDatabasePath(missing).exists())
+   }finally{assertTrue(prefs.edit().putString("active",live).commit())}
    assertEquals("00050",original.students().single().universityId)
   }finally{
    restored?.let{val name=it.openHelper.databaseName;it.close();if(name!=null)context.deleteDatabase(name)}

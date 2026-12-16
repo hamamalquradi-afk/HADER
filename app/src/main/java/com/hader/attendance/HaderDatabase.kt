@@ -191,11 +191,15 @@ abstract class HaderDatabase:RoomDatabase(){
     SchemaFive.install(db)
    }
   }
-  fun open(context:Context)=openNamed(context,context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)?:"hader.db")
+  fun open(context:Context):HaderDatabase{
+   val restored=context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)
+   return openNamed(context,ActiveDatabaseSelection.resolve(restored){name->hasRestoredDatabase(context,name)})
+  }
+  private fun hasRestoredDatabase(context:Context,name:String)=context.getDatabasePath(name).let{it.isFile&&it.length()>0L}
   internal fun openNamed(context:Context,name:String)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,name)
    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
   internal fun activate(context:Context,name:String){
-   require(name.matches(Regex("hader-restored-[0-9a-f-]{36}\\.db")))
+   ActiveDatabaseSelection.requireRestored(name){hasRestoredDatabase(context,it)}
    check(context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).edit().putString("active",name).commit()){"تعذر اعتماد النسخة المستعادة"}
   }
  }
