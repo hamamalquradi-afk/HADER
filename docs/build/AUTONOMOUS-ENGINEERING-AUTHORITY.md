@@ -29,3 +29,24 @@ Use branch `integration/v1-consolidated` for candidate work. Its push validation
 Implementations in the candidate cover manual session recording and closure, late and absence status, audited correction and excuses, signed QR proofs, BLE proof exchange, signed student receipts and encrypted attendance transfer to authorized lecturers and deputies. CR-011 includes explicitly confirmed creation and linking and shared assignments for identical time/subject/room on a defined active room. CR-014 keeps historical enrollment parsing and binds each new request to the intended action and binding revision. Attendance reports can be exported as CSV or PDF. Encrypted backups restore only to the original owner installation and retain the previous database file. A production certificate transition and recovery across a different installation remain independent of this backup workflow.
 
 Still required: physical historical upgrade on an installed signed build, real BLE exchange with two devices, enrollment and replacement across devices, delivery and application of signed revocations, notifications, complete timetable import, report/backup device checks, and consolidated acceptance. Receipts and encrypted attendance files are explicit local exchanges. Real radio and camera behavior needs device evidence. The final release lock, repository privacy and separate owner-controlled production signing and data-preservation requirements apply.
+
+## HADER BATCH-FIRST & SINGLE-BUILD DELIVERY V3.0 — 2026-12-16
+
+Owner authorization: `HADER-V1-BATCH-FINAL-DELIVERY-20261216`. Replaces earlier repeated full builds and routine approval pauses. Product scope, role checks, data integrity, signing, physical-device acceptance and production release gates remain mandatory. Retain owner deferrals.
+
+1. Reconcile live main, CI and physical evidence; avoid concurrent writers.
+2. Stage the remaining approved implementation on `staging/hader-v1-batch-final`, outside existing full-build push triggers. Use targeted local validation where useful and review the entire diff before integration. Do not build for documentation-only changes.
+3. Run one comprehensive verification where possible after the candidate is ready. Keep the current owner-only signing checks; do not bypass a mandatory separate signing execution. Batch source fixes after collecting all failures; for infrastructure faults prefer retrying only affected jobs.
+4. Keep source implementation, CI, field acceptance and release distinct. Keep the existing STABLE-TEST certificate. FINAL-RELEASE remains locked pending physical QA, repository privacy, separate owner-controlled production signing and backup, safe data preservation and explicit production approval. Current password-protected backups require the original Android Keystore identity; do not treat them as cross-install backups or recommend uninstalling.
+
+### Batch checkpoint
+
+Baseline `f8f5e44b5d78ec197a7a487a52b1350bdb31c0bc`, [STABLE-TEST #38](https://github.com/hamamalquradi-afk/HADER/actions/runs/49153408885), 1.0.0/code 4/Room 5. JVM 122/122; API 26 and 35 each 94/94; four historical emulator upgrade paths passed. The owner confirmed an in-place physical-phone upgrade, launch and retention of existing synthetic records. Do not repeat already supported checks without a relevant change. CR-011 and CR-014 are already present; do not reimplement them.
+
+**Remaining field acceptance (one coordinated two-phone session, not executed):**
+- Use a lead delegate and eligible synthetic student in the same approved lecture. Verify QR enrollment and the two-way attendance challenge/proof exchange; a second submission to the same session must leave one attendance row.
+- Verify direct BLE attendance, interruption/recovery and QR fallback. Confirm replacement and signed revocation on the test binding (obsolete binding rejected after revocation is applied), receipts and authorized local attendance sync.
+- Verify timetable import/approval and reopening, notifications, PDF/CSV content in Arabic, and encrypted backup and restore within the original installation. Verify offline use and performance with the synthetic roster of at least 500. Record device/API, build SHA, expected and actual results and measured timings; never disclose identifiers, passwords or keys.
+- Separate production-signature data transition from ordinary backup. Verify it on disposable synthetic fixtures, with data/authority integrity and interrupted-transfer recovery, before any recommendation involving a certificate change.
+
+**Source review:** Queued host-side GATT replies could throw after Bluetooth or permission changes. Protect the GATT response boundary without changing proof validation. No new build or real-device acceptance has been recorded for the staging change.

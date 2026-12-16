@@ -42,6 +42,21 @@ internal class BluetoothAttendance(private val context:Context,private val worke
   val advertiser=requireNotNull(adapter.bluetoothLeAdvertiser){"هذا الجهاز لا يدعم إعلان BLE"}
   val operation=generation
   val pending=mutableMapOf<String,ByteArray>()
+  // Android can queue a callback before Bluetooth is disabled or permission is revoked.
+  fun respond(active:BluetoothGattServer,device:BluetoothDevice,requestId:Int,status:Int,offset:Int,value:ByteArray?){
+   if(generation!=operation)return
+   try{
+    active.sendResponse(device,requestId,status,offset,value)
+   }catch(e:RuntimeException){
+    if(e !is SecurityException&&e !is IllegalStateException)throw e
+    main.post{
+     if(generation!=operation)return@post
+     close()
+     events("توقف الحضور عبر البلوتوث؛ تحقق من تشغيل البلوتوث وصلاحياته ثم أعد المحاولة")
+    }
+   }
+  }
+
   val callback=object:BluetoothGattServerCallback(){
    override fun onServiceAdded(status:Int,service:BluetoothGattService){
     main.post{
@@ -64,7 +79,7 @@ internal class BluetoothAttendance(private val context:Context,private val worke
      if(generation!=operation)return@execute
      val active=server?:return@execute
      if(characteristic.uuid!=CHALLENGE||offset<0){
-      active.sendResponse(device,requestId,BluetoothGatt.GATT_FAILURE,offset,null)
+      respond(active,device,requestId,BluetoothGatt.GATT_FAILURE,offset,null)
       return@execute
      }
      val address=device.address
@@ -75,8 +90,8 @@ internal class BluetoothAttendance(private val context:Context,private val worke
       }else requireNotNull(pending[address])
      }catch(_:Exception){null}
      if(bytes==null||offset>=bytes.size)
-      active.sendResponse(device,requestId,BluetoothGatt.GATT_FAILURE,offset,null)
-     else active.sendResponse(device,requestId,BluetoothGatt.GATT_SUCCESS,offset,bytes.copyOfRange(offset,bytes.size))
+      respond(active,device,requestId,BluetoothGatt.GATT_FAILURE,offset,null)
+     else respond(active,device,requestId,BluetoothGatt.GATT_SUCCESS,offset,bytes.copyOfRange(offset,bytes.size))
     }
    }
 
@@ -91,10 +106,14 @@ internal class BluetoothAttendance(private val context:Context,private val worke
       val proof=String(value,Charsets.US_ASCII)
       val prefix="HADER-ATTEND-PROOF-v1|"+String(original,Charsets.US_ASCII)+"|"
       require(proof.startsWith(prefix))
+      if(generation!=operation)return@execute
       accept(proof)
-      active.sendResponse(device,requestId,BluetoothGatt.GATT_SUCCESS,0,null)
-      main.post{if(generation==operation)events("تم تسجيل إثبات حضور عبر البلوتوث")}
-     }catch(_:Exception){if(responseNeeded)active.sendResponse(device,requestId,BluetoothGatt.GATT_FAILURE,0,null)}
+     }catch(_:Exception){
+      if(responseNeeded)respond(active,device,requestId,BluetoothGatt.GATT_FAILURE,0,null)
+      return@execute
+     }
+     respond(active,device,requestId,BluetoothGatt.GATT_SUCCESS,0,null)
+     main.post{if(generation==operation)events("تم تسجيل إثبات حضور عبر البلوتوث")}
     }
    }
 
