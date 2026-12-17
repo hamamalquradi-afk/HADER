@@ -49,6 +49,18 @@ class OwnershipFreezeStoreTest {
   persist()
  }
 
+ @Test fun frozenGroupCannotChangeDatabaseSelector(){
+  var activated=false
+  OwnershipFreezeStore.whileNotFrozen(folder.root,"group"){activated=true}
+  assertTrue(activated)
+  activated=false
+  persist()
+  assertThrows(IllegalArgumentException::class.java){
+   OwnershipFreezeStore.whileNotFrozen(folder.root,"group"){activated=true}
+  }
+  assertFalse(activated)
+ }
+
  @Test fun invalidSignerOrScopeCannotWriteFreeze(){
   assertThrows(IllegalArgumentException::class.java){persist(scope.copy(transferId="../other"))}
   assertThrows(IllegalArgumentException::class.java){

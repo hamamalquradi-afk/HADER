@@ -100,7 +100,7 @@ internal object DatabaseBackup {
   withCheckedSnapshot(context,snapshot){name,candidate->
    val actor=Administration(candidate,identity).actor()
    require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
-   HaderDatabase.activate(context,name)
+   OwnershipFreezeStore.whileNotFrozen(context.noBackupFilesDir,actor.groupId){HaderDatabase.activate(context,name)}
    candidate
   }
 

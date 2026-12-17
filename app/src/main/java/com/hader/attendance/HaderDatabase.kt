@@ -169,6 +169,9 @@ interface HaderDao {
 @Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class,Subgroup::class,StudentSubgroup::class,SubjectMembership::class,SubjectTeacher::class,RoomRecord::class,LectureAssignment::class,ImportBatch::class,ImportItem::class],version=5,exportSchema=true)
 abstract class HaderDatabase:RoomDatabase(){
  abstract fun dao():HaderDao
+ // Named/production databases are always tied to the installation, not to a restorable file.
+ internal var ownershipFreezeRoot:java.io.File?=null
+  private set
  companion object {
   val MIGRATION_1_2=object:androidx.room.migration.Migration(1,2){
    override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
@@ -200,6 +203,7 @@ abstract class HaderDatabase:RoomDatabase(){
   private fun hasRestoredDatabase(context:Context,name:String)=context.getDatabasePath(name).let{it.isFile&&it.length()>0L}
   internal fun openNamed(context:Context,name:String)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,name)
    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
+   .also{it.ownershipFreezeRoot=context.noBackupFilesDir}
   internal fun activate(context:Context,name:String){
    ActiveDatabaseSelection.requireRestored(name){hasRestoredDatabase(context,it)}
    check(context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).edit().putString("active",name).commit()){"تعذر اعتماد النسخة المستعادة"}

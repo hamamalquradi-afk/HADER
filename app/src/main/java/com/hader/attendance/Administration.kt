@@ -8,7 +8,12 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  private val d=db.dao()
  private fun id()=UUID.randomUUID().toString()
  private fun now()=clock.millis()
- fun actor():User?=d.localUser(identity.publicKey)?.takeIf{u->d.binding(u.id)?.let{it.active&&it.publicKey==identity.publicKey}==true&&(u.role!=Rules.OWNER||d.group(u.groupId)?.ownerKey==identity.publicKey)}
+ fun actor():User?{
+  val user=d.localUser(identity.publicKey)?:return null
+  if(user.role==Rules.OWNER)db.ownershipFreezeRoot?.let{OwnershipFreezeStore.requireNotFrozen(it,user.groupId)}
+  return user.takeIf{u->d.binding(u.id)?.let{it.active&&it.publicKey==identity.publicKey}==true&&
+   (u.role!=Rules.OWNER||d.group(u.groupId)?.ownerKey==identity.publicKey)}
+ }
  private fun current()=requireNotNull(actor()){"لم يعتمد هذا الجهاز"}
  private fun owner():User=current().also{require(it.role==Rules.OWNER&&d.group(it.groupId)?.ownerKey==identity.publicKey){"هذه صلاحية المندوب فقط"}}
  private fun requireAccess(permission:String,subject:String?=null):User {

@@ -184,6 +184,50 @@ class PhaseTwoAndroidTest {
    pass.fill('\u0000')
   }
  }
+ @Test fun frozenOwnerCannotUseCurrentOrOlderDatabaseSnapshot(){
+  val suffix=java.util.UUID.randomUUID().toString()
+  val name="qa-freeze-$suffix.db"
+  val root=java.io.File(context.noBackupFilesDir,"qa-freeze-$suffix")
+  val prefName="qa-freeze-selector-$suffix"
+  val prefs=context.getSharedPreferences(prefName,android.content.Context.MODE_PRIVATE)
+  assertTrue(root.mkdir())
+  val testContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=root
+   override fun getSharedPreferences(name:String,mode:Int)=
+    if(name=="hader-database")prefs else super.getSharedPreferences(name,mode)
+  }
+  val source=HaderDatabase.openNamed(testContext,name)
+  var historical:HaderDatabase?=null
+  try{
+   val owner=Administration(source,key)
+   val actor=owner.createGroup("Synthetic frozen group","Synthetic owner")
+   owner.addStudent("طالب تجريبي قديم","00042")
+   val bytes=DatabaseBackup.snapshot(testContext,source){owner.authorizeOwner(actor.id)}
+   try{
+    val older=DatabaseBackup.stage(testContext,bytes,key,actor.id)
+    historical=older
+    assertEquals(actor.id,Administration(older,key).actor()?.id)
+    val active=prefs.getString("active",null)
+    val scope=OwnershipFreezeStore.Scope(actor.groupId,actor.id,"synthetic-transfer",1,
+     "1".repeat(64),"2".repeat(64),"3".repeat(64))
+    OwnershipFreezeStore.persist(root,scope,key::sign,
+     {m,sig->DeviceIdentity.verify(key.publicKey,m,sig)}){}
+    assertThrows(IllegalArgumentException::class.java){owner.actor()}
+    assertThrows(IllegalArgumentException::class.java){owner.addStudent("طالب مرفوض","00043")}
+    assertThrows(IllegalArgumentException::class.java){Administration(older,key).actor()}
+    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.stage(testContext,bytes,key,actor.id)}
+    assertEquals(active,prefs.getString("active",null))
+    assertEquals(1,source.dao().studentCount(actor.groupId))
+   }finally{bytes.fill(0)}
+  }finally{
+   historical?.let{val old=it.openHelper.databaseName;it.close();if(old!=null)context.deleteDatabase(old)}
+   source.close()
+   context.deleteDatabase(name)
+   context.deleteSharedPreferences(prefName)
+   root.deleteRecursively()
+  }
+ }
+
  @Test fun preparesEncryptedSnapshotOnlyForAcceptedActiveRecipient(){
   val name="qa-ownership-prepare-"+java.util.UUID.randomUUID()+".db"
   val storage=java.io.File(context.noBackupFilesDir,name)

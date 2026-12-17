@@ -35,6 +35,12 @@ internal object OwnershipFreezeStore {
   require(attributes(marker(directory,groupId))==null){"صلاحيات المندوب مجمّدة لنقل الملكية"}
  }
 
+ /** Use at the local database selector boundary; execute no DB queries while holding this lock. */
+ @Synchronized fun <T> whileNotFrozen(root:File,groupId:String,action:()->T):T{
+  requireNotFrozen(root,groupId)
+  return action()
+ }
+
  /** Use only after all ordinary/restore paths consult the guard and a fresh source state is proven. */
  @Synchronized fun persist(root:File,scope:Scope,sign:(String)->String,verify:(String,String)->Boolean,
   syncDirectory:(File)->Unit){
