@@ -13,7 +13,7 @@ import org.junit.rules.TemporaryFolder
 class OwnershipFreezeStoreTest {
  @get:Rule val folder=TemporaryFolder()
  private val pair=KeyPairGenerator.getInstance("EC").apply{initialize(256)}.generateKeyPair()
- private val scope=OwnershipFreezeStore.Scope("group","owner","transfer",3,"1".repeat(64),"2".repeat(64),"3".repeat(64))
+ private val scope=OwnershipFreezeStore.Scope("group","owner","transfer",3,"1".repeat(64),"2".repeat(64),"3".repeat(64),"7".repeat(64))
 
  @Test fun freezeSurvivesRetryAndDoesNotAffectAnotherGroup(){
   OwnershipFreezeStore.requireNotFrozen(folder.root,"group")
@@ -69,6 +69,60 @@ class OwnershipFreezeStoreTest {
   OwnershipFreezeStore.requireNotFrozen(folder.root,"group")
  }
 
+ private val claim=OwnershipActivation.Claim("group","owner","deputy","transfer",3,
+  "1".repeat(64),"2".repeat(64),"3".repeat(64),"4".repeat(64),"5".repeat(64))
+
+ @Test fun preparedActivationResumesOnlyAfterItsExactFreeze(){
+  prepare()
+  val stored=activation().readText()
+  assertThrows(IllegalArgumentException::class.java){resume()}
+  OwnershipFreezeStore.requireNotFrozen(folder.root,"group")
+  prepare(sign={error("A retry must use the original bytes")})
+  val prepared=OwnershipFreezeStore.preparedScope(folder.root,claim,::verify){}
+  persist(prepared)
+  assertEquals(stored,resume())
+  assertEquals(claim,OwnershipActivation.parse(resume(),::verify))
+  assertThrows(IllegalArgumentException::class.java){prepare()}
+ }
+
+ @Test fun freezeForDifferentActivationCannotReleaseStagedToken(){
+  prepare()
+  persist(scope)
+  assertThrows(IllegalArgumentException::class.java){resume()}
+ }
+
+ @Test fun wrongReceiptOrSuccessorCannotReplaceStagedRecord(){
+  prepare()
+  val stored=activation().readText()
+  for(wrong in listOf(claim.copy(receiptDigest="a".repeat(64)),claim.copy(successorId="other"),
+   claim.copy(successorKeyDigest="b".repeat(64)),claim.copy(revision=4))){
+   assertThrows(IllegalArgumentException::class.java){prepare(wrong)}
+   assertThrows(IllegalArgumentException::class.java){
+    OwnershipFreezeStore.preparedScope(folder.root,wrong,::verify){}
+   }
+  }
+  assertEquals(stored,activation().readText())
+  OwnershipFreezeStore.requireNotFrozen(folder.root,"group")
+ }
+
+ @Test fun invalidTokenOrSyncDoesNotExportOrEraseFreeze(){
+  prepare()
+  persist(OwnershipFreezeStore.preparedScope(folder.root,claim,::verify){})
+  assertThrows(IOException::class.java){
+   OwnershipFreezeStore.resumeActivation(folder.root,"group",::verify){throw IOException("synthetic sync")}
+  }
+  val otherSigned=OwnershipActivation.sign(claim,::sign)
+  // A different signed byte sequence with the same claim does not match the frozen token.
+  assertNotEquals(otherSigned,activation().readText())
+  activation().writeText(otherSigned)
+  assertThrows(IllegalArgumentException::class.java){resume()}
+  assertThrows(IllegalArgumentException::class.java){OwnershipFreezeStore.requireNotFrozen(folder.root,"group")}
+ }
+
+ private fun prepare(candidate:OwnershipActivation.Claim=claim,sign:(String)->String=::sign)=
+  OwnershipFreezeStore.prepareActivation(folder.root,candidate,sign,::verify){}
+ private fun resume()=OwnershipFreezeStore.resumeActivation(folder.root,"group",::verify){}
+ private fun activation()=folder.root.walkTopDown().single{it.name.endsWith(".activation")}
  private fun record()=folder.root.walkTopDown().single{it.name.endsWith(".freeze")}
  private fun persist(target:OwnershipFreezeStore.Scope=scope,sync:(File)->Unit={}){
   OwnershipFreezeStore.persist(folder.root,target,::sign,::verify,sync)

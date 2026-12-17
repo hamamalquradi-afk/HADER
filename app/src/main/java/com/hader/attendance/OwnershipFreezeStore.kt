@@ -2,7 +2,9 @@ package com.hader.attendance
 
 import java.io.DataInputStream
 import java.io.File
-import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -12,17 +14,17 @@ import java.util.Base64
 
 /** Durable outgoing boundary for a future handover. Not an activation token and never backed up with Room. */
 internal object OwnershipFreezeStore {
- private const val TYPE="HADER-OWNERSHIP-FREEZE-v1"
+ private const val TYPE="HADER-OWNERSHIP-FREEZE-v2"
  private const val LIMIT=1536
  private val hash=Regex("[0-9a-f]{64}")
  private val id=Regex("[A-Za-z0-9_-]{1,128}")
 
  data class Scope(val groupId:String,val ownerId:String,val transferId:String,val revision:Long,
-  val acceptanceDigest:String,val envelopeDigest:String,val sourceStateDigest:String) {
+  val acceptanceDigest:String,val envelopeDigest:String,val sourceStateDigest:String,val activationDigest:String) {
   fun canonical():String{
    require(listOf(groupId,ownerId,transferId).all(id::matches)&&revision>0&&
-    listOf(acceptanceDigest,envelopeDigest,sourceStateDigest).all(hash::matches))
-   return listOf(TYPE,groupId,ownerId,transferId,revision.toString(),acceptanceDigest,envelopeDigest,sourceStateDigest)
+    listOf(acceptanceDigest,envelopeDigest,sourceStateDigest,activationDigest).all(hash::matches))
+   return listOf(TYPE,groupId,ownerId,transferId,revision.toString(),acceptanceDigest,envelopeDigest,sourceStateDigest,activationDigest)
     .joinToString("|")
   }
  }
@@ -55,14 +57,76 @@ internal object OwnershipFreezeStore {
    require(signatureValid(sig)&&verify(canonical,sig))
    val bytes="$canonical|$sig".toByteArray(Charsets.US_ASCII)
    require(bytes.size in 1..LIMIT)
-   val scratch=File(directory,destination.name+".tmp")
-   try{
-    FileOutputStream(scratch).use{it.write(bytes);it.fd.sync()}
-    Files.move(scratch.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
-   }finally{if(scratch.exists())scratch.delete()}
+   install(destination,bytes)
   }
   syncDirectory(directory)
   require(canonical==readVerified(destination,verify)){"لا يطابق سجل التجميد هذا النقل"}
+ }
+
+ /**
+  * Stage one authenticated recovery record per group. It is not exported here.
+  * A different claim cannot overwrite it. Keep callers disabled until safe cancellation exists.
+  */
+ @Synchronized fun prepareActivation(root:File,claim:OwnershipActivation.Claim,
+  sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  requireNotFrozen(root,claim.groupId)
+  claim.canonical()
+  val directory=File(root,"ownership-freezes")
+  if(attributes(directory)==null)require(directory.mkdir())
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  val file=activationFile(directory,claim.groupId)
+  if(attributes(file)==null){
+   val wire=OwnershipActivation.sign(claim,sign)
+   require(OwnershipActivation.parse(wire,verify)==claim)
+   install(file,wire.toByteArray(Charsets.US_ASCII))
+  }
+  syncDirectory(directory)
+  require(OwnershipActivation.parse(readWire(file,OwnershipActivation.MAX_WIRE),verify)==claim)
+ }
+
+ /** Read verified scope without exporting a token. Callers must still revalidate fresh Room state. */
+ @Synchronized fun preparedScope(root:File,claim:OwnershipActivation.Claim,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Scope{
+  val directory=File(root,"ownership-freezes")
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  syncDirectory(directory)
+  val wire=readWire(activationFile(directory,claim.groupId),OwnershipActivation.MAX_WIRE)
+  require(OwnershipActivation.parse(wire,verify)==claim)
+  return OwnershipActivation.freezeScope(claim,wire)
+ }
+
+ /** Resend the exact staged bytes only after the matching freeze is durable and authenticated. */
+ @Synchronized fun resumeActivation(root:File,groupId:String,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit):String{
+  val directory=File(root,"ownership-freezes")
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  syncDirectory(directory)
+  val wire=readWire(activationFile(directory,groupId),OwnershipActivation.MAX_WIRE)
+  val claim=OwnershipActivation.parse(wire,verify)
+  require(claim.groupId==groupId)
+  val frozen=readVerified(marker(directory,groupId),verify)
+  require(frozen==OwnershipActivation.freezeScope(claim,wire).canonical())
+  return wire
+ }
+
+ private fun activationFile(directory:File,groupId:String)=
+  File(directory,marker(directory,groupId).nameWithoutExtension+".activation")
+
+ private fun install(destination:File,bytes:ByteArray){
+  val scratch=File(destination.parentFile,destination.name+".tmp")
+  try{
+   // Use a fresh inode; never follow a leftover temporary symlink.
+   Files.deleteIfExists(scratch.toPath())
+   FileChannel.open(scratch.toPath(),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE).use{channel->
+    val buffer=ByteBuffer.wrap(bytes)
+    while(buffer.hasRemaining())check(channel.write(buffer)>0)
+    channel.force(true)
+   }
+   Files.move(scratch.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
+  }finally{Files.deleteIfExists(scratch.toPath())}
  }
 
  private fun marker(directory:File,groupId:String):File{
@@ -74,16 +138,21 @@ internal object OwnershipFreezeStore {
   Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
  }catch(_:NoSuchFileException){null}
 
- private fun readVerified(file:File,verify:(String,String)->Boolean):String{
+ private fun readWire(file:File,limit:Int):String{
   val metadata=requireNotNull(attributes(file))
   val length=metadata.size()
-  require(metadata.isRegularFile&&length in 1..LIMIT.toLong())
+  require(metadata.isRegularFile&&length in 1..limit.toLong())
   val bytes=ByteArray(length.toInt())
   DataInputStream(file.inputStream()).use{input->
    input.readFully(bytes)
    require(input.read()==-1)
   }
-  val wire=String(bytes,Charsets.US_ASCII)
+  require(bytes.all{it.toInt() in 32..126})
+  return String(bytes,Charsets.US_ASCII)
+ }
+
+ private fun readVerified(file:File,verify:(String,String)->Boolean):String{
+  val wire=readWire(file,LIMIT)
   val split=wire.lastIndexOf('|')
   require(split>0)
   val message=wire.substring(0,split)
