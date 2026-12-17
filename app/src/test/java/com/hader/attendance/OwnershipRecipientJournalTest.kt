@@ -98,6 +98,34 @@ class OwnershipRecipientJournalTest{
   }
  }
 
+ @Test fun pendingDeniesOrdinaryUseAndAuthenticatedSettlementRejectsRollback(){
+  val root=temp.newFolder()
+  val journal=OwnershipRecipientJournal
+  journal.requireOrdinarySelection(root,tx.priorName,::verify){}
+  journal.persist(root,tx,::sign,::verify){}
+  rejects<IllegalStateException>{journal.requireOrdinarySelection(root,tx.priorName,::verify){}}
+  rejects<IllegalStateException>{journal.requireOrdinarySelection(root,tx.candidateName,::verify){}}
+  rejects<IllegalArgumentException>{
+   journal.settle(root,tx,tx.priorName,tx.priorState,tx.candidateState,::sign,::verify){}
+  }
+  rejects<IllegalArgumentException>{
+   journal.settle(root,tx,tx.candidateName,tx.candidateState,tx.priorState,::sign,::verify){}
+  }
+  journal.settle(root,tx,tx.candidateName,tx.candidateState,tx.candidateState,::sign,::verify){}
+  rejects<IOException>{journal.requireOrdinarySelection(root,tx.candidateName,::verify){throw IOException("sync")}}
+  journal.requireOrdinarySelection(root,tx.candidateName,::verify){}
+  rejects<IllegalStateException>{journal.requireOrdinarySelection(root,tx.priorName,::verify){}}
+  journal.settle(root,tx,tx.candidateName,"e".repeat(64),tx.candidateState,{error("no re-signing")},::verify){}
+  File(root,"ownership-recipient-settled").writeText("bad")
+  rejects<IllegalArgumentException>{journal.requireOrdinarySelection(root,tx.candidateName,::verify){}}
+ }
+
+ @Test fun orphanSettlementCanNeverAllowOrdinaryAccess(){
+  val root=temp.newFolder()
+  File(root,"ownership-recipient-settled").writeText("orphan")
+  rejects<IllegalStateException>{OwnershipRecipientJournal.requireOrdinarySelection(root,tx.priorName,::verify){}}
+ }
+
  private fun sign(value:String):String=signWith(value,key)
 
  private fun signWith(value:String,signingKey:java.security.KeyPair):String=Signature.getInstance("SHA256withECDSA").run{

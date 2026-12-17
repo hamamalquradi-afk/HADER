@@ -51,24 +51,7 @@ internal object OwnershipRecipientJournal {
   */
  @Synchronized fun persist(root:File,expected:Pending,sign:(String)->String,verify:(String,String)->Boolean,
   syncDirectory:(File)->Unit){
-  val message=expected.message()
-  val destination=journal(root)
-  if(attributes(destination)==null){
-   val signature=sign(message)
-   require(validSignature(signature)&&verify(message,signature))
-   val bytes="$message|$signature".toByteArray(Charsets.US_ASCII)
-   require(bytes.size in 1..MAX_BYTES)
-   val temp=Files.createTempFile(root.toPath(),".ownership-recipient-",".tmp")
-   try{
-    FileChannel.open(temp,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS).use{channel->
-     val buffer=ByteBuffer.wrap(bytes)
-     while(buffer.hasRemaining())check(channel.write(buffer)>0)
-     channel.force(true)
-    }
-    check(attributes(destination)==null)
-    Files.move(temp,destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
-   }finally{Files.deleteIfExists(temp)}
-  }
+  writeRecord(journal(root),expected.message(),sign,verify)
   resume(root,expected,verify,syncDirectory)
  }
 
@@ -85,8 +68,74 @@ internal object OwnershipRecipientJournal {
 
  /** Authenticate before using a single field. Callers must bind to the exact transfer proof. */
  @Synchronized fun read(root:File,verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Pending{
-  val file=journal(root)
   syncDirectory(root)
+  val message=readMessage(journal(root),verify)
+  val f=message.split('|')
+  require(f.size==12&&f[0]==TYPE)
+  return Pending(f[1],f[2],f[3],f[4],f[5],f[6],f[7],f[8],f[9],f[10],f[11]).also{
+   require(it.message()==message)
+  }
+ }
+
+ /**
+  * Record completion only after the exact candidate is durably selected and revalidated.
+  * The caller must hold DatabaseTransition and supply canonical SQLite digests, not wire claims.
+  */
+ @Synchronized fun settle(root:File,expected:Pending,selectedName:String,selectedState:String,
+  candidateState:String,sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  resume(root,expected,verify,syncDirectory)
+  val terminal=settlement(root)
+  require(selectedName==expected.candidateName){"لم تُحدد قاعدة النقل المتحققة"}
+  if(attributes(terminal)==null){
+   require(classify(expected,selectedName,selectedState,candidateState)==SelectorState.ALREADY_CANDIDATE)
+   writeRecord(terminal,settlementMessage(expected),sign,verify)
+  }
+  syncDirectory(root)
+  require(readMessage(terminal,verify)==settlementMessage(expected)){"سجل إتمام النقل لا يطابق التجهيز"}
+ }
+
+ /**
+  * Before ordinary access, a pending transition must be resolved by the recovery path.
+  * After settlement, only the settled candidate name is legal; its records may now evolve.
+  */
+ @Synchronized fun requireOrdinarySelection(root:File,selectedName:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val pendingFile=journal(root)
+  val settledFile=settlement(root)
+  if(attributes(pendingFile)==null){
+   check(attributes(settledFile)==null){"سجل إتمام النقل بلا نقطة استئناف"}
+   return
+  }
+  val pending=read(root,verify,syncDirectory)
+  check(attributes(settledFile)!=null){"يجب استئناف نقل الملكية قبل استخدام قاعدة البيانات"}
+  require(readMessage(settledFile,verify)==settlementMessage(pending)){"سجل إتمام النقل لا يطابق التجهيز"}
+  check(selectedName==pending.candidateName){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
+ }
+
+ private fun settlement(root:File)=File(requireNotNull(journal(root).parentFile),"ownership-recipient-settled")
+
+ private fun settlementMessage(pending:Pending):String=
+  "HADER-OWNERSHIP-RECIPIENT-SETTLED-v1|"+OwnershipSnapshotReceipt.digest(pending.message().toByteArray(Charsets.US_ASCII))
+
+ private fun writeRecord(destination:File,message:String,sign:(String)->String,verify:(String,String)->Boolean){
+  if(attributes(destination)==null){
+   val signature=sign(message)
+   require(validSignature(signature)&&verify(message,signature))
+   val bytes="$message|$signature".toByteArray(Charsets.US_ASCII)
+   require(bytes.size in 1..MAX_BYTES)
+   val temp=Files.createTempFile(requireNotNull(destination.parentFile).toPath(),".ownership-recipient-",".tmp")
+   try{
+    FileChannel.open(temp,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS).use{channel->
+     val buffer=ByteBuffer.wrap(bytes)
+     while(buffer.hasRemaining())check(channel.write(buffer)>0)
+     channel.force(true)
+    }
+    check(attributes(destination)==null)
+    Files.move(temp,destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
+   }finally{Files.deleteIfExists(temp)}
+  }
+ }
+
+ private fun readMessage(file:File,verify:(String,String)->Boolean):String{
   val metadata=requireNotNull(attributes(file))
   require(metadata.isRegularFile&&metadata.size() in 1..MAX_BYTES.toLong())
   val buffer=ByteBuffer.allocate(metadata.size().toInt()+1)
@@ -106,11 +155,7 @@ internal object OwnershipRecipientJournal {
   val message=wire.substring(0,split)
   val signature=wire.substring(split+1)
   require(validSignature(signature)&&verify(message,signature)){"توقيع نقطة استئناف نقل الملكية غير صالح"}
-  val f=message.split('|')
-  require(f.size==12&&f[0]==TYPE)
-  return Pending(f[1],f[2],f[3],f[4],f[5],f[6],f[7],f[8],f[9],f[10],f[11]).also{
-   require(it.message()==message)
-  }
+  return message
  }
 
  private fun journal(root:File):File{
