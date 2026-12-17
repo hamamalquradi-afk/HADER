@@ -107,6 +107,38 @@ class OwnershipSnapshotStagingTest{
   assertNull(OwnershipSnapshotReceipt.parse("$token|unexpected"))
  }
 
+ @Test fun readinessRejectsScopeChangesAndKeepsTheFirstSignedState(){
+  val key=java.security.KeyPairGenerator.getInstance("EC").apply{initialize(256)}.generateKeyPair()
+  val publicKey=java.util.Base64.getEncoder().encodeToString(key.public.encoded)
+  val state=OwnershipSnapshotReceipt.digest(initial)
+  val altered=OwnershipSnapshotReceipt.digest(other)
+  val receipt=OwnershipSnapshotReceipt.message("transfer",1,state,altered)
+  fun sign(value:String)=java.util.Base64.getEncoder().encodeToString(java.security.Signature.getInstance("SHA256withECDSA").run{
+   initSign(key.private);update(value.toByteArray(Charsets.US_ASCII));sign()
+  })
+  fun verify(value:String,signature:String)=DeviceIdentity.verify(publicKey,value,signature)
+  fun pin(digest:String)=OwnershipSnapshotStaging.pinRecipientReadiness(folder.root,"group","deputy","transfer",receipt,
+   "hader.db",digest,::sign,::verify){}
+  fun requirePin(message:String=receipt,database:String="hader.db",digest:String=state,user:String="deputy")=
+   OwnershipSnapshotStaging.requireRecipientReadiness(folder.root,"group",user,"transfer",message,database,digest,::verify){}
+  assertThrows(IllegalArgumentException::class.java){requirePin()}
+  pin(state)
+  val stored=sealedFiles().single()
+  val original=stored.readBytes()
+  pin(state)
+  assertArrayEquals(original,stored.readBytes())
+  requirePin()
+  assertThrows(IllegalArgumentException::class.java){requirePin(database="hader-other.db")}
+  assertThrows(IllegalArgumentException::class.java){requirePin(message=receipt.replace("|1|","|2|"))}
+  assertThrows(IllegalArgumentException::class.java){requirePin(user="different")}
+  assertThrows(IllegalArgumentException::class.java){pin(altered)}
+  assertArrayEquals(original,stored.readBytes())
+  requirePin()
+  stored.appendText("x")
+  assertThrows(IllegalArgumentException::class.java){requirePin()}
+  assertThrows(IllegalArgumentException::class.java){pin(state)}
+ }
+
  private fun sealedFiles()=folder.root.walkTopDown().filter{it.name.endsWith(".sealed")}.toList()
  private fun save(id:String,bytes:ByteArray,sync:(File)->Unit={}){
   OwnershipSnapshotStaging.persist(folder.root,"group","deputy",id,bytes,OwnershipSnapshotReceipt.digest(bytes),syncDirectory=sync)

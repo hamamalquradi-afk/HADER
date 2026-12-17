@@ -13,15 +13,58 @@ import java.security.MessageDigest
 internal object OwnershipSnapshotStaging {
  private const val incomingFolder="ownership-prepared"
  private const val outgoingFolder="ownership-outgoing"
+ private const val readinessFolder="ownership-recipient-readiness"
+ private const val maxReadiness=4096
  private const val suffix=".sealed"
  private const val MAX_FILES=4
 
  @Synchronized fun persist(root:File,groupId:String,userId:String,transferId:String,envelope:ByteArray,
   expectedDigest:String,outgoing:Boolean=false,syncDirectory:(File)->Unit){
   val limit=if(outgoing)OwnershipOutgoingRecord.maxSize else OwnershipSnapshotWire.maxWireSize
-  require(envelope.size in 1..limit&&
-   OwnershipSnapshotReceipt.digest(envelope)==expectedDigest)
-  val space=File(root,if(outgoing)outgoingFolder else incomingFolder)
+  require(envelope.size in 1..limit&&OwnershipSnapshotReceipt.digest(envelope)==expectedDigest)
+  persistRecord(root,if(outgoing)outgoingFolder else incomingFolder,groupId,userId,transferId,envelope,expectedDigest,syncDirectory)
+ }
+
+ /**
+  * A local, signed record of the database that was verified before issuing this exact receipt.
+  * It is never exported and does not grant authority, block ordinary writes or select a database.
+  */
+ @Synchronized fun pinRecipientReadiness(root:File,groupId:String,userId:String,transferId:String,
+  receiptMessage:String,databaseName:String,stateDigest:String,sign:(String)->String,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val message=readinessMessage(groupId,userId,receiptMessage,databaseName,stateDigest)
+  if(read(root,readinessFolder,groupId,userId,transferId,maxReadiness,syncDirectory)==null){
+   val signature=sign(message)
+   require(verify(message,signature))
+   val bytes="$message|$signature".toByteArray(Charsets.US_ASCII)
+   require(bytes.size in 1..maxReadiness)
+   persistRecord(root,readinessFolder,groupId,userId,transferId,bytes,OwnershipSnapshotReceipt.digest(bytes),syncDirectory)
+  }
+  requireRecipientReadiness(root,groupId,userId,transferId,receiptMessage,databaseName,stateDigest,verify,syncDirectory)
+ }
+
+ @Synchronized fun requireRecipientReadiness(root:File,groupId:String,userId:String,transferId:String,
+  receiptMessage:String,databaseName:String,stateDigest:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val message=readinessMessage(groupId,userId,receiptMessage,databaseName,stateDigest)
+  val bytes=read(root,readinessFolder,groupId,userId,transferId,maxReadiness,syncDirectory)
+  require(bytes!=null){"لا يوجد تحقق محلي مطابق لإقرار الاستلام"}
+  val record=String(bytes,Charsets.US_ASCII)
+  val boundary=record.lastIndexOf('|')
+  require(boundary==message.length&&record.startsWith(message)&&
+   record.length-boundary in 2..513&&verify(message,record.substring(boundary+1))){
+   "تغيّرت بيانات النائب بعد إقرار الاستلام أو تعذّر التحقق من الإقرار"
+  }
+ }
+
+ private fun readinessMessage(groupId:String,userId:String,receipt:String,databaseName:String,stateDigest:String):String{
+  require(stateDigest.matches(Regex("[0-9a-f]{64}")))
+  val binding=listOf(groupId,userId,receipt,databaseName).joinToString(""){"${it.length}:$it"}
+  return "HADER-RECIPIENT-READINESS-v1|${OwnershipSnapshotReceipt.digest(binding.toByteArray(Charsets.UTF_8))}|$stateDigest"
+ }
+
+ private fun persistRecord(root:File,folder:String,groupId:String,userId:String,transferId:String,envelope:ByteArray,
+  expectedDigest:String,syncDirectory:(File)->Unit){
+  val space=File(root,folder)
   require((space.isDirectory||space.mkdir())&&space.isDirectory){"تعذّر تجهيز مساحة نقل الملكية"}
   // A restored database cannot redirect or roll back this app-private, no-backup directory.
   syncDirectory(root)

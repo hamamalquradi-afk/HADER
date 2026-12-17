@@ -1734,6 +1734,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }
    fun liveDigest()=OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,scope.groupId,scope.ownerKey)
    val databaseName=requireNotNull(db.openHelper.databaseName)
+   val receiptMessage=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,claim.envelopeDigest)
+   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(scope.signingKey,message,signature)}
    var priorState=""
    val retained=DatabaseBackup.snapshot(context,db){
     verifyRecipient()
@@ -1750,12 +1752,13 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
      val candidateName="hader-restored-${label.take(8)}-${label.substring(8,12)}-${label.substring(12,16)}-${label.substring(16,20)}-${label.substring(20)}.db"
      val pending=OwnershipRecipientJournal.Pending(scope.groupId,claim.ownerId,scope.userId,scope.transferId,
       databaseName,priorState,candidateName,candidate.stateDigest,activationHash,commitHash,claim.successorKeyDigest)
-     val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(scope.signingKey,message,signature)}
      DatabaseTransition.exclusive{
       tx{
        verifyRecipient()
        require(liveDigest()==priorState){"تغيّرت بيانات النائب أثناء تجهيز النقل"}
       }
+      OwnershipSnapshotStaging.requireRecipientReadiness(root,scope.groupId,scope.userId,scope.transferId,
+       receiptMessage,databaseName,priorState,verify,::syncOwnershipDirectory)
       OwnershipRecipientJournal.verifyIfPresent(root,pending,verify,::syncOwnershipDirectory)
       OwnershipRecipientCandidateStore.persist(root,candidate.bytes,::syncOwnershipDirectory){saved->
        OwnershipSnapshotSanitizer.snapshotStateDigest(context,saved,scope.groupId,scope.signingKey)==candidate.stateDigest
@@ -1939,13 +1942,13 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء تجهيز الإقرار"}
   }
   fun liveDigest()=OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,scope.groupId,scope.ownerKey)
+  val databaseName=requireNotNull(db.openHelper.databaseName)
   lateinit var retainedDigest:String
   val digest=verifyOwnershipSnapshot(context,copy,acceptance,proof,scope){incoming->
    val retained=DatabaseBackup.snapshot(context,db){
     verifyRecipient()
-    val name=requireNotNull(db.openHelper.databaseName)
     require(java.io.File(requireNotNull(db.openHelper.writableDatabase.path)).canonicalFile==
-     context.getDatabasePath(name).canonicalFile){"مسار قاعدة بيانات النائب غير مطابق"}
+     context.getDatabasePath(databaseName).canonicalFile){"مسار قاعدة بيانات النائب غير مطابق"}
     retainedDigest=liveDigest()
    }
    try{
@@ -1961,6 +1964,9 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }
    tx{verifyReady()}
    OwnershipSnapshotStaging.persist(root,scope.groupId,scope.userId,scope.transferId,copy,digest,syncDirectory=::syncOwnershipDirectory)
+   OwnershipSnapshotStaging.pinRecipientReadiness(root,scope.groupId,scope.userId,scope.transferId,message,
+    databaseName,retainedDigest,identity::sign,
+    {value,signature->DeviceIdentity.verify(scope.signingKey,value,signature)},::syncOwnershipDirectory)
    tx{
     verifyReady()
     "$message|${identity.sign(message)}"

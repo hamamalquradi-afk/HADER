@@ -489,6 +489,15 @@ class PhaseTwoAndroidTest {
    }
    assertTrue(conflictingName.message.orEmpty().contains("Users"))
    before.dao().updateUser(projectedPeer)
+   val pinnedReadiness=java.io.File(recipientRoot,"ownership-recipient-readiness")
+   assertEquals(2,pinnedReadiness.listFiles()!!.size)
+   pinnedReadiness.listFiles()!!.forEach{it.appendText("x")}
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)
+   }
+   assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   pinnedReadiness.listFiles()!!.forEach{it.writeText(it.readText().dropLast(1))}
    assertEquals(offer.id,receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id))
    val verifyNew:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(recipient.publicKey,msg,sig)}
    val pending=OwnershipRecipientJournal.read(recipientRoot,verifyNew,sync)
