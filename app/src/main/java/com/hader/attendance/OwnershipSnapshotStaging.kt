@@ -45,15 +45,21 @@ internal object OwnershipSnapshotStaging {
 
  @Synchronized fun requireRecipientReadiness(root:File,groupId:String,userId:String,transferId:String,
   receiptMessage:String,databaseName:String,stateDigest:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
-  val message=readinessMessage(groupId,userId,receiptMessage,databaseName,stateDigest)
+  require(verifiedReadinessDigest(root,groupId,userId,transferId,receiptMessage,databaseName,verify,syncDirectory)==stateDigest){
+   "تغيّرت بيانات النائب بعد إقرار الاستلام"
+  }
+ }
+
+ /** Cancellation can authenticate the existing pin without requiring old data to remain unchanged. */
+ @Synchronized fun verifiedReadinessDigest(root:File,groupId:String,userId:String,transferId:String,
+  receiptMessage:String,databaseName:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit):String{
   val bytes=read(root,readinessFolder,groupId,userId,transferId,maxReadiness,syncDirectory)
   require(bytes!=null){"لا يوجد تحقق محلي مطابق لإقرار الاستلام"}
-  val record=String(bytes,Charsets.US_ASCII)
-  val boundary=record.lastIndexOf('|')
-  require(boundary==message.length&&record.startsWith(message)&&
-   record.length-boundary in 2..513&&verify(message,record.substring(boundary+1))){
-   "تغيّرت بيانات النائب بعد إقرار الاستلام أو تعذّر التحقق من الإقرار"
-  }
+  val fields=String(bytes,Charsets.US_ASCII).split('|')
+  require(fields.size==4&&fields[3].length in 1..512)
+  val message=readinessMessage(groupId,userId,receiptMessage,databaseName,fields[2])
+  require(fields.take(3).joinToString("|")==message&&verify(message,fields[3])){"تعذّر التحقق من إقرار الاستلام المحلي"}
+  return fields[2]
  }
 
  private fun readinessMessage(groupId:String,userId:String,receipt:String,databaseName:String,stateDigest:String):String{

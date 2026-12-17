@@ -1958,6 +1958,43 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return claim.transferId
  }
 
+ /** Read-only receiver preflight. Never clears readiness or grants an unlock by itself. */
+ internal fun inspectOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
+  wire:String,expectedRecipientId:String):String=tx{
+  val root=requireNotNull(db.ownershipFreezeRoot)
+  require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
+  require(!OwnershipRecipientJournal.hasState(root)){"لا يمكن إلغاء نقل بعد بدء حفظ التفعيل"}
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance))
+  val scope=ownershipSnapshotRecipient(proof,acceptance)
+  require(scope.userId==expectedRecipientId){"تغيّر حساب النائب"}
+  val cancellation=OwnershipCancellation.parse(wire){message,signature->
+   DeviceIdentity.verify(scope.ownerKey,message,signature)
+  }
+  // Deputy enrollment pins the owner's signing key but need not project an owner User row.
+  val previous=d.user(cancellation.ownerId)
+  val localReceipt=requireNotNull(OwnershipSnapshotReceipt.parse(receipt))
+  require((previous==null||previous.active&&previous.role==Rules.OWNER&&previous.groupId==scope.groupId)&&
+   cancellation.groupId==scope.groupId&&cancellation.successorId==scope.userId&&
+   cancellation.transferId==scope.transferId&&cancellation.revision==scope.revision&&
+   cancellation.offerDigest==proof.offerDigest&&cancellation.acceptanceDigest==scope.receiptDigest&&
+   cancellation.receiptDigest==fingerprintText(localReceipt.message)&&
+   cancellation.successorKeyDigest==OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(scope.signingKey))&&
+   localReceipt.transferId==scope.transferId&&localReceipt.revision==scope.revision&&
+   localReceipt.acceptanceDigest==scope.receiptDigest&&
+   DeviceIdentity.verify(scope.signingKey,localReceipt.message,localReceipt.signature)){
+   "إثبات الإلغاء لا يطابق عرض النقل المستلم"
+  }
+  val name=requireNotNull(db.openHelper.databaseName)
+  require(java.io.File(requireNotNull(db.openHelper.writableDatabase.path)).canonicalFile==
+   context.getDatabasePath(name).canonicalFile){"مسار قاعدة بيانات النائب غير مطابق"}
+  OwnershipSnapshotStaging.verifiedReadinessDigest(root,scope.groupId,scope.userId,scope.transferId,
+   localReceipt.message,name,{message,signature->DeviceIdentity.verify(scope.signingKey,message,signature)},::syncOwnershipDirectory)
+  requireNotNull(OwnershipSnapshotStaging.readIncoming(root,scope.groupId,scope.userId,scope.transferId,
+   localReceipt.snapshotDigest,::syncOwnershipDirectory)){"ملف النقل المطابق غير محفوظ"}
+  // These are terminal bytes from the pinned owner; the original offer's deadline does not release a hold.
+  cancellation.transferId
+ }
+
  internal fun inspectOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
   val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}

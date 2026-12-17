@@ -379,6 +379,21 @@ class PhaseTwoAndroidTest {
    val cancelledClaim=OwnershipCancellation.parse(cancellation){msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}
    assertEquals(cancelledOffer.id,cancelledClaim.transferId)
    assertEquals(cancellation,owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id))
+   val afterOfferExpiry=java.time.Clock.fixed(java.time.Instant.ofEpochMilli(
+    cancelledOffer.signedOffer.split("|")[5].toLong()+86_400_001L),java.time.ZoneOffset.UTC)
+   val lateReceiver=Administration(before,recipient,afterOfferExpiry)
+   assertEquals(cancelledOffer.id,lateReceiver.inspectOwnershipCancellation(
+    incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipCancellation(incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,actor.id)
+   }
+   val wrongSignature=recipient.sign(cancelledClaim.canonical())
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipCancellation(incomingContext,cancelledAcceptance,cancelledReceipt,
+     "${cancelledClaim.canonical()}|$wrongSignature",deputy.id)
+   }
+   assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
    source.dao().updateTransfer(cancelledOffer.copy(status="ACCEPTED_PENDING_HANDOVER"))
    assertThrows(IllegalArgumentException::class.java){
     owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
@@ -419,6 +434,9 @@ class PhaseTwoAndroidTest {
    assertFalse(owner.isCommittedOwnershipSender())
    before.dao().updateUser(beforeReceiptPeer)
    val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id)
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipCancellation(incomingContext,acceptance,receipt,cancellation,deputy.id)
+   }
    assertThrows(IllegalArgumentException::class.java){
     owner.stageOwnershipActivation(outgoingContext,acceptance,cancelledReceipt,actor.id)
    }
