@@ -51,6 +51,15 @@ class DeviceIdentity internal constructor(private val alias:String="hader.instal
    return String(plain,Charsets.UTF_8)
   }finally{raw.fill(0)}
  }
+ internal fun sealOwnershipRecovery(value:String):String=
+  encryptGrant(publicKey,publicKey,encryptionKey,value,OwnershipRecipientRecoveryInputs.DOMAIN)
+
+ internal fun openOwnershipRecovery(value:String):String{
+  val fields=value.split('|',limit=6)
+  require(fields.size==5&&fields[0]==OwnershipRecipientRecoveryInputs.DOMAIN&&fields[1]==publicKey)
+  return decryptGrant(publicKey,fields[2],fields[3],fields[4],OwnershipRecipientRecoveryInputs.DOMAIN)
+ }
+
  internal fun openOwnershipSnapshot(wire:ByteArray,acceptedReceipt:String,expectedOwner:String):ByteArray =
   OwnershipSnapshotWire.open(wire,acceptedReceipt,store.getKey(encAlias,null)){message,signature->
    verify(expectedOwner,message,signature)
@@ -60,7 +69,7 @@ class DeviceIdentity internal constructor(private val alias:String="hader.instal
   private fun b64(bytes:ByteArray)=Base64.getEncoder().encodeToString(bytes)
   private fun decode(s:String)=Base64.getDecoder().decode(s)
   private fun random(n:Int)=ByteArray(n).also{SecureRandom().nextBytes(it)}
-  private fun aad(owner:String,recipient:String,version:String):ByteArray{require(version in setOf("HADER-GRANT-v2","HADER-GRANT-v3","HADER-GRANT-v4","HADER-GRANT-v5","HADER-GRANT-v6","HADER-ATTEND-SYNC-v1"));return "$version|$owner|$recipient".toByteArray(Charsets.UTF_8)}
+  private fun aad(owner:String,recipient:String,version:String):ByteArray{require(version in setOf("HADER-GRANT-v2","HADER-GRANT-v3","HADER-GRANT-v4","HADER-GRANT-v5","HADER-GRANT-v6","HADER-ATTEND-SYNC-v1",OwnershipRecipientRecoveryInputs.DOMAIN));return "$version|$owner|$recipient".toByteArray(Charsets.UTF_8)}
   fun nonce()=Base64.getUrlEncoder().withoutPadding().encodeToString(random(32))
   fun verify(key:String,message:String,signature:String):Boolean=try{
    require(key.length<=512&&signature.length<=512)

@@ -1574,6 +1574,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
        verifyRecipient()
        require(liveDigest()==priorState){"تغيّرت بيانات النائب أثناء حفظ النقل"}
       }
+      OwnershipRecipientRecoveryInputs.persist(root,OwnershipRecipientRecoveryInputs.Inputs(acceptance.trim(),wire,commitWire),
+       pending,identity::sealOwnershipRecovery,identity::openOwnershipRecovery,::syncOwnershipDirectory)
       OwnershipRecipientJournal.persist(root,pending,identity::sign,verify,::syncOwnershipDirectory)
      }
     }finally{candidate.bytes.fill(0)}
@@ -1690,6 +1692,17 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
     HaderDatabase.activate(context,selected)
     OwnershipRecipientJournal.settle(root,pending,selected,state,pending.candidateState,identity::sign,verify,::syncOwnershipDirectory)
    })
+ }
+
+ /** Restart supplies no external proof; the complete path re-verifies the recovered inputs. */
+ internal fun resumePendingOwnershipRecipient(context:android.content.Context):String=DatabaseTransition.exclusive{
+  val root=context.noBackupFilesDir
+  require(requireNotNull(db.ownershipFreezeRoot).canonicalFile==root.canonicalFile)
+  val key=identity.publicKey
+  val pending=OwnershipRecipientJournal.read(root,{message,signature->DeviceIdentity.verify(key,message,signature)},
+   ::syncOwnershipDirectory)
+  val inputs=OwnershipRecipientRecoveryInputs.read(root,pending,identity::openOwnershipRecovery,::syncOwnershipDirectory)
+  completePendingOwnershipRecipient(context,inputs.acceptance,inputs.activation,inputs.commit)
  }
 
  private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
