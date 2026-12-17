@@ -334,10 +334,17 @@ class PhaseTwoAndroidTest {
      OwnershipSnapshotSanitizer.liveStateDigest(source.openHelper.writableDatabase,actor.groupId,key.publicKey)
     })
     assertEquals(sealedState,liveDigest())
+    assertTrue(OwnershipSnapshotSanitizer.retentionDifferences(stagingContext,prepared,prepared,
+     actor.groupId,key.publicKey).isEmpty())
     val originalStudent=owner.students().single()
     // Change the data without adding an audit row: count/audit shortcuts would miss this.
     source.dao().updateStudent(originalStudent.copy(name="طالب تغير اسمه بعد التجهيز"))
     assertNotEquals(sealedState,liveDigest())
+    val modified=DatabaseBackup.snapshot(stagingContext,source){owner.authorizeOwner(actor.id)}
+    try{
+     assertTrue("Students" in OwnershipSnapshotSanitizer.retentionDifferences(stagingContext,prepared,modified,
+      actor.groupId,key.publicKey))
+    }finally{modified.fill(0)}
     assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
     assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)}
     assertEquals(originalAuthorization,local.readText())

@@ -113,6 +113,28 @@ internal object OwnershipSnapshotSanitizer {
   }
  }
 
+ /**
+  * Compare only private scratch copies. No active Room connection is opened or selected here.
+  * Differences are intentionally reported, not overwritten or treated as authority.
+  */
+ internal fun retentionDifferences(context:Context,incoming:ByteArray,retained:ByteArray,groupId:String,
+  ownerKey:String):List<String> =withPrivateSnapshot(context,incoming){candidate->
+   require(retained.size in 1..OwnershipSnapshotWire.MAX_SNAPSHOT&&SqliteSnapshotHeader.isComplete(retained))
+   val local=File.createTempFile("hader-ownership-",".db",requireNotNull(candidate.parentFile))
+   try{
+    local.outputStream().use{it.write(retained)}
+    SQLiteDatabase.openDatabase(candidate.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+     requireScope(db,groupId,ownerKey)
+     // Open separately first so a wrong-group or invalid local source never enters the comparison.
+     SQLiteDatabase.openDatabase(local.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{
+      requireScope(it,groupId,ownerKey)
+     }
+     db.execSQL("ATTACH DATABASE ? AS retained",arrayOf(local.path))
+     OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
+    }
+   }finally{SQLiteDatabase.deleteDatabase(local)}
+  }
+
  private val recipientQuery="""
   SELECT t.signedOffer,o.id FROM OwnershipTransfers t
   JOIN Users u ON u.id=t.candidateId AND u.groupId=t.groupId
