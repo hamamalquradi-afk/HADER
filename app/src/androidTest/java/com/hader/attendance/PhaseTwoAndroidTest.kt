@@ -218,10 +218,12 @@ class PhaseTwoAndroidTest {
     historical=older
     assertEquals(actor.id,Administration(older,key).actor()?.id)
     val active=prefs.getString("active",null)
-    val scope=OwnershipFreezeStore.Scope(actor.groupId,actor.id,"synthetic-transfer",1,
-     "1".repeat(64),"2".repeat(64),"3".repeat(64))
-    OwnershipFreezeStore.persist(root,scope,key::sign,
-     {m,sig->DeviceIdentity.verify(key.publicKey,m,sig)}){}
+    val claim=OwnershipActivation.Claim(actor.groupId,actor.id,"synthetic-deputy","synthetic-transfer",1,
+     "1".repeat(64),"2".repeat(64),"3".repeat(64),"4".repeat(64),"5".repeat(64))
+    val verify:(String,String)->Boolean={m,sig->DeviceIdentity.verify(key.publicKey,m,sig)}
+    OwnershipFreezeStore.prepareActivation(root,claim,key::sign,verify){}
+    val scope=OwnershipFreezeStore.preparedScope(root,claim,verify){}
+    OwnershipFreezeStore.persist(root,scope,key::sign,verify){}
     assertThrows(IllegalArgumentException::class.java){owner.actor()}
     assertThrows(IllegalArgumentException::class.java){owner.addStudent("طالب مرفوض","00043")}
     assertThrows(IllegalArgumentException::class.java){Administration(older,key).actor()}
@@ -245,7 +247,7 @@ class PhaseTwoAndroidTest {
   val stagingContext=object:android.content.ContextWrapper(context){
    override fun getNoBackupFilesDir()=storage
   }
-  val source=HaderDatabase.openNamed(context,name)
+  val source=HaderDatabase.openNamed(stagingContext,name)
   try{
    val owner=Administration(source,key)
    val actor=owner.createGroup("Synthetic group","Synthetic owner")
@@ -270,13 +272,26 @@ class PhaseTwoAndroidTest {
    assertEquals(offer.id,saved.transferId)
    assertEquals(digest,saved.snapshotDigest)
    assertTrue(DeviceIdentity.verify(recipient.publicKey,saved.message,saved.signature))
-   val retry=requireNotNull(OwnershipSnapshotReceipt.parse(remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)))
+   val retriedReceipt=remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)
+   val retry=requireNotNull(OwnershipSnapshotReceipt.parse(retriedReceipt))
    assertEquals(saved.message,retry.message)
    assertThrows(IllegalArgumentException::class.java){remote.stageOwnershipSnapshot(stagingContext,damaged,receipt)}
    assertArrayEquals(envelope,owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id))
    assertEquals(digest,owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id))
    val altered=signed.replace(digest,OwnershipSnapshotReceipt.digest(damaged))
    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,altered,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,altered,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,"wrong-owner")}
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(context,receipt,signed,actor.id)}
+   owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)
+   val local=storage.walkTopDown().single{it.name.endsWith(".activation")}
+   val originalAuthorization=local.readText()
+   owner.stageOwnershipActivation(stagingContext,receipt,retriedReceipt,actor.id)
+   assertEquals(originalAuthorization,local.readText())
+   OwnershipFreezeStore.requireNotFrozen(storage,actor.groupId)
+   assertThrows(IllegalArgumentException::class.java){
+    OwnershipFreezeStore.resumeActivation(storage,actor.groupId,{msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}){}
+   }
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
    try{
     assertTrue(SqliteSnapshotHeader.isComplete(prepared))
@@ -290,6 +305,8 @@ class PhaseTwoAndroidTest {
     source.dao().updateStudent(originalStudent.copy(name="طالب تغير اسمه بعد التجهيز"))
     assertNotEquals(sealedState,liveDigest())
     assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
+    assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)}
+    assertEquals(originalAuthorization,local.readText())
     source.dao().updateStudent(originalStudent)
     assertEquals(sealedState,liveDigest())
     assertEquals(digest,owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id))
@@ -299,6 +316,7 @@ class PhaseTwoAndroidTest {
    assertEquals(Rules.DEPUTY,remote.actor()!!.role)
    assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
    owner.cancelOwnershipTransfer(offer.id)
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)}
    assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
   }finally{source.close();context.deleteDatabase(name);storage.deleteRecursively()}

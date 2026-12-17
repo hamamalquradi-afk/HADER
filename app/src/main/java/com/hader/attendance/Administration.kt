@@ -1362,7 +1362,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
 
  private data class OutgoingOwnership(val ownerId:String,val groupId:String,val transferId:String,
-  val deviceKey:String,val revision:Long)
+  val successorId:String,val deviceKey:String,val revision:Long)
 
  private fun outgoingOwnership(acceptance:String,expectedOwnerId:String):OutgoingOwnership{
   val source=owner()
@@ -1370,7 +1370,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val transferId=requireOwnershipPreparation(source,acceptance)
   val transfer=requireNotNull(d.transfer(transferId))
   val binding=requireNotNull(d.binding(transfer.candidateId))
-  return OutgoingOwnership(source.id,source.groupId,transferId,binding.publicKey,binding.revision)
+  return OutgoingOwnership(source.id,source.groupId,transferId,transfer.candidateId,binding.publicKey,binding.revision)
  }
 
  private fun syncOwnershipDirectory(folder:java.io.File){
@@ -1413,21 +1413,42 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }finally{compact.fill(0)}
  }
 
- /** Verifies receipt of the exact persisted package. No authority change or permission to activate. */
- internal fun verifyOwnershipSnapshotReceipt(context:android.content.Context,acceptance:String,receipt:String,
-  expectedOwnerId:String):String{
+ /**
+  * Capture and validate the claim while the current Room transaction and process transition guard
+  * are both held. The caller can stage it but must never use it later without revalidating live data.
+  */
+ private fun <T> withVerifiedOwnershipReceipt(context:android.content.Context,acceptance:String,receipt:String,
+  expectedOwnerId:String,action:(OwnershipActivation.Claim)->T):T{
+  val proof=requireNotNull(OwnershipSnapshotReceipt.parse(receipt)){"إقرار الاستلام غير صالح"}
   val source=tx{outgoingOwnership(acceptance,expectedOwnerId)}
   val prepared=requireNotNull(readOutgoingOwnership(context,source,acceptance)){"لا توجد نسخة صادرة محفوظة لهذا العرض"}
-  val digest=prepared.envelopeDigest
-  val proof=requireNotNull(OwnershipSnapshotReceipt.parse(receipt)){"إقرار الاستلام غير صالح"}
+  val acceptanceDigest=fingerprintText(acceptance.trim())
   return tx{
    require(outgoingOwnership(acceptance,expectedOwnerId)==source&&
     proof.transferId==source.transferId&&proof.revision==source.revision&&
-    proof.acceptanceDigest==fingerprintText(acceptance.trim())&&proof.snapshotDigest==digest&&
+    proof.acceptanceDigest==acceptanceDigest&&proof.snapshotDigest==prepared.envelopeDigest&&
     DeviceIdentity.verify(source.deviceKey,proof.message,proof.signature)){"إقرار الاستلام لا يطابق النسخة المجهزة"}
    require(OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,source.groupId,identity.publicKey)==
     prepared.stateDigest){"تغيرت بيانات المجموعة بعد تجهيز النسخة؛ ألغِ النقل وجهّز نسخة جديدة"}
-   digest
+   // A recipient decoding the same durable file may sign the same receipt again with randomized ECDSA.
+   // Bind the verified canonical receipt message, not its particular signature encoding.
+   action(OwnershipActivation.Claim(source.groupId,source.ownerId,source.successorId,source.transferId,source.revision,
+    acceptanceDigest,prepared.envelopeDigest,prepared.stateDigest,fingerprintText(proof.message),
+    OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(source.deviceKey))))
+  }
+ }
+
+ /** Verifies receipt of the exact persisted package. No authority change or permission to activate. */
+ internal fun verifyOwnershipSnapshotReceipt(context:android.content.Context,acceptance:String,receipt:String,
+  expectedOwnerId:String):String=withVerifiedOwnershipReceipt(context,acceptance,receipt,expectedOwnerId){it.envelopeDigest}
+
+ /** Stage restart evidence only; no export, freeze, role change, or database switch. */
+ internal fun stageOwnershipActivation(context:android.content.Context,acceptance:String,receipt:String,expectedOwnerId:String){
+  withVerifiedOwnershipReceipt(context,acceptance,receipt,expectedOwnerId){claim->
+   val root=requireNotNull(db.ownershipFreezeRoot){"تعذّر تحديد مساحة تجهيز نقل الملكية"}
+   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile){"مساحة النقل لا تطابق قاعدة البيانات الحالية"}
+   OwnershipFreezeStore.prepareActivation(root,claim,identity::sign,
+    {message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)},::syncOwnershipDirectory)
   }
  }
 
