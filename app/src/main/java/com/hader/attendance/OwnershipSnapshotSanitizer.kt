@@ -26,14 +26,31 @@ internal object OwnershipSnapshotSanitizer {
      require(it.moveToFirst()&&it.getString(0).equals("delete",ignoreCase=true)){"تعذر تجهيز قاعدة نقل مستقلة"}
     }
     requireScope(db,groupId,ownerKey)
+    val sourceState=OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
     db.execSQL("VACUUM")
     requireScope(db,groupId,ownerKey)
+    require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==sourceState){"تغيّرت بيانات المجموعة أثناء ضغط النسخة"}
     db.rawQuery("PRAGMA freelist_count",null).use{require(it.moveToFirst()&&it.getLong(0)==0L)}
    }
    require(!File(staged.path+"-wal").exists()&&!File(staged.path+"-journal").exists())
    require(staged.length() in 1..OwnershipSnapshotWire.MAX_SNAPSHOT.toLong()){"ملف تجهيز النقل أكبر من الحد"}
    staged.readBytes().also{require(SqliteSnapshotHeader.isComplete(it))}
   }
+
+ internal fun snapshotStateDigest(context:Context,bytes:ByteArray,groupId:String,ownerKey:String):String=
+  withPrivateSnapshot(context,bytes){staged->
+   SQLiteDatabase.openDatabase(staged.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+    requireScope(db,groupId,ownerKey)
+    OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
+   }
+  }
+
+ /** Caller must hold a Room transaction for the entire read. */
+ internal fun liveStateDigest(db:androidx.sqlite.db.SupportSQLiteDatabase,groupId:String,ownerKey:String):String{
+  require(db.inTransaction())
+  requireScope({db.query(it)},groupId,ownerKey)
+  return OwnershipSourceState.digest(groupTables){db.query(it)}
+ }
 
  fun inspect(context:Context,bytes:ByteArray,recipient:Recipient):String=
   withPrivateSnapshot(context,bytes){staged->
@@ -77,18 +94,20 @@ internal object OwnershipSnapshotSanitizer {
   }finally{SQLiteDatabase.deleteDatabase(staged)}
  }
 
- private fun requireScope(db:SQLiteDatabase,groupId:String,ownerKey:String){
-  db.rawQuery("PRAGMA user_version",null).use{require(it.moveToFirst()&&it.getInt(0)==5){"إصدار قاعدة النقل غير معتمد"}}
+ private fun requireScope(db:SQLiteDatabase,groupId:String,ownerKey:String)=requireScope({db.rawQuery(it,null)},groupId,ownerKey)
+
+ private fun requireScope(query:(String)->android.database.Cursor,groupId:String,ownerKey:String){
+  query("PRAGMA user_version").use{require(it.moveToFirst()&&it.getInt(0)==5){"إصدار قاعدة النقل غير معتمد"}}
   val tables=mutableSetOf<String>()
-  db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'",null).use{
+  query("SELECT name FROM sqlite_master WHERE type='table'").use{
    while(it.moveToNext())tables.add(it.getString(0))
   }
   require(tables.containsAll(groupTables)&&allowedTables.containsAll(tables)){"جداول قاعدة النقل غير معتمدة"}
-  db.rawQuery("PRAGMA integrity_check",null).use{
+  query("PRAGMA integrity_check").use{
    require(it.moveToFirst()&&it.getString(0)=="ok"&&!it.moveToNext()){"قاعدة النقل تالفة"}
   }
-  db.rawQuery("PRAGMA foreign_key_check",null).use{require(!it.moveToFirst()){"علاقات قاعدة النقل غير سليمة"}}
-  db.rawQuery("SELECT id, ownerKey FROM StudyGroups LIMIT 2",null).use{
+  query("PRAGMA foreign_key_check").use{require(!it.moveToFirst()){"علاقات قاعدة النقل غير سليمة"}}
+  query("SELECT id, ownerKey FROM StudyGroups LIMIT 2").use{
    require(it.moveToFirst()&&it.getString(0)==groupId&&it.getString(1)==ownerKey&&!it.moveToNext()){
     "ملف النقل يجب أن يخص مجموعة المندوب الحالية فقط"
    }

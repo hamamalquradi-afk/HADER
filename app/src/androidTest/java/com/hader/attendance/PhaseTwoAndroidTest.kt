@@ -268,7 +268,20 @@ class PhaseTwoAndroidTest {
    val altered=signed.replace(digest,OwnershipSnapshotReceipt.digest(damaged))
    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,altered,actor.id)}
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
-   try{assertTrue(SqliteSnapshotHeader.isComplete(prepared))}finally{prepared.fill(0)}
+   try{
+    assertTrue(SqliteSnapshotHeader.isComplete(prepared))
+    val sealedState=OwnershipSnapshotSanitizer.snapshotStateDigest(stagingContext,prepared,actor.groupId,key.publicKey)
+    fun liveDigest()=source.runInTransaction(java.util.concurrent.Callable{
+     OwnershipSnapshotSanitizer.liveStateDigest(source.openHelper.writableDatabase,actor.groupId,key.publicKey)
+    })
+    assertEquals(sealedState,liveDigest())
+    val originalStudent=owner.students().single()
+    // Change the data without adding an audit row: count/audit shortcuts would miss this.
+    source.dao().updateStudent(originalStudent.copy(name="طالب تغير اسمه بعد التجهيز"))
+    assertNotEquals(sealedState,liveDigest())
+    source.dao().updateStudent(originalStudent)
+    assertEquals(sealedState,liveDigest())
+   }finally{prepared.fill(0)}
    assertEquals("00072",owner.students().single().universityId)
    assertEquals(Rules.OWNER,owner.actor()!!.role)
    assertEquals(Rules.DEPUTY,remote.actor()!!.role)
