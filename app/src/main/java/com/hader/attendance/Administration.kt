@@ -1551,6 +1551,34 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   expectedOwnerId:String):ByteArray=
   OwnershipFinalizationFile.encode(finalizeOwnershipSender(context,acceptance,receipt,expectedOwnerId))
 
+ /**
+  * Apply a signed trust notice on a peer only. An incoming successor must adopt through the
+  * separate, durable database activation path. This does not change the peer account or binding.
+  */
+ internal fun applyPeerOwnershipTrust(input:java.io.InputStream,expectedPeerId:String):String{
+  val notice=OwnershipPeerTrust.read(input)
+  return tx{
+   val peer=current()
+   require(peer.id==expectedPeerId&&peer.role in setOf(Rules.DEPUTY,Rules.STUDENT,Rules.TEACHER)){
+    "هذا الإشعار لأجهزة المجموعة المرتبطة فقط"
+   }
+   val group=requireNotNull(d.group(peer.groupId))
+   val proof=OwnershipPeerTrust.verify(notice,group.id,group.ownerKey,now())
+   require(proof.successorId!=peer.id&&proof.successorKey!=identity.publicKey&&proof.previousOwnerId!=peer.id){
+    "لا يمكن تغيير دور هذا الجهاز بإشعار الثقة"
+   }
+   require(d.attendanceSessionsForGroup(group.id).none{it.status==AttendanceRules.OPEN}){
+    "أغلق جلسات الحضور المفتوحة قبل تحديث هوية المندوب"
+   }
+   require(proof.committedAt>(d.lastPeerOwnershipCommit(group.id)?:0L)&&
+    !d.hasAppliedPeerOwnershipTransfer(group.id,proof.transferId)){"إشعار نقل الثقة قديم أو مستخدم"}
+   require(d.replacePinnedOwnerKey(group.id,group.ownerKey,proof.successorKey)==1)
+   // Persist the signed sequence timestamp, not the device's import time, in the same transaction.
+   d.audit(AuditLog(id(),peer.id,"APPLY_PEER_OWNERSHIP_TRUST",group.id,proof.transferId,proof.committedAt))
+   proof.transferId
+  }
+ }
+
  internal fun stageCommittedOwnershipFile(context:android.content.Context,acceptance:String,input:java.io.InputStream,
   expectedRecipientId:String):String{
   val document=OwnershipFinalizationFile.read(input)

@@ -19,6 +19,55 @@ class PhaseTwoAndroidTest {
  private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
  @Before fun setup(){db=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).addCallback(SchemaFour.CALLBACK).build();key=DeviceIdentity();svc=Administration(db,key);svc.createGroup("Synthetic group","Synthetic owner")}
  @After fun close(){extraDbs.forEach{it.close()};db.close();val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)};testAliases.forEach{store.deleteEntry(it);store.deleteEntry(it+".encryption")}}
+ @Test fun peerTrustChangesOnlyPinnedOwnerAndRejectsRollbackAfterReturn(){
+  val (peer,peerKey)=other()
+  val (_,nextKey)=other()
+  val (_,thirdKey)=other()
+  val peerDao=extraDbs[0].dao()
+  val owner=svc.actor()!!
+  val ref=svc.addStudent("طالب تجريبي","00571")
+  val challenge=svc.issueDeviceLink(ref.userId,false)
+  val grant=svc.approveDeviceLink(ref.userId,peer.proof(challenge),false)
+  val peerUser=peer.acceptGrant(grant,challenge.split("|")[2],svc.ownerFingerprint(),challenge)
+  val binding=peerDao.binding(peerUser.id)
+  val student=peerDao.student(ref.id)
+  val currentGroup=peerDao.group(owner.groupId)!!
+  val now=System.currentTimeMillis()
+  fun notice(previous:DeviceIdentity,successor:DeviceIdentity,transfer:String,at:Long,
+   previousId:String,successorId:String):ByteArray{
+   val msg="HADER-TRANSFER-v1|${owner.groupId}|$successorId|${successor.publicKey}|$transfer|${at-10}"
+   val offer="$msg|${previous.sign(msg)}"
+   val digest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(successor.publicKey))
+   val claim=OwnershipActivation.Claim(owner.groupId,previousId,successorId,transfer,1,
+    "a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),digest)
+   val wire=OwnershipActivation.sign(claim,previous::sign)
+   val commit=OwnershipCommit.sign(wire,at,previous::sign)
+   return OwnershipPeerTrust.encode(OwnershipPeerTrust.sign(offer,wire,commit,owner.groupId,previous.publicKey,
+    successor.publicKey,now,successor::sign))
+  }
+  fun apply(bytes:ByteArray,id:String=peerUser.id)=peer.applyPeerOwnershipTrust(bytes.inputStream(),id)
+  val forward=notice(key,nextKey,"forward",now-3000,owner.id,"next")
+  val back=notice(nextKey,key,"back",now-2000,"next",owner.id)
+  val older=notice(key,thirdKey,"older",now-5000,owner.id,"third")
+  val changed=notice(key,thirdKey,"forward",now-1000,owner.id,"third")
+  val local=notice(key,peerKey,"local",now-1000,owner.id,peerUser.id)
+  assertThrows(IllegalArgumentException::class.java){svc.applyPeerOwnershipTrust(forward.inputStream(),owner.id)}
+  assertThrows(IllegalArgumentException::class.java){apply(forward,"wrong-peer")}
+  assertThrows(IllegalArgumentException::class.java){apply(local)}
+  assertEquals(currentGroup,peerDao.group(owner.groupId))
+  assertEquals("forward",apply(forward))
+  assertEquals(currentGroup.copy(ownerKey=nextKey.publicKey),peerDao.group(owner.groupId))
+  assertThrows(IllegalArgumentException::class.java){apply(forward)}
+  assertEquals("back",apply(back))
+  assertEquals(currentGroup,peerDao.group(owner.groupId))
+  assertThrows(IllegalArgumentException::class.java){apply(forward)}
+  assertThrows(IllegalArgumentException::class.java){apply(older)}
+  assertThrows(IllegalArgumentException::class.java){apply(changed)}
+  assertEquals(now-2000,peerDao.lastPeerOwnershipCommit(owner.groupId))
+  assertEquals(peerUser,peer.actor());assertEquals(binding,peerDao.binding(peerUser.id))
+  assertEquals(student,peerDao.student(ref.id))
+ }
+
  @Test fun consolidatedAttendanceBoundProofAndAuditedReview(){
   val zone=java.time.ZoneId.systemDefault()
   val today=LocalDate.now()

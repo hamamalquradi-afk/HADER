@@ -139,6 +139,12 @@ interface HaderDao {
  @Delete fun deleteSubjectTeacher(v:SubjectTeacher)
  @Query("SELECT * FROM SubjectTeachers WHERE subjectId=:s ORDER BY validFrom,teacherId") fun subjectTeachers(s:String):List<SubjectTeacher>
  @Update fun updateGroup(v:StudyGroup)
+ @Query("UPDATE StudyGroups SET ownerKey=:nextKey WHERE id=:groupId AND ownerKey=:previousKey")
+ fun replacePinnedOwnerKey(groupId:String,previousKey:String,nextKey:String):Int
+ @Query("SELECT MAX(AuditLogs.createdAt) FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:groupId AND AuditLogs.operation='APPLY_PEER_OWNERSHIP_TRUST' AND AuditLogs.targetId=:groupId")
+ fun lastPeerOwnershipCommit(groupId:String):Long?
+ @Query("SELECT EXISTS(SELECT 1 FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:groupId AND AuditLogs.operation='APPLY_PEER_OWNERSHIP_TRUST' AND AuditLogs.targetId=:groupId AND AuditLogs.reason=:transferId)")
+ fun hasAppliedPeerOwnershipTransfer(groupId:String,transferId:String):Boolean
  @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacher,roomLabelSnapshot=:room,subgroupLabelSnapshot=:subgroup WHERE id=:id AND lectureId=:lecture AND EXISTS(SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lecture AND w.status='DRAFT')")
  fun freezeAdvancedAssignment(id:String,lecture:String,teacher:String?,room:String?,subgroup:String?):Int
  @Insert fun enrollmentAssignment(v:LectureAssignment)
