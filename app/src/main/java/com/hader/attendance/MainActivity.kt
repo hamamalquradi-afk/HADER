@@ -399,7 +399,13 @@ class MainActivity:Activity(){
      if(request.restore){
       if(request.actor!=null)service.authorizeOwner(request.actor) else require(service.actor()==null)
       val bytes=requireNotNull(contentResolver.openInputStream(uri)){"تعذر فتح ملف النسخة"}.use{DatabaseBackup.decrypt(it,password,identity)}
-      val next=try{DatabaseBackup.stage(this,bytes,identity,request.actor)}finally{bytes.fill(0)}
+      val startingDb=db
+      val startingService=service
+      val next=try{DatabaseBackup.stage(this,bytes,identity,request.actor){
+       check(db===startingDb&&service===startingService){"تغيّرت قاعدة البيانات أثناء الاستعادة"}
+       startingDb.requireCurrentSelection()
+       if(request.actor!=null)startingService.authorizeOwner(request.actor) else require(startingService.actor()==null)
+      }}finally{bytes.fill(0)}
       val old=db
       db=next
       service=Administration(next,identity)

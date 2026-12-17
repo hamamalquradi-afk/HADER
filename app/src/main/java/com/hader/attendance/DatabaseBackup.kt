@@ -82,12 +82,13 @@ internal object DatabaseBackup {
   return out.toByteArray()
  }
 
- fun snapshot(context:Context,db:HaderDatabase,authorize:()->Unit):ByteArray{
+ fun snapshot(context:Context,db:HaderDatabase,authorize:()->Unit):ByteArray=DatabaseTransition.exclusive{
+  db.requireCurrentSelection()
   val sqlite=db.openHelper.writableDatabase
   sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").use{
    require(it.moveToFirst()&&it.getInt(0)==0){"قاعدة البيانات مشغولة؛ أعد المحاولة"}
   }
-  return db.runInTransaction(java.util.concurrent.Callable{
+  db.runInTransaction(java.util.concurrent.Callable{
    authorize()
    val file=context.getDatabasePath(requireNotNull(db.openHelper.databaseName))
    require(File(file.path+"-wal").length()==0L){"تغيرت القاعدة أثناء النسخ؛ أعد المحاولة"}
@@ -96,13 +97,15 @@ internal object DatabaseBackup {
   })
  }
 
- fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?):HaderDatabase =
-  withCheckedSnapshot(context,snapshot){name,candidate->
+ fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?,
+  authorizeCurrent:()->Unit={}):HaderDatabase =
+  withCheckedSnapshot(context,snapshot){name,candidate->DatabaseTransition.exclusive{
+   authorizeCurrent()
    val actor=Administration(candidate,identity).actor()
    require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
    OwnershipFreezeStore.whileNotFrozen(context.noBackupFilesDir,actor.groupId){HaderDatabase.activate(context,name)}
-   candidate
-  }
+   HaderDatabase.trackActiveSelection(candidate,context)
+  }}
 
  // Storage and schema checks do not activate the candidate or grant any authority.
  private fun withCheckedSnapshot(

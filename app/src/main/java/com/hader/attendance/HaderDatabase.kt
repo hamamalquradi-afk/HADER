@@ -172,6 +172,10 @@ abstract class HaderDatabase:RoomDatabase(){
  // Named/production databases are always tied to the installation, not to a restorable file.
  internal var ownershipFreezeRoot:java.io.File?=null
   private set
+ private var activeName: (()->String)?=null
+ internal fun requireCurrentSelection(){
+  activeName?.let{check(it()==openHelper.databaseName){"تغيّرت قاعدة البيانات النشطة؛ أعد فتح العملية"}}
+ }
  companion object {
   val MIGRATION_1_2=object:androidx.room.migration.Migration(1,2){
    override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
@@ -196,9 +200,15 @@ abstract class HaderDatabase:RoomDatabase(){
     SchemaFive.install(db)
    }
   }
-  fun open(context:Context):HaderDatabase{
+  private fun selectedName(context:Context):String{
    val restored=context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)
-   return openNamed(context,ActiveDatabaseSelection.resolve(restored){name->hasRestoredDatabase(context,name)})
+   return ActiveDatabaseSelection.resolve(restored){name->hasRestoredDatabase(context,name)}
+  }
+  fun open(context:Context):HaderDatabase=DatabaseTransition.exclusive{
+   trackActiveSelection(openNamed(context,selectedName(context)),context)
+  }
+  internal fun trackActiveSelection(db:HaderDatabase,context:Context):HaderDatabase=db.apply{
+   activeName={selectedName(context)}
   }
   private fun hasRestoredDatabase(context:Context,name:String)=context.getDatabasePath(name).let{it.isFile&&it.length()>0L}
   internal fun openNamed(context:Context,name:String)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,name)

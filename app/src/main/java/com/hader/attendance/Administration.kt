@@ -9,6 +9,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  private fun id()=UUID.randomUUID().toString()
  private fun now()=clock.millis()
  fun actor():User?{
+  db.requireCurrentSelection()
   val user=d.localUser(identity.publicKey)?:return null
   if(user.role==Rules.OWNER)db.ownershipFreezeRoot?.let{OwnershipFreezeStore.requireNotFrozen(it,user.groupId)}
   return user.takeIf{u->d.binding(u.id)?.let{it.active&&it.publicKey==identity.publicKey}==true&&
@@ -27,7 +28,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  private fun scope(a:User,permission:String,subject:String?=null)=Rules.allowed(a.role,permission,d.delegations(a.id).map{it.permissionId to it.subjectId},subject)
  private fun audit(a:User,op:String,target:String,reason:String=""){d.audit(AuditLog(id(),a.id,op,target,reason,now()))}
- private fun <T> tx(block:()->T):T=db.runInTransaction(java.util.concurrent.Callable{block()})
+ private fun <T> tx(block:()->T):T=DatabaseTransition.exclusive{
+  db.requireCurrentSelection()
+  db.runInTransaction(java.util.concurrent.Callable{block()})
+ }
  fun createGroup(name:String,ownerName:String)=tx {
   require(d.localUser(identity.publicKey)==null){"يوجد حساب مسجل"}
   val g=StudyGroup(id(),Rules.name(name),identity.publicKey,now())

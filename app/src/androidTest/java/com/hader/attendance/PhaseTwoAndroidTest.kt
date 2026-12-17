@@ -204,7 +204,17 @@ class PhaseTwoAndroidTest {
    owner.addStudent("طالب تجريبي قديم","00042")
    val bytes=DatabaseBackup.snapshot(testContext,source){owner.authorizeOwner(actor.id)}
    try{
-    val older=DatabaseBackup.stage(testContext,bytes,key,actor.id)
+    val prior=DatabaseBackup.stage(testContext,bytes,key,actor.id)
+    val older=try{
+     DatabaseBackup.stage(testContext,bytes,key,actor.id).also{
+      assertThrows(IllegalStateException::class.java){Administration(prior,key).actor()}
+      assertThrows(IllegalStateException::class.java){Administration(prior,key).addStudent("طالب مرفوض","00040")}
+     }
+    }finally{
+     val previous=prior.openHelper.databaseName
+     prior.close()
+     if(previous!=null)context.deleteDatabase(previous)
+    }
     historical=older
     assertEquals(actor.id,Administration(older,key).actor()?.id)
     val active=prefs.getString("active",null)
