@@ -172,7 +172,7 @@ internal object OwnershipSnapshotSanitizer {
    }
    db.execSQL(OwnershipRetention.appendEnrollmentAudit,id)
    requireScope(db,recipient.groupId,recipient.ownerKey)
-   return OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
+   return OwnershipRetention.differingEnrollmentTables(groupTables,recipient.groupId,recipient.userId){sql,args->db.rawQuery(sql,args)}
   }finally{db.endTransaction()}
  }
 

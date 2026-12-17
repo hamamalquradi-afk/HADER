@@ -8,6 +8,55 @@ internal object OwnershipRetention {
 
  data class Column(val name:String,val primaryKeyRank:Int)
 
+ private data class Representation(val scopeColumn:String,val ignored:Set<String>)
+ private val grantRepresentation=mapOf(
+  "StudyGroups" to Representation("id",setOf("createdAt")),
+  "Users" to Representation("id",setOf("createdAt")),
+  "DeviceBindings" to Representation("userId",setOf("id","updatedAt")),
+  "Delegations" to Representation("userId",setOf("id","createdAt"))
+ )
+
+ /** Only use after both snapshots proved the exact active recipient, not for an ordinary retention comparison. */
+ fun differingEnrollmentTables(tables:Set<String>,groupId:String,userId:String,
+  query:(String,Array<String>)->Cursor):List<String>{
+  require(tables.isNotEmpty()&&tables.size<=64&&groupId.isNotBlank()&&userId.isNotBlank())
+  return tables.sorted().filter{table->
+   val incoming=columns({query(it,emptyArray())},"main",table)
+   val local=columns({query(it,emptyArray())},"retained",table)
+   if(incoming!=local)true
+   else{
+    val names=local.map(Column::name)
+    val scope=grantRepresentation[table]
+    if(scope==null)query(missingRowsQuery(table,names),emptyArray()).use{it.moveToFirst()}
+    else{
+     val args=arrayOf(if(table=="StudyGroups")groupId else userId)
+     query(grantRowsQuery(table,names,false),args).use{it.moveToFirst()}||
+      query(grantRowsQuery(table,names,true),args).use{it.moveToFirst()}
+    }
+   }
+  }
+ }
+
+ internal fun grantRowsQuery(table:String,columns:List<String>,reverseScoped:Boolean):String{
+  val representation=requireNotNull(grantRepresentation[table])
+  require(columns.size in 1..128&&columns.distinct().size==columns.size)
+  require(representation.scopeColumn in columns&&columns.containsAll(representation.ignored))
+  val target=quoted(table)
+  val own="CAST(${quoted(representation.scopeColumn)} AS BLOB)=CAST(?1 AS BLOB)"
+  val projection=columns.joinToString(","){name->
+   val column=quoted(name)
+   val value=if(name in representation.ignored)"(CASE WHEN $own THEN NULL ELSE $column END)" else column
+   typed(value)
+  }
+  val positions=(1..(2*columns.size)).joinToString(",")
+  // Count identical normalized grants so duplicate tuples cannot be silently collapsed by EXCEPT.
+  fun rows(schema:String)="SELECT $projection,count(*) FROM $schema.$target"+
+   (if(reverseScoped)" WHERE $own" else "")+" GROUP BY $positions"
+  val from=if(reverseScoped)"main" else "retained"
+  val to=if(reverseScoped)"retained" else "main"
+  return "SELECT 1 FROM (${rows(from)} EXCEPT ${rows(to)}) LIMIT 1"
+ }
+
  fun differingTables(tables:Set<String>,query:(String)->Cursor):List<String>{
   require(tables.isNotEmpty()&&tables.size<=64)
   return tables.sorted().filter{table->
@@ -61,12 +110,13 @@ internal object OwnershipRetention {
   require(columns.size in 1..128&&columns.distinct().size==columns.size)
   val target=quoted(table)
   val projection=columns.joinToString(","){name->
-   val col=quoted(name)
-   // The type tag keeps integer, real, text and BLOB distinct; compare TEXT as exact bytes, not collation.
-   "typeof($col),CASE WHEN typeof($col)='text' THEN CAST($col AS BLOB) ELSE $col END"
+   typed(quoted(name))
   }
   return "SELECT 1 FROM (SELECT $projection FROM retained.$target EXCEPT SELECT $projection FROM main.$target) LIMIT 1"
  }
+
+ // Keep integer, real, text and BLOB distinct and compare TEXT as bytes, not collations.
+ private fun typed(col:String)="typeof($col),CASE WHEN typeof($col)='text' THEN CAST($col AS BLOB) ELSE $col END"
 
  private fun quoted(identifierValue:String):String{
   require(identifier.matches(identifierValue))
