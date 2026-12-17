@@ -394,6 +394,20 @@ class PhaseTwoAndroidTest {
    }
    assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
    assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   assertEquals(cancelledOffer.id,lateReceiver.recordOwnershipCancellation(
+    incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   val reopenedRecipient=Administration(before,recipient,afterOfferExpiry)
+   assertEquals(cancelledOffer.id,reopenedRecipient.recordOwnershipCancellation(
+    incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(incomingContext,cancelledEnvelope,cancelledAcceptance,deputy.id)
+   }
+   val blocked=assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipActivation(incomingContext,cancelledAcceptance,cancelledWire)
+   }
+   assertTrue(blocked.message.orEmpty().contains("أُلغي"))
+   assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
    source.dao().updateTransfer(cancelledOffer.copy(status="ACCEPTED_PENDING_HANDOVER"))
    assertThrows(IllegalArgumentException::class.java){
     owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)

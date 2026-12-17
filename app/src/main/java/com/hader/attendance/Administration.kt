@@ -1677,12 +1677,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
 
  /** A read-only check: it never installs this database or acknowledges durable receipt. */
- private fun ownershipSnapshotRecipient(proof:OwnershipAcceptance.Proof,acceptance:String):OwnershipSnapshotSanitizer.Recipient{
+ private fun ownershipSnapshotRecipient(proof:OwnershipAcceptance.Proof,acceptance:String,
+  inspectCancellation:Boolean=false):OwnershipSnapshotSanitizer.Recipient{
   require(proof.recipientKey==identity.encryptionKey){"ملف التجهيز ليس لهذا الجهاز"}
   val a=current()
   val binding=requireNotNull(d.binding(a.id))
   require(a.role==Rules.DEPUTY&&proof.revision==binding.revision&&binding.active&&
    DeviceIdentity.verify(identity.publicKey,proof.signedMessage,proof.signature)){"إثبات تجهيز النائب غير صالح"}
+  if(!inspectCancellation)db.ownershipFreezeRoot?.let{
+   OwnershipFreezeStore.requireRecipientNotCancelled(it,a.groupId,proof.transferId)
+  }
   return OwnershipSnapshotSanitizer.Recipient(a.groupId,requireNotNull(d.group(a.groupId)).ownerKey,
    a.id,identity.publicKey,binding.revision,proof.transferId,fingerprintText(acceptance.trim()))
  }
@@ -1961,11 +1965,27 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  /** Read-only receiver preflight. Never clears readiness or grants an unlock by itself. */
  internal fun inspectOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
   wire:String,expectedRecipientId:String):String=tx{
+  verifiedOwnershipCancellation(context,acceptance,receipt,wire,expectedRecipientId).transferId
+ }
+
+ /** Persist the exact terminal notice before any future release or cleanup. No records are deleted. */
+ internal fun recordOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
+  wire:String,expectedRecipientId:String):String=tx{
+  val claim=verifiedOwnershipCancellation(context,acceptance,receipt,wire,expectedRecipientId)
+  val root=requireNotNull(db.ownershipFreezeRoot)
+  val key=requireNotNull(d.group(claim.groupId)).ownerKey
+  OwnershipFreezeStore.persistRecipientCancellation(root,claim,wire,
+   {message,signature->DeviceIdentity.verify(key,message,signature)},::syncOwnershipDirectory)
+  claim.transferId
+ }
+
+ private fun verifiedOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
+  wire:String,expectedRecipientId:String):OwnershipCancellation.Claim{
   val root=requireNotNull(db.ownershipFreezeRoot)
   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
   require(!OwnershipRecipientJournal.hasState(root)){"لا يمكن إلغاء نقل بعد بدء حفظ التفعيل"}
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance))
-  val scope=ownershipSnapshotRecipient(proof,acceptance)
+  val scope=ownershipSnapshotRecipient(proof,acceptance,inspectCancellation=true)
   require(scope.userId==expectedRecipientId){"تغيّر حساب النائب"}
   val cancellation=OwnershipCancellation.parse(wire){message,signature->
    DeviceIdentity.verify(scope.ownerKey,message,signature)
@@ -1992,7 +2012,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   requireNotNull(OwnershipSnapshotStaging.readIncoming(root,scope.groupId,scope.userId,scope.transferId,
    localReceipt.snapshotDigest,::syncOwnershipDirectory)){"ملف النقل المطابق غير محفوظ"}
   // These are terminal bytes from the pinned owner; the original offer's deadline does not release a hold.
-  cancellation.transferId
+  return cancellation
  }
 
  internal fun inspectOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{

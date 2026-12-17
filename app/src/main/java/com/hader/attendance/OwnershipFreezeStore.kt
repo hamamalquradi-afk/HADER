@@ -284,6 +284,30 @@ internal object OwnershipFreezeStore {
   require(attributes(cancellationFile(directory,groupId,transferId))==null){"أُلغي عرض نقل الملكية"}
  }
 
+ /** The recipient pins the sender's authenticated notice under a separate local terminal namespace. */
+ @Synchronized fun persistRecipientCancellation(root:File,claim:OwnershipCancellation.Claim,wire:String,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  require(OwnershipCancellation.parse(wire,verify)==claim)
+  require(!OwnershipRecipientJournal.hasState(root)){"لا يمكن إلغاء نقل بعد بدء حفظ التفعيل"}
+  val directory=File(root,"ownership-recipient-cancellations")
+  if(attributes(directory)==null)require(directory.mkdir())
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  val file=cancellationFile(directory,claim.groupId,claim.transferId)
+  if(attributes(file)==null)install(file,wire.toByteArray(Charsets.US_ASCII))
+  syncDirectory(directory)
+  require(OwnershipCancellation.parse(readWire(file,OwnershipCancellation.MAX_WIRE),verify)==claim){
+   "إثبات الإلغاء لا يطابق النقل المسجل"
+  }
+ }
+
+ @Synchronized fun requireRecipientNotCancelled(root:File,groupId:String,transferId:String){
+  val directory=File(root,"ownership-recipient-cancellations")
+  val metadata=attributes(directory)
+  require(metadata==null||metadata.isDirectory){"تعذّر التحقق من حالة إلغاء النقل"}
+  require(attributes(cancellationFile(directory,groupId,transferId))==null){"أُلغي عرض نقل الملكية"}
+ }
+
  private fun cancellationFile(directory:File,groupId:String,transferId:String):File{
   require(id.matches(groupId)&&id.matches(transferId))
   val slot=OwnershipSnapshotReceipt.digest("$groupId|$transferId".toByteArray(Charsets.US_ASCII))

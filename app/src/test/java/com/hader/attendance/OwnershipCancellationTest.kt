@@ -34,6 +34,30 @@ class OwnershipCancellationTest{
   OwnershipFreezeStore.requireNotCancelled(tmp.root,"other","transfer")
   OwnershipFreezeStore.requireNotFrozen(tmp.root,"group")
  }
+ @Test fun recipientPersistsExactNoticeBeforeReturningAndFailsClosedOnDamage(){
+  val wire=issue()
+  fun receive(w:String=wire,sync:(java.io.File)->Unit={})=
+   OwnershipFreezeStore.persistRecipientCancellation(tmp.root,claim,w,::verify,sync)
+  assertThrows(IllegalArgumentException::class.java){receive(wire+"|extra")}
+  OwnershipFreezeStore.requireRecipientNotCancelled(tmp.root,"group","transfer")
+  assertThrows(IOException::class.java){
+   receive{if(it!=tmp.root)throw IOException("synthetic recipient fsync")}
+  }
+  assertThrows(IllegalArgumentException::class.java){
+   OwnershipFreezeStore.requireRecipientNotCancelled(tmp.root,"group","transfer")
+  }
+  receive()
+  receive(claim.canonical()+"|"+sign(claim.canonical()))
+  OwnershipFreezeStore.requireRecipientNotCancelled(tmp.root,"group","other")
+  OwnershipFreezeStore.requireRecipientNotCancelled(tmp.root,"other","transfer")
+  val marker=java.io.File(tmp.root,"ownership-recipient-cancellations").listFiles()!!.single()
+  assertEquals(wire,marker.readText())
+  marker.appendText("|extra")
+  assertThrows(IllegalArgumentException::class.java){receive()}
+  assertThrows(IllegalArgumentException::class.java){
+   OwnershipFreezeStore.requireRecipientNotCancelled(tmp.root,"group","transfer")
+  }
+ }
  @Test fun wrongAuthorityAndMalformedWireAreRejected(){
   val wire=issue()
   for(bad in listOf(wire.replace("|2|","|02|"),wire.replace("|deputy|","|other|"),wire+"|extra")){
