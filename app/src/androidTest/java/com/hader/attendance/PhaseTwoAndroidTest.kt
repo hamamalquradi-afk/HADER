@@ -348,6 +348,9 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed)
    }
+   assertThrows(IllegalArgumentException::class.java){
+    HaderDatabase.openWithOwnershipIdentity(stagingContext){recipient}.close()
+   }
    assertEquals(recipientName,HaderDatabase.selectedName(stagingContext))
    val withUnsynced=recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,committed)
    assertTrue("AuditLogs" in withUnsynced.differingTables)

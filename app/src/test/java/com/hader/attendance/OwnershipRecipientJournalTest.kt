@@ -102,7 +102,12 @@ class OwnershipRecipientJournalTest{
   val root=temp.newFolder()
   val journal=OwnershipRecipientJournal
   journal.requireOrdinarySelection(root,tx.priorName,::verify){}
+  assertEquals(false,journal.hasState(root))
+  assertEquals(false,journal.needsRecovery(root,::verify){})
   journal.persist(root,tx,::sign,::verify){}
+  assertEquals(true,journal.hasState(root))
+  assertEquals(true,journal.needsRecovery(root,::verify){})
+  rejects<IllegalArgumentException>{journal.needsRecovery(root,{_,_->false}){}}
   rejects<IllegalStateException>{journal.requireOrdinarySelection(root,tx.priorName,::verify){}}
   rejects<IllegalStateException>{journal.requireOrdinarySelection(root,tx.candidateName,::verify){}}
   rejects<IllegalArgumentException>{
@@ -112,6 +117,7 @@ class OwnershipRecipientJournalTest{
    journal.settle(root,tx,tx.candidateName,tx.candidateState,tx.priorState,::sign,::verify){}
   }
   journal.settle(root,tx,tx.candidateName,tx.candidateState,tx.candidateState,::sign,::verify){}
+  assertEquals(false,journal.needsRecovery(root,::verify){})
   rejects<IOException>{journal.requireOrdinarySelection(root,tx.candidateName,::verify){throw IOException("sync")}}
   journal.requireOrdinarySelection(root,tx.candidateName,::verify){}
   rejects<IllegalStateException>{journal.requireOrdinarySelection(root,tx.priorName,::verify){}}

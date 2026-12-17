@@ -122,6 +122,24 @@ internal object OwnershipRecipientJournal {
   check(selectedName==pending.candidateName){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
  }
 
+ /** Avoid loading the device key during ordinary startup when no handover exists. */
+ @Synchronized fun hasState(root:File):Boolean=
+  attributes(journal(root))!=null||attributes(settlement(root))!=null
+
+ /** Reads only the local signed phase; callers must verify the selector independently. */
+ @Synchronized fun needsRecovery(root:File,verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Boolean{
+  val pendingFile=journal(root)
+  val terminal=settlement(root)
+  if(attributes(pendingFile)==null){
+   check(attributes(terminal)==null){"سجل إتمام النقل بلا نقطة استئناف"}
+   return false
+  }
+  val pending=read(root,verify,syncDirectory)
+  if(attributes(terminal)==null)return true
+  require(readMessage(terminal,verify)==settlementMessage(pending)){"سجل إتمام النقل لا يطابق التجهيز"}
+  return false
+ }
+
  private fun settlement(root:File)=File(requireNotNull(journal(root).parentFile),"ownership-recipient-settled")
 
  private fun settlementMessage(pending:Pending):String=

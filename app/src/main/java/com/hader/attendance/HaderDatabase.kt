@@ -204,11 +204,47 @@ abstract class HaderDatabase:RoomDatabase(){
    val restored=context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)
    return ActiveDatabaseSelection.resolve(restored){name->hasRestoredDatabase(context,name)}
   }
-  fun open(context:Context):HaderDatabase=DatabaseTransition.exclusive{
-   trackActiveSelection(openNamed(context,selectedName(context)),context)
+  fun open(context:Context):HaderDatabase=openWithOwnershipIdentity(context){DeviceIdentity()}
+
+  internal fun openWithOwnershipIdentity(context:Context,identity:()->DeviceIdentity):HaderDatabase=DatabaseTransition.exclusive{
+   val root=context.noBackupFilesDir
+   val device by lazy(identity)
+   if(OwnershipRecipientJournal.hasState(root)){
+    val verify=ownershipVerifier(device)
+    if(OwnershipRecipientJournal.needsRecovery(root,verify,::syncOwnershipRoot)){
+     // A bare named handle is never returned. Recovery independently verifies the files before write.
+     val prior=openNamed(context,selectedName(context))
+     try{Administration(prior,device).resumePendingOwnershipRecipient(context)}
+     finally{prior.close()}
+    }
+   }
+   val selected=selectedName(context)
+   requireOwnershipSelection(context,selected){device}
+   trackActiveSelection(openNamed(context,selected),context){device}
   }
-  internal fun trackActiveSelection(db:HaderDatabase,context:Context):HaderDatabase=db.apply{
-   activeName={selectedName(context)}
+
+  internal fun trackActiveSelection(db:HaderDatabase,context:Context,identity:()->DeviceIdentity={DeviceIdentity()}):HaderDatabase=db.apply{
+   activeName={
+    val selected=selectedName(context)
+    requireOwnershipSelection(context,selected,identity)
+    selected
+   }
+  }
+
+  internal fun requireOwnershipSelection(context:Context,name:String,identity:()->DeviceIdentity){
+   val root=context.noBackupFilesDir
+   if(OwnershipRecipientJournal.hasState(root))
+    OwnershipRecipientJournal.requireOrdinarySelection(root,name,ownershipVerifier(identity()),::syncOwnershipRoot)
+  }
+
+  private fun ownershipVerifier(identity:DeviceIdentity):(String,String)->Boolean{
+   val key=identity.publicKey
+   return {message,signature->DeviceIdentity.verify(key,message,signature)}
+  }
+
+  private fun syncOwnershipRoot(root:java.io.File){
+   val fd=android.system.Os.open(root.absolutePath,android.system.OsConstants.O_RDONLY,0)
+   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
   }
   private fun hasRestoredDatabase(context:Context,name:String)=context.getDatabasePath(name).let{it.isFile&&it.length()>0L}
   internal fun openNamed(context:Context,name:String)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,name)

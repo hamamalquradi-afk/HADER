@@ -103,8 +103,9 @@ internal object DatabaseBackup {
    authorizeCurrent()
    val actor=Administration(candidate,identity).actor()
    require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
+   HaderDatabase.requireOwnershipSelection(context,name){identity}
    OwnershipFreezeStore.whileNotFrozen(context.noBackupFilesDir,actor.groupId){HaderDatabase.activate(context,name)}
-   HaderDatabase.trackActiveSelection(candidate,context)
+   HaderDatabase.trackActiveSelection(candidate,context){identity}
   }}
 
  // Storage and schema checks do not activate the candidate or grant any authority.
