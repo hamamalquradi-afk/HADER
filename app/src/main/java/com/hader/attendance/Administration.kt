@@ -16,12 +16,13 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    (u.role!=Rules.OWNER||d.group(u.groupId)?.ownerKey==identity.publicKey)}
  }
  /** Identify a verified outgoing lock without authenticating the former owner's ordinary session. */
- internal fun isCommittedOwnershipSender():Boolean=tx{
-  val root=db.ownershipFreezeRoot?:return@tx false
+ internal fun isCommittedOwnershipSender():Boolean=committedOwnershipSenderId()!=null
+ internal fun committedOwnershipSenderId():String?=tx{
+  val root=db.ownershipFreezeRoot?:return@tx null
   val key=identity.publicKey
-  val sender=d.localUser(key)?.takeIf{it.active&&it.role==Rules.OWNER}?:return@tx false
+  val sender=d.localUser(key)?.takeIf{it.active&&it.role==Rules.OWNER}?:return@tx null
   val (claim,committedAt)=OwnershipFreezeStore.inspectCommittedSender(root,sender.groupId,sender.id,
-   {message,signature->DeviceIdentity.verify(key,message,signature)},::syncOwnershipDirectory)?:return@tx false
+   {message,signature->DeviceIdentity.verify(key,message,signature)},::syncOwnershipDirectory)?:return@tx null
   require(d.group(sender.groupId)?.ownerKey==key&&
    d.binding(sender.id)?.let{it.active&&it.publicKey==key}==true)
   val transfer=requireNotNull(d.transfer(claim.transferId))
@@ -38,7 +39,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    d.hasOwnershipPreparationReceipt(sender.id,transfer.id,claim.acceptanceDigest)){
    "تعذّر التحقق من حالة نقل الملكية"
   }
-  true
+  sender.id
  }
  private fun current()=requireNotNull(actor()){"لم يعتمد هذا الجهاز"}
  private fun owner():User=current().also{require(it.role==Rules.OWNER&&d.group(it.groupId)?.ownerKey==identity.publicKey){"هذه صلاحية المندوب فقط"}}
@@ -1550,6 +1551,26 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  internal fun finalizeOwnershipSenderFile(context:android.content.Context,acceptance:String,receipt:String,
   expectedOwnerId:String):ByteArray=
   OwnershipFinalizationFile.encode(finalizeOwnershipSender(context,acceptance,receipt,expectedOwnerId))
+
+ /** The recovery screen must never initiate or resume an uncommitted freeze. */
+ internal fun reexportCommittedOwnershipFile(context:android.content.Context,acceptance:String,receipt:String,
+  expectedFormerOwner:String):ByteArray=DatabaseTransition.exclusive{
+  val sender=requireNotNull(committedOwnershipSenderId()){"لم يثبت نقل مسؤولية سابق على هذا الجهاز"}
+  require(sender==expectedFormerOwner)
+  finalizeOwnershipSenderFile(context,acceptance,receipt,sender)
+ }
+
+ internal fun hasPeerOwnershipNotice(context:android.content.Context):Boolean=tx{
+  val root=db.ownershipFreezeRoot?:return@tx false
+  if(root.canonicalFile!=context.noBackupFilesDir.canonicalFile||!OwnershipRecipientJournal.hasState(root))return@tx false
+  val active=owner()
+  val pin=identity.publicKey
+  val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(pin,message,signature)}
+  val pending=OwnershipRecipientJournal.read(root,verify,::syncOwnershipDirectory)
+  val selected=HaderDatabase.selectedName(context)
+  active.id==pending.recipientId&&active.groupId==pending.groupId&&selected==pending.candidateName&&
+   OwnershipRecipientJournal.isSettled(root,pending,selected,verify,::syncOwnershipDirectory)
+ }
 
  /** Export only the original handover from the verified, settled successor installation. */
  internal fun exportPeerOwnershipTrust(context:android.content.Context,expectedOwnerId:String):ByteArray=tx{

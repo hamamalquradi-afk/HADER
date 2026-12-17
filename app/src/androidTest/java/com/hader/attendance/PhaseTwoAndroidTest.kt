@@ -423,6 +423,11 @@ class PhaseTwoAndroidTest {
    }
    assertEquals(Rules.OWNER,owner.actor()?.role)
    assertFalse(owner.isCommittedOwnershipSender())
+   assertFalse(owner.hasPeerOwnershipNotice(outgoingContext))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,actor.id)
+   }
+   assertFalse(owner.isCommittedOwnershipSender())
    val finalization=owner.finalizeOwnershipSenderFile(outgoingContext,acceptance,receipt,actor.id)
    val committed=OwnershipFinalizationFile.read(finalization.inputStream())
    val wire=committed.activationWire
@@ -431,6 +436,14 @@ class PhaseTwoAndroidTest {
    try{
     assertTrue(Administration(reopenedSenderDb,key,late).isCommittedOwnershipSender())
     val restartedSender=Administration(reopenedSenderDb,key,late)
+    assertEquals(actor.id,restartedSender.committedOwnershipSenderId())
+    assertArrayEquals(finalization,restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,actor.id))
+    assertThrows(IllegalArgumentException::class.java){
+     restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,deputy.id)
+    }
+    assertThrows(IllegalArgumentException::class.java){
+     restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,wrongReceipt,actor.id)
+    }
     assertThrows(IllegalArgumentException::class.java){restartedSender.actor()}
     assertThrows(IllegalArgumentException::class.java){
      restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
@@ -479,6 +492,7 @@ class PhaseTwoAndroidTest {
      val adopted=Administration(reopened,recipient)
      assertEquals(deputy.id,adopted.actor()?.id)
      assertEquals(Rules.OWNER,adopted.actor()?.role)
+     assertTrue(adopted.hasPeerOwnershipNotice(incomingContext))
      assertTrue(adopted.students().any{it.universityId=="01488"})
      assertEquals("COMPLETED",reopened.dao().transfer(offer.id)?.status)
      assertThrows(IllegalArgumentException::class.java){adopted.exportPeerOwnershipTrust(incomingContext,actor.id)}

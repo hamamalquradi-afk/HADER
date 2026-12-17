@@ -22,6 +22,8 @@ private const val OWNERSHIP_PREPARE_EXPORT=81
 private const val OWNERSHIP_PREPARE_IMPORT=82
 private const val OWNERSHIP_FINALIZATION_IMPORT=83
 private const val OWNERSHIP_PEER_TRUST_IMPORT=84
+private const val OWNERSHIP_SETTLED_EXPORT=85
+private const val OWNERSHIP_FROZEN_RETRY=86
 
 class MainActivity:Activity(){
  private val worker=Executors.newSingleThreadExecutor()
@@ -42,6 +44,9 @@ class MainActivity:Activity(){
  private var pendingOwnershipFile:OwnershipFileRequest?=null
  private data class OwnershipNoticeRequest(val scope:ImportPickerScope,val acceptance:String?)
  private var pendingOwnershipNotice:OwnershipNoticeRequest?=null
+ private data class OwnershipSave(val scope:ImportPickerScope,val code:Int,val bytes:ByteArray)
+ private var pendingOwnershipSave:OwnershipSave?=null
+ private var frozenOwnershipSender:String?=null
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
  private var pendingMappedCatalog:CatalogTarget?=null
@@ -54,7 +59,7 @@ class MainActivity:Activity(){
  private var activeImportErrorPreview:ImportErrorPreview?=null
  private var pendingImportErrorExport:ImportErrorExportRequest?=null
  private val clockReceiver=object:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){refreshTemporal()}}
- private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?)
+ private data class HomeState(val user:User?,val group:String?,val term:AcademicTerm?,val grants:Set<String>,val count:Int?,val canExportTrust:Boolean)
  private var subjectReviewControl:Button?=null
  private var busy=false
   set(value){
@@ -202,15 +207,17 @@ class MainActivity:Activity(){
   val savedActor=if(retained!=null)retained.actorId else savedInstanceState?.getString("nav.actor")
   work({
    db=HaderDatabase.open(this);service=Administration(db,DeviceIdentity())
-   val frozenSender=service.isCommittedOwnershipSender()
-   val u=if(frozenSender)null else service.actor()
-   val allowed=!frozenSender&&saved.isNotEmpty()&&savedActor==u?.id&&saved.all{mayRestore(it.route,u)}
+   val frozenSender=service.committedOwnershipSenderId()
+   val u=if(frozenSender!=null)null else service.actor()
+   val allowed=frozenSender==null&&saved.isNotEmpty()&&savedActor==u?.id&&saved.all{mayRestore(it.route,u)}
    Triple(frozenSender,u,if(allowed)saved else emptyList())
   }){(frozenSender,u,entries)->
    actorId=u?.id
-   if(frozenSender){
+   if(frozenSender!=null){
+    frozenOwnershipSender=frozenSender
     screen("نقل المسؤولية",Route(Page.HOME))
-    note("تم تثبيت نقل المسؤولية. صلاحيات المندوب السابق مجمّدة على هذا الجهاز.")
+    note("تم تثبيت قرار نقل المسؤولية على هذا الجهاز. صلاحيات المندوب السابق مجمّدة.")
+    button("إعادة حفظ ملف تأكيد النقل"){retryFrozenOwnershipFile(frozenSender)}
     return@work
    }
    if(entries.isEmpty())home()
@@ -329,7 +336,7 @@ class MainActivity:Activity(){
   val pos=restoredPosition
   if(labels.isNotEmpty())lv.post{if(currentList===lv)lv.setSelectionFromTop(pos.first.coerceIn(0,labels.lastIndex),pos.top)}
  }
- private fun home():Unit=work({val u=service.actor();val grants=if(u==null)emptySet() else Rules.permissions.filter{service.canManage(it)}.toSet();HomeState(u,u?.let{service.groupName()},u?.let{service.activeTerm()},grants,if("STUDENTS" in grants)service.studentCount() else null)}){(u,g,t,grants,count)->
+ private fun home():Unit=work({val u=service.actor();val grants=if(u==null)emptySet() else Rules.permissions.filter{service.canManage(it)}.toSet();HomeState(u,u?.let{service.groupName()},u?.let{service.activeTerm()},grants,if("STUDENTS" in grants)service.studentCount() else null,u?.role==Rules.OWNER&&service.hasPeerOwnershipNotice(this))}){(u,g,t,grants,count,canExportTrust)->
   actorId=u?.id;screen("حاضر | HADER",Route(Page.HOME));temporalRefresh={home()};note("الإصدار "+BuildConfig.VERSION_NAME+" • يعمل دون إنترنت")
   prefs.edit().putBoolean("owner",u?.role==Rules.OWNER).apply()
   if(u==null){
@@ -355,6 +362,7 @@ class MainActivity:Activity(){
    }
    if(u.role!=Rules.OWNER)button("تحديث هوية المندوب من ملف موقّع"){receivePeerTrust()}
    if(u.role==Rules.OWNER){
+    if(canExportTrust)button("حفظ إشعار هوية المندوب الجديد"){saveSettledOwnershipNotice(u.id)}
     button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()};button("إدارة القاعات"){rooms()}
     button("إعدادات البرنامج والمستوى"){work({service.groupConfiguration()}){g->
      form("إعدادات المجموعة",listOf("البرنامج" to g.program.orEmpty(),"المستوى" to g.level.orEmpty())){v->work({service.setGroupConfiguration(v[0],v[1])}){home()}}
@@ -663,6 +671,53 @@ class MainActivity:Activity(){
     showText("إقرار الاستلام — أرسله للمندوب",receipt)
   }
  }
+ private fun saveSettledOwnershipNotice(expected:String){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId!=expected||scope.route.page!=Page.HOME||pendingOwnershipSave!=null)return
+  work({service.exportPeerOwnershipTrust(this,expected)}){bytes->
+   chooseOwnershipSave(scope,OWNERSHIP_SETTLED_EXPORT,"hader-owner-notice.hader",bytes)
+  }
+ }
+ private fun retryFrozenOwnershipFile(expected:String){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(frozenOwnershipSender!=expected||scope.actorId!=null||scope.route.page!=Page.HOME||pendingOwnershipSave!=null)return
+  form("إعادة حفظ التأكيد السابق",listOf("نص إثبات القبول" to "","إقرار استلام النائب" to "")){values->
+   work({service.reexportCommittedOwnershipFile(this,values[0].trim(),values[1].trim(),expected)}){bytes->
+    chooseOwnershipSave(scope,OWNERSHIP_FROZEN_RETRY,"hader-ownership-finalization.hader",bytes)
+   }
+  }
+ }
+ private fun chooseOwnershipSave(scope:ImportPickerScope,code:Int,name:String,bytes:ByteArray){
+  if(busy||scope!=ImportPickerScope(navigation.current.route,actorId)||
+   pendingOwnershipSave!=null||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  pendingOwnershipSave=OwnershipSave(scope,code,bytes)
+  try{
+   startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+    addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    type="application/octet-stream";putExtra(Intent.EXTRA_TITLE,name)
+   },code)
+  }catch(e:Exception){pendingOwnershipSave=null;error(e)}
+ }
+ private fun handleOwnershipSave(code:Int,result:Int,uri:android.net.Uri?){
+  val request=pendingOwnershipSave?:return
+  if(request.code!=code)return
+  pendingOwnershipSave=null
+  if(result!=RESULT_OK||busy||request.scope!=ImportPickerScope(navigation.current.route,actorId)||
+   uri?.scheme!=android.content.ContentResolver.SCHEME_CONTENT)return
+  val expectedFrozen=frozenOwnershipSender
+  work({
+   if(code==OWNERSHIP_FROZEN_RETRY){
+    require(expectedFrozen!=null&&expectedFrozen==service.committedOwnershipSenderId())
+   }else{
+    service.authorizeOwner(requireNotNull(request.scope.actorId))
+    require(service.hasPeerOwnershipNotice(this))
+   }
+   requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذّر فتح وجهة الملف"}.use{it.write(request.bytes)}
+  }){
+   if(request.scope==ImportPickerScope(navigation.current.route,actorId))
+    Toast.makeText(this,"تم حفظ الملف الموقّع",Toast.LENGTH_LONG).show()
+  }
+ }
  private fun receiveOwnershipFinalization(){
   val scope=ImportPickerScope(navigation.current.route,actorId)
   if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
@@ -722,6 +777,10 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==OWNERSHIP_SETTLED_EXPORT||requestCode==OWNERSHIP_FROZEN_RETRY){
+   handleOwnershipSave(requestCode,resultCode,data?.data)
+   return
+  }
   if(requestCode==OWNERSHIP_FINALIZATION_IMPORT||requestCode==OWNERSHIP_PEER_TRUST_IMPORT){
    handleOwnershipNotice(requestCode,resultCode,data?.data)
    return
