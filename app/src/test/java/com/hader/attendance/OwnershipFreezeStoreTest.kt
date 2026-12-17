@@ -183,6 +183,59 @@ class OwnershipFreezeStoreTest {
   assertNotEquals(scope,prepared())
  }
 
+ @Test fun committedAttestationRecoversExactPairOnlyAfterDurableFreeze(){
+  prepare()
+  val scope=prepared()
+  assertThrows(IllegalArgumentException::class.java){resumeCommitted(scope)}
+  commit(scope)
+  val evidence=resumeCommitted(scope)
+  assertEquals(2000L,OwnershipCommit.verify(evidence.commitWire,evidence.activationWire,3000,::verify))
+  commit(scope,now={86_402_000},sign={error("must not re-sign the marker")})
+  assertEquals(evidence,resumeCommitted(scope))
+  assertThrows(IllegalArgumentException::class.java){resumeCommitted(scope.copy(revision=4))}
+ }
+
+ @Test fun commitRejectsExpiryWhileStagingAndLeavesOwnerUnfrozen(){
+  prepare()
+  val scope=prepared()
+  var clock=0
+  assertThrows(IllegalArgumentException::class.java){commit(scope,now={if(clock++==0)2000 else 86_402_000})}
+  OwnershipFreezeStore.requireNotFrozen(folder.root,"group")
+  assertThrows(IllegalArgumentException::class.java){resumeCommitted(scope)}
+  commit(scope)
+  assertEquals(claim,OwnershipActivation.parse(resumeCommitted(scope).activationWire,::verify))
+ }
+
+ @Test fun committedMarkerCannotSwapProofEvenForSameActivation(){
+  prepare()
+  val scope=prepared()
+  commit(scope)
+  val evidence=resumeCommitted(scope)
+  val replacement=OwnershipCommit.sign(evidence.activationWire,3000,::sign)
+  record().writeText(record().readText().substringBefore('~')+"~"+replacement)
+  assertThrows(IllegalArgumentException::class.java){resumeCommitted(scope)}
+  assertThrows(IllegalArgumentException::class.java){OwnershipFreezeStore.requireNotFrozen(folder.root,"group")}
+ }
+
+ @Test fun failedSyncNeverReportsCommitButCanResumeExactBytesAfterRetry(){
+  prepare()
+  val scope=prepared()
+  var syncs=0
+  assertThrows(IOException::class.java){
+   commit(scope,sync={if(it!=folder.root&&++syncs==2)throw IOException("synthetic fsync")})
+  }
+  assertThrows(IllegalArgumentException::class.java){OwnershipFreezeStore.requireNotFrozen(folder.root,"group")}
+  assertThrows(IOException::class.java){
+   OwnershipFreezeStore.resumeCommitted(folder.root,scope,::verify){throw IOException("synthetic fsync")}
+  }
+  commit(scope,sign={error("must not re-sign after rename")})
+  assertEquals(2000L,OwnershipCommit.verify(resumeCommitted(scope).commitWire,activation().readText(),3000,::verify))
+ }
+
+ private fun commit(scope:OwnershipFreezeStore.Scope,now:()->Long={2000},sign:(String)->String=::sign,
+  sync:(File)->Unit={})=OwnershipFreezeStore.persistCommitted(folder.root,scope,1000,now,sign,::verify,sync)
+ private fun resumeCommitted(scope:OwnershipFreezeStore.Scope)=OwnershipFreezeStore.resumeCommitted(folder.root,scope,::verify){}
+
  private fun sign(message:String)=Base64.getEncoder().encodeToString(Signature.getInstance("SHA256withECDSA").run{
   initSign(pair.private);update(message.toByteArray(Charsets.US_ASCII));sign()
  })

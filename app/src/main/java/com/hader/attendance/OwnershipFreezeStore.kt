@@ -16,6 +16,8 @@ import java.util.Base64
 internal object OwnershipFreezeStore {
  private const val TYPE="HADER-OWNERSHIP-FREEZE-v2"
  private const val LIMIT=1536
+ private const val COMMITTED_LIMIT=3072
+ private const val OFFER_WINDOW_MS=86_400_000L
  private val hash=Regex("[0-9a-f]{64}")
  private val id=Regex("[A-Za-z0-9_-]{1,128}")
 
@@ -43,7 +45,7 @@ internal object OwnershipFreezeStore {
   return action()
  }
 
- /** Use only after all ordinary/restore paths consult the guard and a fresh source state is proven. */
+ /** Legacy/test marker without a recoverable finalization attestation. Do not use for a live handover. */
  @Synchronized fun persist(root:File,scope:Scope,sign:(String)->String,verify:(String,String)->Boolean,
   syncDirectory:(File)->Unit){
   val canonical=scope.canonical()
@@ -64,6 +66,74 @@ internal object OwnershipFreezeStore {
   }
   syncDirectory(directory)
   require(canonical==readVerified(destination,verify)){"لا يطابق سجل التجميد هذا النقل"}
+ }
+
+ data class Committed(val activationWire:String,val commitWire:String)
+
+ /**
+  * Atomically publish the freeze and its matching attestation privately. Before calling, the
+  * authenticated service must validate the signed offer's issuance time and current Room state
+  * while holding the transition gate. This function never returns an exportable token.
+  */
+ @Synchronized fun persistCommitted(root:File,expected:Scope,offerIssuedAt:Long,now:()->Long,
+  sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val directory=File(root,"ownership-freezes")
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  val activation=verifiedActivation(directory,expected,verify)
+  syncDirectory(directory)
+  val destination=marker(directory,expected.groupId)
+  if(attributes(destination)==null){
+   val committedAt=now()
+   require(inOfferWindow(offerIssuedAt,committedAt)){"انتهت صلاحية عرض نقل الملكية"}
+   val attestation=OwnershipCommit.sign(activation,committedAt,sign)
+   require(OwnershipCommit.verify(attestation,activation,committedAt,verify)==committedAt)
+   val message=committedMarkerMessage(expected,attestation)
+   val signature=sign(message)
+   require(signatureValid(signature)&&verify(message,signature))
+   val bytes="$message|$signature~$attestation".toByteArray(Charsets.US_ASCII)
+   require(bytes.size in 1..COMMITTED_LIMIT)
+   install(destination,bytes){
+    val atRename=now()
+    require(atRename>=committedAt&&inOfferWindow(offerIssuedAt,atRename)){"انتهت صلاحية عرض نقل الملكية"}
+   }
+  }
+  syncDirectory(directory)
+  val committed=readCommittedMarker(destination,expected,activation,verify)
+  require(inOfferWindow(offerIssuedAt,OwnershipCommit.verify(committed.commitWire,activation,Long.MAX_VALUE,verify)))
+ }
+
+ /** Reads only the exact pair after the authenticated committed marker is durable. */
+ @Synchronized fun resumeCommitted(root:File,expected:Scope,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit):Committed{
+  val directory=File(root,"ownership-freezes")
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  syncDirectory(directory)
+  val activation=verifiedActivation(directory,expected,verify)
+  return readCommittedMarker(marker(directory,expected.groupId),expected,activation,verify)
+ }
+
+ private fun inOfferWindow(issued:Long,at:Long)=issued>0&&at>=issued&&at-issued<=OFFER_WINDOW_MS
+
+ private fun verifiedActivation(directory:File,expected:Scope,verify:(String,String)->Boolean):String{
+  val wire=readWire(activationFile(directory,expected.groupId),OwnershipActivation.MAX_WIRE)
+  val claim=OwnershipActivation.parse(wire,verify)
+  require(OwnershipActivation.freezeScope(claim,wire)==expected)
+  return wire
+ }
+
+ private fun committedMarkerMessage(scope:Scope,attestation:String)=
+  scope.canonical().replaceFirst(TYPE,"HADER-OWNERSHIP-FREEZE-COMMITTED-v1")+"|"+
+   OwnershipSnapshotReceipt.digest(attestation.toByteArray(Charsets.US_ASCII))
+
+ private fun readCommittedMarker(file:File,scope:Scope,activation:String,verify:(String,String)->Boolean):Committed{
+  val pieces=readWire(file,COMMITTED_LIMIT).split('~')
+  require(pieces.size==2)
+  val attestation=pieces[1]
+  require(verifiedMessage(pieces[0],verify)==committedMarkerMessage(scope,attestation))
+  OwnershipCommit.verify(attestation,activation,Long.MAX_VALUE,verify)
+  return Committed(activation,attestation)
  }
 
  /**
@@ -146,7 +216,7 @@ internal object OwnershipFreezeStore {
  private fun activationFile(directory:File,groupId:String)=
   File(directory,marker(directory,groupId).nameWithoutExtension+".activation")
 
- private fun install(destination:File,bytes:ByteArray){
+ private fun install(destination:File,bytes:ByteArray,beforeRename:()->Unit={}){
   val scratch=File(destination.parentFile,destination.name+".tmp")
   try{
    // Use a fresh inode; never follow a leftover temporary symlink.
@@ -156,6 +226,7 @@ internal object OwnershipFreezeStore {
     while(buffer.hasRemaining())check(channel.write(buffer)>0)
     channel.force(true)
    }
+   beforeRename()
    Files.move(scratch.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
   }finally{Files.deleteIfExists(scratch.toPath())}
  }
@@ -182,8 +253,10 @@ internal object OwnershipFreezeStore {
   return String(bytes,Charsets.US_ASCII)
  }
 
- private fun readVerified(file:File,verify:(String,String)->Boolean):String{
-  val wire=readWire(file,LIMIT)
+ private fun readVerified(file:File,verify:(String,String)->Boolean):String=
+  verifiedMessage(readWire(file,LIMIT),verify)
+
+ private fun verifiedMessage(wire:String,verify:(String,String)->Boolean):String{
   val split=wire.lastIndexOf('|')
   require(split>0)
   val message=wire.substring(0,split)
