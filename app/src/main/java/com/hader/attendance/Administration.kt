@@ -1580,6 +1580,53 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }finally{retained.fill(0)}
   }
 
+ /** Read-only restart classification. Never opens a missing Room database or changes the selector. */
+ internal fun inspectPendingOwnershipRecovery(context:android.content.Context,acceptance:String,wire:String,
+  commitWire:String):OwnershipRecipientJournal.SelectorState=DatabaseTransition.exclusive{
+  val root=context.noBackupFilesDir
+  require(requireNotNull(db.ownershipFreezeRoot).canonicalFile==root.canonicalFile)
+  val signingKey=identity.publicKey
+  val recipientKeyDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(signingKey))
+  val verifyRecipient:(String,String)->Boolean={message,signature->DeviceIdentity.verify(signingKey,message,signature)}
+  val pending=OwnershipRecipientJournal.read(root,verifyRecipient,::syncOwnershipDirectory)
+  require(pending.recipientKeyDigest==recipientKeyDigest)
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance))
+  require(proof.transferId==pending.transferId&&proof.recipientKey==identity.encryptionKey&&
+   verifyRecipient(proof.signedMessage,proof.signature))
+  val ownerKey=OwnershipSnapshotSanitizer.retainedRecoveryOwner(context,pending,signingKey,requireNotNull(proof.revision))
+  val verifyOwner:(String,String)->Boolean={message,signature->DeviceIdentity.verify(ownerKey,message,signature)}
+  val recovered=OwnershipRecipientRecovery.verify(root,wire,commitWire,recipientKeyDigest,now(),
+   verifyRecipient,verifyOwner,::syncOwnershipDirectory){bytes,record->
+    OwnershipSnapshotSanitizer.snapshotStateDigest(context,bytes,record.groupId,signingKey)
+   }
+  require(recovered.pending==pending)
+  val claim=OwnershipActivation.parse(wire,verifyOwner)
+  val acceptanceDigest=fingerprintText(acceptance.trim())
+  require(claim.acceptanceDigest==acceptanceDigest&&claim.revision==proof.revision)
+  val receipt=OwnershipSnapshotReceipt.message(pending.transferId,proof.revision,acceptanceDigest,claim.envelopeDigest)
+  require(claim.receiptDigest==fingerprintText(receipt))
+  val envelope=requireNotNull(OwnershipSnapshotStaging.readIncoming(root,pending.groupId,pending.recipientId,
+   pending.transferId,claim.envelopeDigest,::syncOwnershipDirectory))
+  val source=identity.openOwnershipSnapshot(envelope,acceptance,ownerKey)
+  try{
+   val scope=OwnershipSnapshotSanitizer.Recipient(pending.groupId,ownerKey,pending.recipientId,signingKey,
+    proof.revision,pending.transferId,acceptanceDigest)
+   val signedOffer=OwnershipSnapshotSanitizer.inspect(context,source,scope,claim)
+   val fields=signedOffer.split("|")
+   require(OwnershipOffer.matches(fields,scope.groupId,scope.userId,scope.signingKey,scope.transferId,recovered.committedAt)&&
+    proof.matches(fingerprintText(signedOffer),scope.revision)&&verifyOwner(fields.take(6).joinToString("|"),fields[6])){
+    "عرض الاستئناف لا يطابق إثبات القبول"
+   }
+  }finally{source.fill(0)}
+  val selected=HaderDatabase.selectedName(context)
+  val state=when(selected){
+   pending.priorName -> pending.priorState // Read and matched above under the same transition lock.
+   pending.candidateName -> OwnershipSnapshotSanitizer.namedRecoveryDigest(context,selected,pending.groupId,signingKey)
+   else -> error("قاعدة البيانات النشطة لا تخص هذا النقل")
+  }
+  OwnershipRecipientJournal.classify(pending,selected,state,pending.candidateState)
+ }
+
  private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
   rehearse:Boolean,commitWire:String?=null,
   review:(ByteArray,OwnershipSnapshotSanitizer.Recipient,OwnershipAcceptance.Proof)->Unit={_,_,_->}):String{

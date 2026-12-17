@@ -244,11 +244,13 @@ class PhaseTwoAndroidTest {
   val name="qa-ownership-prepare-"+java.util.UUID.randomUUID()+".db"
   val storage=java.io.File(context.noBackupFilesDir,name)
   assertTrue(storage.mkdir())
+  val selectorPrefs="qa-ownership-selection-"+java.util.UUID.randomUUID()
   val stagingContext=object:android.content.ContextWrapper(context){
+   override fun getSharedPreferences(name:String,mode:Int)=super.getSharedPreferences(if(name=="hader-database")selectorPrefs else name,mode)
    override fun getNoBackupFilesDir()=storage
   }
   val source=HaderDatabase.openNamed(stagingContext,name)
-  val recipientName="qa-ownership-deputy-"+java.util.UUID.randomUUID()+".db"
+  val recipientName="hader-restored-"+java.util.UUID.randomUUID()+".db"
   val recipientDb=HaderDatabase.openNamed(stagingContext,recipientName)
   val alias="hader.qa."+java.util.UUID.randomUUID()
   testAliases.add(alias)
@@ -330,7 +332,17 @@ class PhaseTwoAndroidTest {
    assertTrue(preflight.retainedStateDigest.matches(Regex("[0-9a-f]{64}")))
    assertFalse(preflight.differingTables.contains("AuditLogs"))
    assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+   assertTrue(context.getSharedPreferences(selectorPrefs,android.content.Context.MODE_PRIVATE).edit()
+    .putString("active",recipientName).commit())
+   assertEquals(offer.id,recovered.stageCommittedOwnershipRecipient(stagingContext,receipt,originalAuthorization,committed))
+   assertEquals(OwnershipRecipientJournal.SelectorState.STILL_PRIOR,
+    recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed))
+   assertEquals(recipientName,HaderDatabase.selectedName(stagingContext))
    recipientDb.dao().audit(AuditLog("synthetic-recipient-only",deputy.id,"LOCAL_SYNTHETIC_REVIEW",deputy.id,"",issuedAt))
+   assertThrows(IllegalArgumentException::class.java){
+    recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed)
+   }
+   assertEquals(recipientName,HaderDatabase.selectedName(stagingContext))
    val withUnsynced=recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,committed)
    assertTrue("AuditLogs" in withUnsynced.differingTables)
    assertNotEquals(preflight.retainedStateDigest,withUnsynced.retainedStateDigest)
@@ -397,7 +409,7 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
   }finally{
-   recipientDb.close();source.close();context.deleteDatabase(recipientName);context.deleteDatabase(name);storage.deleteRecursively()
+   recipientDb.close();source.close();context.deleteDatabase(recipientName);context.deleteDatabase(name);context.deleteSharedPreferences(selectorPrefs);storage.deleteRecursively()
   }
  }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}

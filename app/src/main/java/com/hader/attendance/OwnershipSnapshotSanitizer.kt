@@ -45,6 +45,50 @@ internal object OwnershipSnapshotSanitizer {
    }
   }
 
+ /** Extract the prior trust root only from the exact signed retained database state. */
+ internal fun retainedRecoveryOwner(context:Context,pending:OwnershipRecipientJournal.Pending,
+  recipientKey:String,revision:Long):String=withNamedRecoveryDatabase(context,pending.priorName){db->
+   val ownerKey=db.rawQuery("SELECT ownerKey FROM StudyGroups WHERE id=?",arrayOf(pending.groupId)).use{
+    require(it.moveToFirst())
+    it.getString(0)
+   }
+   requireScope(db,pending.groupId,ownerKey)
+   require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==pending.priorState){
+    "تغيّرت بيانات النائب منذ تجهيز النقل"
+   }
+   db.rawQuery("""SELECT 1 FROM Users u JOIN DeviceBindings b ON b.userId=u.id
+    WHERE u.id=? AND u.groupId=? AND u.role='OWNER' AND u.active=1 AND u.publicKey=?
+      AND b.active=1 AND b.publicKey=?""",
+    arrayOf(pending.previousOwnerId,pending.groupId,ownerKey,ownerKey)).use{
+    require(it.moveToFirst()&&!it.moveToNext())
+   }
+   db.rawQuery("""SELECT 1 FROM Users u JOIN DeviceBindings b ON b.userId=u.id
+    WHERE u.id=? AND u.groupId=? AND u.role='DEPUTY' AND u.active=1 AND u.publicKey=?
+      AND b.active=1 AND b.publicKey=? AND b.revision=CAST(? AS INTEGER)""",
+    arrayOf(pending.recipientId,pending.groupId,recipientKey,recipientKey,revision.toString())).use{
+    require(it.moveToFirst()&&!it.moveToNext())
+   }
+   ownerKey
+  }
+
+ internal fun namedRecoveryDigest(context:Context,name:String,groupId:String,ownerKey:String):String=
+  withNamedRecoveryDatabase(context,name){db->
+   requireScope(db,groupId,ownerKey)
+   OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
+  }
+
+ private fun <T> withNamedRecoveryDatabase(context:Context,name:String,action:(SQLiteDatabase)->T):T{
+  if(name!="hader.db")ActiveDatabaseSelection.requireRestored(name){true}
+  val path=context.getDatabasePath(name).absoluteFile
+  val directory=requireNotNull(path.parentFile).canonicalFile
+  require(path.canonicalFile==File(directory,name)&&path.isFile&&path.length()>0){"قاعدة الاستئناف غير موجودة"}
+  for(suffix in listOf("-wal","-shm","-journal")){
+   require(!java.nio.file.Files.isSymbolicLink(File(directory,name+suffix).toPath()))
+  }
+  return SQLiteDatabase.openDatabase(path.path,null,
+   SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use(action)
+ }
+
  /** Caller must hold a Room transaction for the entire read. */
  internal fun liveStateDigest(db:androidx.sqlite.db.SupportSQLiteDatabase,groupId:String,ownerKey:String):String{
   require(db.inTransaction())

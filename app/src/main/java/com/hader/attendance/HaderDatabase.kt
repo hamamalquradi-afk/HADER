@@ -200,7 +200,7 @@ abstract class HaderDatabase:RoomDatabase(){
     SchemaFive.install(db)
    }
   }
-  private fun selectedName(context:Context):String{
+  internal fun selectedName(context:Context):String{
    val restored=context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)
    return ActiveDatabaseSelection.resolve(restored){name->hasRestoredDatabase(context,name)}
   }
