@@ -198,11 +198,17 @@ class MainActivity:Activity(){
   val savedActor=if(retained!=null)retained.actorId else savedInstanceState?.getString("nav.actor")
   work({
    db=HaderDatabase.open(this);service=Administration(db,DeviceIdentity())
-   val u=service.actor()
-   val allowed=saved.isNotEmpty()&&savedActor==u?.id&&saved.all{mayRestore(it.route,u)}
-   u to if(allowed)saved else emptyList()
-  }){(u,entries)->
+   val frozenSender=service.isCommittedOwnershipSender()
+   val u=if(frozenSender)null else service.actor()
+   val allowed=!frozenSender&&saved.isNotEmpty()&&savedActor==u?.id&&saved.all{mayRestore(it.route,u)}
+   Triple(frozenSender,u,if(allowed)saved else emptyList())
+  }){(frozenSender,u,entries)->
    actorId=u?.id
+   if(frozenSender){
+    screen("نقل المسؤولية",Route(Page.HOME))
+    note("تم تثبيت نقل المسؤولية. صلاحيات المندوب السابق مجمّدة على هذا الجهاز.")
+    return@work
+   }
    if(entries.isEmpty())home()
    else{
     try{

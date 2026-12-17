@@ -212,6 +212,24 @@ class OwnershipFreezeStoreTest {
   assertThrows(IllegalArgumentException::class.java){resumeCommitted(scope.copy(revision=4))}
  }
 
+ @Test fun startupRecognizesOnlyTheAuthenticatedCommittedSender(){
+  fun inspect(owner:String="owner",verify:(String,String)->Boolean=::verify)=
+   OwnershipFreezeStore.inspectCommittedSender(folder.root,"group",owner,verify){}
+  assertNull(inspect())
+  prepare()
+  assertNull(inspect())
+  val scope=prepared()
+  commit(scope)
+  val (claim,at)=requireNotNull(inspect())
+  assertEquals(2000L,at)
+  assertEquals(scope.transferId,claim.transferId)
+  assertThrows(IllegalArgumentException::class.java){inspect("other-owner")}
+  assertThrows(IllegalArgumentException::class.java){inspect(verify={_,_->false})}
+  record().writeText("corrupt")
+  assertThrows(IllegalArgumentException::class.java){inspect()}
+  assertThrows(IllegalArgumentException::class.java){OwnershipFreezeStore.requireNotFrozen(folder.root,"group")}
+ }
+
  @Test fun scopedSenderReadbackOnlyReleasesExactCommittedBytes(){
   fun read(group:String="group",owner:String="owner",transfer:String="transfer",sync:(File)->Unit={})=
    OwnershipFreezeStore.readCommittedForSender(folder.root,group,owner,transfer,::verify,sync)

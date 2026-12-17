@@ -116,7 +116,18 @@ internal object OwnershipFreezeStore {
 
  /** Fail closed on a marker that exists but is not this sender's exact committed transfer. */
  @Synchronized fun readCommittedForSender(root:File,groupId:String,ownerId:String,transferId:String,
-  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Committed?{
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Committed?=
+  readCommittedState(root,groupId,ownerId,transferId,verify,syncDirectory)?.second
+
+ /** Authenticate the durable state at startup without returning either signed document. */
+ @Synchronized fun inspectCommittedSender(root:File,groupId:String,ownerId:String,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Pair<OwnershipActivation.Claim,Long>?{
+  val (claim,committed)=readCommittedState(root,groupId,ownerId,null,verify,syncDirectory)?:return null
+  return claim to OwnershipCommit.verify(committed.commitWire,committed.activationWire,Long.MAX_VALUE,verify)
+ }
+
+ private fun readCommittedState(root:File,groupId:String,ownerId:String,transferId:String?,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Pair<OwnershipActivation.Claim,Committed>?{
   val directory=File(root,"ownership-freezes")
   val metadata=attributes(directory)?:return null
   require(metadata.isDirectory)
@@ -126,8 +137,8 @@ internal object OwnershipFreezeStore {
   syncDirectory(directory)
   val wire=readWire(activationFile(directory,groupId),OwnershipActivation.MAX_WIRE)
   val claim=OwnershipActivation.parse(wire,verify)
-  require(claim.groupId==groupId&&claim.ownerId==ownerId&&claim.transferId==transferId)
-  return readCommittedMarker(file,OwnershipActivation.freezeScope(claim,wire),wire,verify)
+  require(claim.groupId==groupId&&claim.ownerId==ownerId&&(transferId==null||claim.transferId==transferId))
+  return claim to readCommittedMarker(file,OwnershipActivation.freezeScope(claim,wire),wire,verify)
  }
 
  private fun inOfferWindow(issued:Long,at:Long)=issued>0&&at>=issued&&at-issued<=OFFER_WINDOW_MS

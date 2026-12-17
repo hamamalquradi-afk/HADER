@@ -368,12 +368,14 @@ class PhaseTwoAndroidTest {
     owner.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
    }
    assertEquals(Rules.OWNER,owner.actor()?.role)
+   assertFalse(owner.isCommittedOwnershipSender())
    val finalization=owner.finalizeOwnershipSenderFile(outgoingContext,acceptance,receipt,actor.id)
    val committed=OwnershipFinalizationFile.read(finalization.inputStream())
    val wire=committed.activationWire
    val late=java.time.Clock.fixed(java.time.Instant.ofEpochMilli(issuedAt+86_400_001L),java.time.ZoneOffset.UTC)
    val reopenedSenderDb=HaderDatabase.openNamed(outgoingContext,outgoingName)
    try{
+    assertTrue(Administration(reopenedSenderDb,key,late).isCommittedOwnershipSender())
     val restartedSender=Administration(reopenedSenderDb,key,late)
     assertThrows(IllegalArgumentException::class.java){restartedSender.actor()}
     assertThrows(IllegalArgumentException::class.java){

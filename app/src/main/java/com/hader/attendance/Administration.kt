@@ -15,6 +15,31 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return user.takeIf{u->d.binding(u.id)?.let{it.active&&it.publicKey==identity.publicKey}==true&&
    (u.role!=Rules.OWNER||d.group(u.groupId)?.ownerKey==identity.publicKey)}
  }
+ /** Identify a verified outgoing lock without authenticating the former owner's ordinary session. */
+ internal fun isCommittedOwnershipSender():Boolean=tx{
+  val root=db.ownershipFreezeRoot?:return@tx false
+  val key=identity.publicKey
+  val sender=d.localUser(key)?.takeIf{it.active&&it.role==Rules.OWNER}?:return@tx false
+  val (claim,committedAt)=OwnershipFreezeStore.inspectCommittedSender(root,sender.groupId,sender.id,
+   {message,signature->DeviceIdentity.verify(key,message,signature)},::syncOwnershipDirectory)?:return@tx false
+  require(d.group(sender.groupId)?.ownerKey==key&&
+   d.binding(sender.id)?.let{it.active&&it.publicKey==key}==true)
+  val transfer=requireNotNull(d.transfer(claim.transferId))
+  val successor=requireNotNull(d.user(claim.successorId))
+  val binding=requireNotNull(d.binding(successor.id))
+  val offer=transfer.signedOffer.split("|")
+  require(transfer.status=="ACCEPTED_PENDING_HANDOVER"&&transfer.groupId==sender.groupId&&
+   transfer.candidateId==successor.id&&committedAt-transfer.createdAt in 0L..86400000L&&
+   successor.active&&successor.role==Rules.DEPUTY&&successor.groupId==sender.groupId&&
+   binding.active&&binding.revision==claim.revision&&
+   claim.successorKeyDigest==OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(binding.publicKey))&&
+   OwnershipOffer.matches(offer,sender.groupId,successor.id,binding.publicKey,transfer.id,committedAt)&&
+   DeviceIdentity.verify(key,offer.take(6).joinToString("|"),offer[6])&&
+   d.hasOwnershipPreparationReceipt(sender.id,transfer.id,claim.acceptanceDigest)){
+   "تعذّر التحقق من حالة نقل الملكية"
+  }
+  true
+ }
  private fun current()=requireNotNull(actor()){"لم يعتمد هذا الجهاز"}
  private fun owner():User=current().also{require(it.role==Rules.OWNER&&d.group(it.groupId)?.ownerKey==identity.publicKey){"هذه صلاحية المندوب فقط"}}
  private fun requireAccess(permission:String,subject:String?=null):User {
