@@ -64,12 +64,50 @@ class OwnershipRecipientJournalTest{
   assertEquals(0,root.listFiles()!!.size)
  }
 
- private fun sign(value:String):String=Signature.getInstance("SHA256withECDSA").run{
-  initSign(key.private);update(value.toByteArray(Charsets.US_ASCII));Base64.getEncoder().encodeToString(sign())
+ @Test fun recoveryBindsBothKeysAndExactWiresBeforeReadingCandidate(){
+  val root=temp.newFolder()
+  val oldKey=KeyPairGenerator.getInstance("EC").apply{initialize(256)}.generateKeyPair()
+  val claim=OwnershipActivation.Claim(tx.groupId,tx.previousOwnerId,tx.recipientId,tx.transferId,1,
+   "a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),tx.recipientKeyDigest)
+  fun oldSign(msg:String)=signWith(msg,oldKey)
+  fun oldVerify(msg:String,sig:String)=verifyWith(msg,sig,oldKey)
+  fun digest(value:String)=OwnershipSnapshotReceipt.digest(value.toByteArray(Charsets.US_ASCII))
+  val activation=OwnershipActivation.sign(claim,::oldSign)
+  val commit=OwnershipCommit.sign(activation,10,::oldSign)
+  val pending=tx.copy(activationDigest=digest(activation),commitDigest=digest(commit))
+  val bytes=ByteArray(512)
+  "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII).copyInto(bytes)
+  java.nio.ByteBuffer.wrap(bytes).putShort(16,512.toShort()).putInt(28,1)
+  OwnershipRecipientJournal.persist(root,pending,::sign,::verify){}
+  OwnershipRecipientCandidateStore.persist(root,bytes,{}){it.contentEquals(bytes)}
+  var reads=0
+  val read:(ByteArray,OwnershipRecipientJournal.Pending)->String={saved,scope->
+   check(saved.contentEquals(bytes)&&scope==pending); reads++;pending.candidateState
+  }
+  fun checkRecovery(attestation:String,keyHash:String,recipient:(String,String)->Boolean=::verify,
+   owner:(String,String)->Boolean=::oldVerify)=OwnershipRecipientRecovery.verify(root,activation,attestation,
+    keyHash,11,recipient,owner,{},read)
+  assertEquals(OwnershipRecipientRecovery.Verified(pending,10),checkRecovery(commit,tx.recipientKeyDigest))
+  rejects<IllegalArgumentException>{checkRecovery(commit,tx.recipientKeyDigest,recipient=::oldVerify)}
+  rejects<IllegalArgumentException>{checkRecovery(commit,tx.recipientKeyDigest,owner=::verify)}
+  rejects<IllegalArgumentException>{checkRecovery(commit,"0".repeat(64))}
+  rejects<IllegalArgumentException>{checkRecovery(OwnershipCommit.sign(activation,11,::oldSign),tx.recipientKeyDigest)}
+  assertEquals(1,reads)
+  rejects<IllegalArgumentException>{
+   OwnershipRecipientRecovery.verify(root,activation,commit,tx.recipientKeyDigest,11,::verify,::oldVerify,{}){_,_->"0".repeat(64)}
+  }
  }
 
- private fun verify(value:String,proof:String):Boolean=Signature.getInstance("SHA256withECDSA").run{
-  initVerify(key.public);update(value.toByteArray(Charsets.US_ASCII))
+ private fun sign(value:String):String=signWith(value,key)
+
+ private fun signWith(value:String,signingKey:java.security.KeyPair):String=Signature.getInstance("SHA256withECDSA").run{
+  initSign(signingKey.private);update(value.toByteArray(Charsets.US_ASCII));Base64.getEncoder().encodeToString(sign())
+ }
+
+ private fun verify(value:String,proof:String):Boolean=verifyWith(value,proof,key)
+
+ private fun verifyWith(value:String,proof:String,signingKey:java.security.KeyPair):Boolean=Signature.getInstance("SHA256withECDSA").run{
+  initVerify(signingKey.public);update(value.toByteArray(Charsets.US_ASCII))
   try{verify(Base64.getDecoder().decode(proof))}catch(_:java.security.SignatureException){false}
  }
 

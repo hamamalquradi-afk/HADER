@@ -80,7 +80,11 @@ internal object OwnershipRecipientJournal {
 
  /** Reject missing, corrupt or different pending data without changing the selected database. */
  @Synchronized fun resume(root:File,expected:Pending,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
-  val message=expected.message()
+  require(read(root,verify,syncDirectory)==expected){"لا يطابق سجل الاستئناف طلب النقل"}
+ }
+
+ /** Authenticate before using a single field. Callers must bind to the exact transfer proof. */
+ @Synchronized fun read(root:File,verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Pending{
   val file=journal(root)
   syncDirectory(root)
   val metadata=requireNotNull(attributes(file))
@@ -98,9 +102,15 @@ internal object OwnershipRecipientJournal {
   require((0 until buffer.position()).all{raw[it].toInt() in 32..126})
   val wire=String(raw,0,buffer.position(),Charsets.US_ASCII)
   val split=wire.lastIndexOf('|')
-  require(split>0&&wire.substring(0,split)==message)
+  require(split>0)
+  val message=wire.substring(0,split)
   val signature=wire.substring(split+1)
   require(validSignature(signature)&&verify(message,signature)){"توقيع نقطة استئناف نقل الملكية غير صالح"}
+  val f=message.split('|')
+  require(f.size==12&&f[0]==TYPE)
+  return Pending(f[1],f[2],f[3],f[4],f[5],f[6],f[7],f[8],f[9],f[10],f[11]).also{
+   require(it.message()==message)
+  }
  }
 
  private fun journal(root:File):File{

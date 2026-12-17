@@ -30,6 +30,13 @@ internal object OwnershipRecipientCandidateStore {
     Files.move(temp,file.toPath(),StandardCopyOption.ATOMIC_MOVE)
    }finally{Files.deleteIfExists(temp)}
   }
+  read(root,syncDirectory){saved->require(verify(saved)){"النسخة المحفوظة لا تطابق هذا النقل"}}
+ }
+
+ /** Read only; callback may return derived metadata, but must not retain the cleared buffer. */
+ @Synchronized fun <T> read(root:File,syncDirectory:(File)->Unit,review:(ByteArray)->T):T{
+  require(attributes(root)?.isDirectory==true)
+  val file=File(root,"ownership-recipient-candidate.db")
   syncDirectory(root)
   val metadata=requireNotNull(attributes(file))
   require(metadata.isRegularFile&&metadata.size() in 1..OwnershipSnapshotWire.MAX_SNAPSHOT.toLong())
@@ -40,7 +47,8 @@ internal object OwnershipRecipientCandidateStore {
     while(dst.hasRemaining())check(channel.read(dst)>0)
     require(channel.read(ByteBuffer.allocate(1))==-1)
    }
-   require(SqliteSnapshotHeader.isComplete(readback)&&verify(readback)){"النسخة المحفوظة لا تطابق هذا النقل"}
+   require(SqliteSnapshotHeader.isComplete(readback)){"النسخة المحفوظة غير مكتملة"}
+   return review(readback)
   }finally{readback.fill(0)}
  }
 
