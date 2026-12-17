@@ -35,6 +35,28 @@ internal object OwnershipRetention {
   return columns
  }
 
+ // Only a receipt created by acceptGrant for the exact receiving deputy may be reconciled here.
+ internal val enrollmentAuditSelection="""
+  FROM retained.AuditLogs l
+  WHERE l.actorId=? AND l.targetId=l.actorId AND l.operation='ACCEPT_ENROLLMENT'
+    AND l.reason='' AND typeof(l.createdAt)='integer' AND l.createdAt>0 AND length(l.id) BETWEEN 1 AND 128
+ """.trimIndent()
+
+ internal val enrollmentAuditCollision="""
+  SELECT 1 $enrollmentAuditSelection AND EXISTS(SELECT 1 FROM main.AuditLogs m
+   WHERE m.id=l.id AND NOT(
+    CAST(m.actorId AS BLOB)=CAST(l.actorId AS BLOB) AND CAST(m.operation AS BLOB)=CAST(l.operation AS BLOB)
+    AND CAST(m.targetId AS BLOB)=CAST(l.targetId AS BLOB) AND CAST(m.reason AS BLOB)=CAST(l.reason AS BLOB)
+    AND typeof(m.createdAt)=typeof(l.createdAt) AND m.createdAt=l.createdAt))
+  LIMIT 1
+ """.trimIndent()
+
+ internal val appendEnrollmentAudit="""
+  INSERT INTO main.AuditLogs(id,actorId,operation,targetId,reason,createdAt)
+  SELECT l.id,l.actorId,l.operation,l.targetId,l.reason,l.createdAt $enrollmentAuditSelection
+    AND NOT EXISTS(SELECT 1 FROM main.AuditLogs m WHERE m.id=l.id)
+ """.trimIndent()
+
  internal fun missingRowsQuery(table:String,columns:List<String>):String{
   require(columns.size in 1..128&&columns.distinct().size==columns.size)
   val target=quoted(table)

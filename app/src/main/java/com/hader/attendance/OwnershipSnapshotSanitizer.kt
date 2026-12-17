@@ -118,22 +118,63 @@ internal object OwnershipSnapshotSanitizer {
   * Differences are intentionally reported, not overwritten or treated as authority.
   */
  internal fun retentionDifferences(context:Context,incoming:ByteArray,retained:ByteArray,groupId:String,
-  ownerKey:String):List<String> =withPrivateSnapshot(context,incoming){candidate->
+  ownerKey:String):List<String> =compareRetention(context,incoming,retained,groupId,ownerKey,null)
+
+ /**
+  * Dry run for only the local self-enrollment audit. The caller must supply the authenticated binding
+  * and actually captured local database; do not import arbitrary retained snapshots from a picker.
+  * Other record conflicts remain visible. Both copies are discarded, even if reconciliation succeeds.
+  */
+ internal fun rehearseEnrollmentRetention(context:Context,incoming:ByteArray,retained:ByteArray,
+  recipient:Recipient):List<String> =compareRetention(context,incoming,retained,recipient.groupId,recipient.ownerKey,recipient)
+
+ private fun compareRetention(context:Context,incoming:ByteArray,retained:ByteArray,groupId:String,ownerKey:String,
+  enrollment:Recipient?):List<String> =withPrivateSnapshot(context,incoming){candidate->
    require(retained.size in 1..OwnershipSnapshotWire.MAX_SNAPSHOT&&SqliteSnapshotHeader.isComplete(retained))
    val local=File.createTempFile("hader-ownership-",".db",requireNotNull(candidate.parentFile))
    try{
     local.outputStream().use{it.write(retained)}
-    SQLiteDatabase.openDatabase(candidate.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+    val mode=if(enrollment==null)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE
+    SQLiteDatabase.openDatabase(candidate.path,null,mode or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
      requireScope(db,groupId,ownerKey)
      // Open separately first so a wrong-group or invalid local source never enters the comparison.
      SQLiteDatabase.openDatabase(local.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{
       requireScope(it,groupId,ownerKey)
      }
+     if(enrollment!=null)db.setForeignKeyConstraintsEnabled(true)
      db.execSQL("ATTACH DATABASE ? AS retained",arrayOf(local.path))
-     OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
+     if(enrollment==null)OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
+     else rehearseEnrollmentAudit(db,enrollment)
     }
    }finally{SQLiteDatabase.deleteDatabase(local)}
   }
+
+ private fun rehearseEnrollmentAudit(db:SQLiteDatabase,recipient:Recipient):List<String>{
+  db.beginTransaction()
+  try{
+   for(schema in listOf("main","retained")){
+    db.rawQuery("SELECT name FROM $schema.sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{
+     require(!it.moveToFirst())
+    }
+    db.rawQuery("""SELECT 1 FROM $schema.Users u JOIN $schema.DeviceBindings b ON b.userId=u.id
+     WHERE u.id=? AND u.groupId=? AND u.role='DEPUTY' AND u.active=1 AND u.publicKey=?
+     AND b.publicKey=? AND b.active=1 AND b.revision=CAST(? AS INTEGER)""",
+     arrayOf(recipient.userId,recipient.groupId,recipient.signingKey,recipient.signingKey,recipient.revision.toString())).use{
+     require(it.moveToFirst()&&!it.moveToNext()){"سجل اعتماد النائب لا يطابق الجهاز الحالي"}
+    }
+   }
+   val id=arrayOf(recipient.userId)
+   db.rawQuery("SELECT count(*) "+OwnershipRetention.enrollmentAuditSelection,id).use{
+    require(it.moveToFirst()&&it.getInt(0) in 0..1){"تكرار غير صالح في سجل اعتماد النائب"}
+   }
+   db.rawQuery(OwnershipRetention.enrollmentAuditCollision,id).use{
+    require(!it.moveToFirst()){"تعارض في سجل الاعتماد؛ لم يتم استبدال أي سجل"}
+   }
+   db.execSQL(OwnershipRetention.appendEnrollmentAudit,id)
+   requireScope(db,recipient.groupId,recipient.ownerKey)
+   return OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
+  }finally{db.endTransaction()}
+ }
 
  private val recipientQuery="""
   SELECT t.signedOffer,o.id FROM OwnershipTransfers t
