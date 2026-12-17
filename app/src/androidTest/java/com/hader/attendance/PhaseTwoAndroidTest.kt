@@ -248,12 +248,17 @@ class PhaseTwoAndroidTest {
    override fun getNoBackupFilesDir()=storage
   }
   val source=HaderDatabase.openNamed(stagingContext,name)
+  val recipientName="qa-ownership-deputy-"+java.util.UUID.randomUUID()+".db"
+  val recipientDb=HaderDatabase.openNamed(stagingContext,recipientName)
+  val alias="hader.qa."+java.util.UUID.randomUUID()
+  testAliases.add(alias)
   try{
    val owner=Administration(source,key)
    val actor=owner.createGroup("Synthetic group","Synthetic owner")
    owner.addStudent("طالب نقل تجريبي","00072")
    val deputy=owner.createDeputy("Synthetic deputy",setOf("STUDENTS"))
-   val (remote,recipient)=other()
+   val recipient=DeviceIdentity(alias)
+   val remote=Administration(recipientDb,recipient)
    val request=remote.proof(owner.challengeText(deputy.id)).split("|")
    remote.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),request[0],owner.ownerFingerprint())
    val offer=owner.pendingTransfer(deputy.id)
@@ -315,11 +320,25 @@ class PhaseTwoAndroidTest {
    }
    // Synthetic finalization attestation; production issuance is not enabled by this fixture.
    val issuedAt=offer.signedOffer.split("|")[5].toLong()
-   val recovered=Administration(extraDbs.last(),recipient,java.time.Clock.fixed(
+   val recovered=Administration(recipientDb,recipient,java.time.Clock.fixed(
     java.time.Instant.ofEpochMilli(issuedAt+2*86_400_000),java.time.ZoneOffset.UTC))
    val committed=OwnershipCommit.sign(originalAuthorization,issuedAt+1000,key::sign)
    assertThrows(IllegalArgumentException::class.java){recovered.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization)}
    assertEquals(offer.id,recovered.inspectCommittedOwnershipActivation(stagingContext,receipt,originalAuthorization,committed))
+   val preflight=recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,committed)
+   assertEquals(offer.id,preflight.transferId)
+   assertTrue(preflight.retainedStateDigest.matches(Regex("[0-9a-f]{64}")))
+   assertFalse(preflight.differingTables.contains("AuditLogs"))
+   assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+   recipientDb.dao().audit(AuditLog("synthetic-recipient-only",deputy.id,"LOCAL_SYNTHETIC_REVIEW",deputy.id,"",issuedAt))
+   val withUnsynced=recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,committed)
+   assertTrue("AuditLogs" in withUnsynced.differingTables)
+   assertNotEquals(preflight.retainedStateDigest,withUnsynced.retainedStateDigest)
+   assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+   assertThrows(IllegalArgumentException::class.java){
+    recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,
+     OwnershipCommit.sign(originalAuthorization,issuedAt+86_400_001,key::sign))
+   }
    for(at in listOf(issuedAt-1,issuedAt+86_400_001,issuedAt+3*86_400_000)){
     assertThrows(IllegalArgumentException::class.java){
      recovered.inspectCommittedOwnershipActivation(stagingContext,receipt,originalAuthorization,
@@ -360,7 +379,9 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)}
    assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
-  }finally{source.close();context.deleteDatabase(name);storage.deleteRecursively()}
+  }finally{
+   recipientDb.close();source.close();context.deleteDatabase(recipientName);context.deleteDatabase(name);storage.deleteRecursively()
+  }
  }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
  @Test fun students500AndUnique(){svc.importStudents((1..500).map{ImportRow("طالب "+it,it.toString().padStart(5,'0'))});assertEquals(500,svc.students().size);assertEquals(1,svc.students("00001").size);assertThrows(IllegalArgumentException::class.java){svc.addStudent("duplicate","00001")};val s=svc.students("00001").single();svc.updateStudent(s.id,"اسم معدل",s.universityId,false);assertFalse(svc.students("00001").single().active)}

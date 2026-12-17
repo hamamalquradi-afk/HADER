@@ -1465,15 +1465,18 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
 
  private fun verifyOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
   proof:OwnershipAcceptance.Proof,scope:OwnershipSnapshotSanitizer.Recipient,activation:OwnershipActivation.Claim?=null,
-  rehearse:Boolean=false,offerCheckedAt:Long?=null):String{
+  rehearse:Boolean=false,offerCheckedAt:Long?=null,review:(ByteArray)->Unit={}):String{
   val prepared=identity.openOwnershipSnapshot(envelope,acceptance,scope.ownerKey)
-  val signedOffer=try{OwnershipSnapshotSanitizer.inspect(context,prepared,scope,activation,rehearse)}finally{prepared.fill(0)}
-  val fields=signedOffer.split("|")
-  require(OwnershipOffer.matches(fields,scope.groupId,scope.userId,scope.signingKey,scope.transferId,offerCheckedAt?:now())&&
-   proof.matches(fingerprintText(signedOffer),scope.revision)&&
-   DeviceIdentity.verify(scope.ownerKey,fields.take(6).joinToString("|"),fields[6])){"عرض النسخة لا يطابق إثبات القبول"}
-  tx{require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء التحقق"}}
-  return OwnershipSnapshotReceipt.digest(envelope)
+  try{
+   val signedOffer=OwnershipSnapshotSanitizer.inspect(context,prepared,scope,activation,rehearse)
+   val fields=signedOffer.split("|")
+   require(OwnershipOffer.matches(fields,scope.groupId,scope.userId,scope.signingKey,scope.transferId,offerCheckedAt?:now())&&
+    proof.matches(fingerprintText(signedOffer),scope.revision)&&
+    DeviceIdentity.verify(scope.ownerKey,fields.take(6).joinToString("|"),fields[6])){"عرض النسخة لا يطابق إثبات القبول"}
+   tx{require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء التحقق"}}
+   review(prepared)
+   return OwnershipSnapshotReceipt.digest(envelope)
+  }finally{prepared.fill(0)}
  }
 
  /**
@@ -1491,8 +1494,45 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  internal fun inspectCommittedOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
   commitWire:String):String=verifyIncomingOwnershipActivation(context,acceptance,wire,rehearse=false,commitWire=commitWire)
 
+ internal data class OwnershipRetentionCheck(val transferId:String,val retainedStateDigest:String,val differingTables:List<String>)
+
+ /**
+  * Read-only recipient preflight at the current Room boundary. The retained digest is evidence for
+  * a future freshness check, not permission to switch databases. No untrusted local snapshot input.
+  */
+ internal fun rehearseCommittedOwnershipRetention(context:android.content.Context,acceptance:String,wire:String,
+  commitWire:String):OwnershipRetentionCheck{
+  var result:OwnershipRetentionCheck?=null
+  verifyIncomingOwnershipActivation(context,acceptance,wire,rehearse=false,commitWire=commitWire){incoming,scope,proof->
+   val root=requireNotNull(db.ownershipFreezeRoot){"تعذّر تحديد مساحة نقل الملكية"}
+   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile){"مساحة النقل لا تطابق قاعدة البيانات الحالية"}
+   fun verifyRecipient(){
+    require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد النائب أثناء فحص الاحتفاظ بالبيانات"}
+   }
+   fun liveDigest()=OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,scope.groupId,scope.ownerKey)
+   lateinit var retainedDigest:String
+   val retained=DatabaseBackup.snapshot(context,db){
+    verifyRecipient()
+    val databaseName=requireNotNull(db.openHelper.databaseName)
+    require(java.io.File(requireNotNull(db.openHelper.writableDatabase.path)).canonicalFile==
+     context.getDatabasePath(databaseName).canonicalFile){"مسار قاعدة بيانات النائب غير مطابق"}
+    retainedDigest=liveDigest()
+   }
+   try{
+    val differences=OwnershipSnapshotSanitizer.rehearseEnrollmentRetention(context,incoming,retained,scope)
+    tx{
+     verifyRecipient()
+     require(liveDigest()==retainedDigest){"تغيّرت بيانات النائب أثناء الفحص؛ أعد التحقق"}
+    }
+    result=OwnershipRetentionCheck(scope.transferId,retainedDigest,differences)
+   }finally{retained.fill(0)}
+  }
+  return requireNotNull(result)
+ }
+
  private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
-  rehearse:Boolean,commitWire:String?=null):String{
+  rehearse:Boolean,commitWire:String?=null,
+  review:(ByteArray,OwnershipSnapshotSanitizer.Recipient,OwnershipAcceptance.Proof)->Unit={_,_,_->}):String{
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
   val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}
   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(scope.ownerKey,message,signature)}
@@ -1507,7 +1547,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(claim.receiptDigest==fingerprintText(receipt)){"تفويض النقل لا يطابق إقرار الاستلام"}
   val envelope=requireNotNull(OwnershipSnapshotStaging.readIncoming(context.noBackupFilesDir,scope.groupId,
    scope.userId,scope.transferId,claim.envelopeDigest,::syncOwnershipDirectory)){"لا توجد نسخة مستلمة محفوظة لهذا النقل"}
-  require(verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope,claim,rehearse,offerCheckedAt)==claim.envelopeDigest)
+  val checkedDigest=verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope,claim,rehearse,offerCheckedAt){
+   review(it,scope,proof)
+  }
+  require(checkedDigest==claim.envelopeDigest)
   return claim.transferId
  }
 
