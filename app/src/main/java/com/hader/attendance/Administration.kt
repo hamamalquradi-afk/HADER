@@ -1331,6 +1331,41 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(t.groupId==a.groupId&&t.status in setOf("PENDING","ACCEPTED_PENDING_HANDOVER")){"عرض النقل غير قابل للإلغاء"}
   d.updateTransfer(t.copy(status="CANCELLED"));audit(a,"CANCEL_TRANSFER",t.id)
  }
+ /** Issue only after a recorded cancellation, never from an active or frozen sender. */
+ internal fun exportOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
+  expectedOwnerId:String):String=tx{
+  val a=owner()
+  require(a.id==expectedOwnerId){"تغيّر حساب المندوب"}
+  val root=requireNotNull(db.ownershipFreezeRoot)
+  require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance))
+  val revision=requireNotNull(proof.revision)
+  require(proof.recipientKey!=null)
+  val transfer=requireNotNull(d.transfer(proof.transferId))
+  require(transfer.groupId==a.groupId&&transfer.status=="CANCELLED"){"يجب إلغاء عرض النقل أولًا"}
+  val fields=transfer.signedOffer.split("|")
+  require(fields.size==7)
+  val deputyKey=fields[3]
+  val issued=requireNotNull(fields[5].toLongOrNull())
+  val offerDigest=fingerprintText(transfer.signedOffer)
+  val acceptanceDigest=fingerprintText(acceptance.trim())
+  require(OwnershipOffer.matches(fields,a.groupId,transfer.candidateId,deputyKey,transfer.id,issued)&&
+   DeviceIdentity.verify(identity.publicKey,fields.take(6).joinToString("|"),fields[6])&&
+   proof.matches(offerDigest,revision)&&DeviceIdentity.verify(deputyKey,proof.signedMessage,proof.signature)&&
+   d.hasOwnershipPreparationReceipt(a.id,transfer.id,acceptanceDigest)){"إثبات التجهيز لا يطابق العرض الملغى"}
+  val source=OutgoingOwnership(a.id,a.groupId,transfer.id,transfer.candidateId,deputyKey,revision)
+  val prepared=requireNotNull(readOutgoingOwnership(context,source,acceptance)){"لا توجد نسخة صادرة لهذا العرض"}
+  val saved=requireNotNull(OwnershipSnapshotReceipt.parse(receipt))
+  require(saved.transferId==transfer.id&&saved.revision==revision&&saved.acceptanceDigest==acceptanceDigest&&
+   saved.snapshotDigest==prepared.envelopeDigest&&DeviceIdentity.verify(deputyKey,saved.message,saved.signature)){
+   "إقرار الاستلام لا يطابق العرض الملغى"
+  }
+  val claim=OwnershipCancellation.Claim(a.groupId,a.id,transfer.candidateId,transfer.id,revision,
+   offerDigest,acceptanceDigest,fingerprintText(saved.message),
+   OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(deputyKey)))
+  OwnershipFreezeStore.persistCancellation(root,claim,identity::sign,
+   {message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)},::syncOwnershipDirectory)
+ }
  fun pendingTransfer(candidateId:String)=tx{
   val a=owner()
   require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا قبل إصدار عرض آخر"}
@@ -1394,6 +1429,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val source=owner()
   require(source.id==expectedOwnerId){"تغير حساب المندوب"}
   val transferId=requireOwnershipPreparation(source,acceptance)
+  db.ownershipFreezeRoot?.let{OwnershipFreezeStore.requireNotCancelled(it,source.groupId,transferId)}
   val transfer=requireNotNull(d.transfer(transferId))
   val binding=requireNotNull(d.binding(transfer.candidateId))
   return OutgoingOwnership(source.id,source.groupId,transferId,transfer.candidateId,binding.publicKey,binding.revision)

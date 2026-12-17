@@ -49,6 +49,7 @@ internal object OwnershipFreezeStore {
  @Synchronized fun persist(root:File,scope:Scope,sign:(String)->String,verify:(String,String)->Boolean,
   syncDirectory:(File)->Unit){
   val canonical=scope.canonical()
+  requireNotCancelled(root,scope.groupId,scope.transferId)
   val directory=File(root,"ownership-freezes")
   if(attributes(directory)==null)require(directory.mkdir())
   require(attributes(directory)?.isDirectory==true)
@@ -77,6 +78,7 @@ internal object OwnershipFreezeStore {
   */
  @Synchronized fun persistCommitted(root:File,expected:Scope,offerIssuedAt:Long,now:()->Long,
   sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  requireNotCancelled(root,expected.groupId,expected.transferId)
   val directory=File(root,"ownership-freezes")
   require(attributes(directory)?.isDirectory==true)
   syncDirectory(root)
@@ -249,6 +251,43 @@ internal object OwnershipFreezeStore {
   val frozen=readVerified(marker(directory,groupId),verify)
   require(frozen==OwnershipActivation.freezeScope(claim,wire).canonical())
   return wire
+ }
+
+ /**
+  * Called only for a verified terminal Room cancellation while holding DatabaseTransition.
+  * The separate fsynced marker makes an older restored Room copy unable to finalize this offer.
+  */
+ @Synchronized fun persistCancellation(root:File,claim:OwnershipCancellation.Claim,sign:(String)->String,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):String{
+  requireNotFrozen(root,claim.groupId)
+  val message=claim.canonical()
+  val directory=File(root,"ownership-cancellations")
+  if(attributes(directory)==null)require(directory.mkdir())
+  require(attributes(directory)?.isDirectory==true)
+  syncDirectory(root)
+  val file=cancellationFile(directory,claim.groupId,claim.transferId)
+  if(attributes(file)==null){
+   val wire="$message|${sign(message)}"
+   require(OwnershipCancellation.parse(wire,verify)==claim)
+   install(file,wire.toByteArray(Charsets.US_ASCII))
+  }
+  syncDirectory(directory)
+  val stored=readWire(file,OwnershipCancellation.MAX_WIRE)
+  require(OwnershipCancellation.parse(stored,verify)==claim){"إثبات الإلغاء لا يطابق النقل المسجل"}
+  return stored
+ }
+
+ @Synchronized fun requireNotCancelled(root:File,groupId:String,transferId:String){
+  val directory=File(root,"ownership-cancellations")
+  val info=attributes(directory)
+  require(info==null||info.isDirectory){"تعذّر التحقق من حالة إلغاء النقل"}
+  require(attributes(cancellationFile(directory,groupId,transferId))==null){"أُلغي عرض نقل الملكية"}
+ }
+
+ private fun cancellationFile(directory:File,groupId:String,transferId:String):File{
+  require(id.matches(groupId)&&id.matches(transferId))
+  val slot=OwnershipSnapshotReceipt.digest("$groupId|$transferId".toByteArray(Charsets.US_ASCII))
+  return File(directory,"$slot.cancelled")
  }
 
  private fun activationFile(directory:File,groupId:String)=

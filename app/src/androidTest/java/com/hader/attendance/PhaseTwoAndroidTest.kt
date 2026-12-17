@@ -371,7 +371,19 @@ class PhaseTwoAndroidTest {
    owner.stageOwnershipActivation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
    val activationFile=ownerRoot.walkTopDown().single{it.name.endsWith(".activation")}
    val cancelledWire=activationFile.readText()
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   }
    owner.cancelOwnershipTransfer(cancelledOffer.id)
+   val cancellation=owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   val cancelledClaim=OwnershipCancellation.parse(cancellation){msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}
+   assertEquals(cancelledOffer.id,cancelledClaim.transferId)
+   assertEquals(cancellation,owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id))
+   source.dao().updateTransfer(cancelledOffer.copy(status="ACCEPTED_PENDING_HANDOVER"))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   }
+   source.dao().updateTransfer(cancelledOffer.copy(status="CANCELLED"))
    assertThrows(IllegalArgumentException::class.java){
     owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
    }
@@ -446,6 +458,10 @@ class PhaseTwoAndroidTest {
    val reopenedSenderDb=HaderDatabase.openNamed(outgoingContext,outgoingName)
    try{
     assertTrue(Administration(reopenedSenderDb,key,late).isCommittedOwnershipSender())
+    assertThrows(IllegalArgumentException::class.java){
+     Administration(reopenedSenderDb,key,late).exportOwnershipCancellation(
+      outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+    }
     val restartedSender=Administration(reopenedSenderDb,key,late)
     assertEquals(actor.id,restartedSender.committedOwnershipSenderId())
     assertArrayEquals(finalization,restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,actor.id))
