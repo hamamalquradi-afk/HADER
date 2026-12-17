@@ -293,6 +293,13 @@ class PhaseTwoAndroidTest {
     OwnershipFreezeStore.resumeActivation(storage,actor.groupId,{msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}){}
    }
    assertEquals(offer.id,remote.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization))
+   val storedSnapshot=storage.walkTopDown().single{it.name.endsWith(".sealed")&&it.parentFile?.name=="ownership-prepared"}
+   val beforeDryRun=OwnershipSnapshotReceipt.digest(storedSnapshot.readBytes())
+   assertEquals(offer.id,remote.rehearseOwnershipActivation(stagingContext,receipt,originalAuthorization))
+   assertEquals(beforeDryRun,OwnershipSnapshotReceipt.digest(storedSnapshot.readBytes()))
+   assertEquals(Rules.DEPUTY,remote.actor()!!.role)
+   assertEquals(Rules.OWNER,owner.actor()!!.role)
+   assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
    assertThrows(IllegalArgumentException::class.java){remote.inspectOwnershipActivation(context,receipt,originalAuthorization)}
    assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization)}
    val claim=OwnershipActivation.parse(originalAuthorization){msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}

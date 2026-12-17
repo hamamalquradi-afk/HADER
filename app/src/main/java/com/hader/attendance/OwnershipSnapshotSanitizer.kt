@@ -52,9 +52,11 @@ internal object OwnershipSnapshotSanitizer {
   return OwnershipSourceState.digest(groupTables){db.query(it)}
  }
 
- fun inspect(context:Context,bytes:ByteArray,recipient:Recipient,activation:OwnershipActivation.Claim?=null):String=
+ fun inspect(context:Context,bytes:ByteArray,recipient:Recipient,activation:OwnershipActivation.Claim?=null,
+  rehearse:Boolean=false):String=
   withPrivateSnapshot(context,bytes){staged->
-   SQLiteDatabase.openDatabase(staged.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+   val mode=if(rehearse)SQLiteDatabase.OPEN_READWRITE else SQLiteDatabase.OPEN_READONLY
+   SQLiteDatabase.openDatabase(staged.path,null,mode or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
     requireScope(db,recipient.groupId,recipient.ownerKey)
     val parameters=arrayOf(recipient.transferId,recipient.groupId,recipient.userId,recipient.signingKey,recipient.revision.toString(),recipient.ownerKey,recipient.receiptDigest)
     db.rawQuery(recipientQuery,parameters).use{
@@ -67,9 +69,49 @@ internal object OwnershipSnapshotSanitizer {
      if(activation!=null)require(OwnershipSourceState.digest(groupTables){sql->db.rawQuery(sql,null)}==activation.stateDigest){
       "بيانات النسخة المستلمة لا تطابق تفويض النقل"
      }
+     if(rehearse)rehearseTransition(db,recipient,requireNotNull(activation))
     }
    }
   }
+
+ /**
+  * Exercise the future authority switch on a disposable private copy. The whole transaction is
+  * rolled back even on success and this path must never be used to select an active database.
+  */
+ private fun rehearseTransition(db:SQLiteDatabase,recipient:Recipient,claim:OwnershipActivation.Claim){
+  db.setForeignKeyConstraintsEnabled(true)
+  db.beginTransaction()
+  try{
+   db.rawQuery("SELECT name FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{require(!it.moveToFirst())}
+   require(claim.groupId==recipient.groupId&&claim.successorId==recipient.userId&&claim.transferId==recipient.transferId)
+   changeOne(db,"UPDATE DeviceBindings SET active=0 WHERE userId=? AND publicKey=? AND active=1",
+    claim.ownerId,recipient.ownerKey)
+   changeOne(db,"UPDATE Users SET role='DEPUTY',active=0 WHERE id=? AND groupId=? AND active=1 AND role='OWNER'",
+    claim.ownerId,recipient.groupId)
+   changeOne(db,"UPDATE Users SET role='OWNER' WHERE id=? AND groupId=? AND active=1 AND role='DEPUTY' AND publicKey=?",
+    recipient.userId,recipient.groupId,recipient.signingKey)
+   changeOne(db,"UPDATE StudyGroups SET ownerKey=? WHERE id=? AND ownerKey=?",
+    recipient.signingKey,recipient.groupId,recipient.ownerKey)
+   changeOne(db,"UPDATE OwnershipTransfers SET status='COMPLETED' WHERE id=? AND groupId=? AND candidateId=? AND status='ACCEPTED_PENDING_HANDOVER'",
+    recipient.transferId,recipient.groupId,recipient.userId)
+   db.execSQL("UPDATE OwnershipTransfers SET status='CANCELLED' WHERE groupId=? AND status='PENDING'",arrayOf(recipient.groupId))
+   requireScope(db,recipient.groupId,recipient.signingKey)
+   db.rawQuery("""SELECT u.id,b.publicKey,b.revision,b.active FROM Users u
+    LEFT JOIN DeviceBindings b ON b.userId=u.id WHERE u.groupId=? AND u.role='OWNER'""",arrayOf(recipient.groupId)).use{
+    require(it.moveToFirst()&&it.getString(0)==recipient.userId&&it.getString(1)==recipient.signingKey&&
+     it.getLong(2)==recipient.revision&&it.getInt(3)==1&&!it.moveToNext()){"تعذّر إثبات المندوب الوحيد"}
+   }
+  }finally{db.endTransaction()}
+  requireScope(db,recipient.groupId,recipient.ownerKey)
+  require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==claim.stateDigest){"لم تُسترجع حالة النسخة بعد المحاكاة"}
+ }
+
+ private fun changeOne(db:SQLiteDatabase,sql:String,vararg args:String){
+  db.compileStatement(sql).use{statement->
+   args.forEachIndexed{index,value->statement.bindString(index+1,value)}
+   require(statement.executeUpdateDelete()==1){"لا تتطابق أدوار النقل مع النسخة الموثقة"}
+  }
+ }
 
  private val recipientQuery="""
   SELECT t.signedOffer,o.id FROM OwnershipTransfers t

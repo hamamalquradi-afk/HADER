@@ -1464,9 +1464,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
 
  private fun verifyOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
-  proof:OwnershipAcceptance.Proof,scope:OwnershipSnapshotSanitizer.Recipient,activation:OwnershipActivation.Claim?=null):String{
+  proof:OwnershipAcceptance.Proof,scope:OwnershipSnapshotSanitizer.Recipient,activation:OwnershipActivation.Claim?=null,
+  rehearse:Boolean=false):String{
   val prepared=identity.openOwnershipSnapshot(envelope,acceptance,scope.ownerKey)
-  val signedOffer=try{OwnershipSnapshotSanitizer.inspect(context,prepared,scope,activation)}finally{prepared.fill(0)}
+  val signedOffer=try{OwnershipSnapshotSanitizer.inspect(context,prepared,scope,activation,rehearse)}finally{prepared.fill(0)}
   val fields=signedOffer.split("|")
   require(OwnershipOffer.matches(fields,scope.groupId,scope.userId,scope.signingKey,scope.transferId,now())&&
    proof.matches(fingerprintText(signedOffer),scope.revision)&&
@@ -1479,7 +1480,15 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   * Verify the exact previously stored package on the intended recipient's current device.
   * This never selects a database or grants authority; activation must later reauthorize at commit.
   */
- internal fun inspectOwnershipActivation(context:android.content.Context,acceptance:String,wire:String):String{
+ internal fun inspectOwnershipActivation(context:android.content.Context,acceptance:String,wire:String):String=
+  verifyIncomingOwnershipActivation(context,acceptance,wire,rehearse=false)
+
+ /** The candidate is changed only in a scratch file, then rolled back and erased. */
+ internal fun rehearseOwnershipActivation(context:android.content.Context,acceptance:String,wire:String):String=
+  verifyIncomingOwnershipActivation(context,acceptance,wire,rehearse=true)
+
+ private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
+  rehearse:Boolean):String{
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
   val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}
   val claim=OwnershipActivation.parse(wire){message,signature->DeviceIdentity.verify(scope.ownerKey,message,signature)}
@@ -1492,7 +1501,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(claim.receiptDigest==fingerprintText(receipt)){"تفويض النقل لا يطابق إقرار الاستلام"}
   val envelope=requireNotNull(OwnershipSnapshotStaging.readIncoming(context.noBackupFilesDir,scope.groupId,
    scope.userId,scope.transferId,claim.envelopeDigest,::syncOwnershipDirectory)){"لا توجد نسخة مستلمة محفوظة لهذا النقل"}
-  require(verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope,claim)==claim.envelopeDigest)
+  require(verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope,claim,rehearse)==claim.envelopeDigest)
   return claim.transferId
  }
 
