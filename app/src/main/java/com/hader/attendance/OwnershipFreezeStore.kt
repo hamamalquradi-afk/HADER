@@ -301,6 +301,21 @@ internal object OwnershipFreezeStore {
   }
  }
 
+ @Synchronized fun recipientCancellationMatches(root:File,claim:OwnershipCancellation.Claim,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Boolean{
+  val directory=File(root,"ownership-recipient-cancellations")
+  val metadata=attributes(directory)?:return false
+  require(metadata.isDirectory)
+  val file=cancellationFile(directory,claim.groupId,claim.transferId)
+  if(attributes(file)==null)return false
+  syncDirectory(root)
+  syncDirectory(directory)
+  require(OwnershipCancellation.parse(readWire(file,OwnershipCancellation.MAX_WIRE),verify)==claim){
+   "إثبات الإلغاء لا يطابق النقل المسجل"
+  }
+  return true
+ }
+
  @Synchronized fun requireRecipientNotCancelled(root:File,groupId:String,transferId:String){
   val directory=File(root,"ownership-recipient-cancellations")
   val metadata=attributes(directory)

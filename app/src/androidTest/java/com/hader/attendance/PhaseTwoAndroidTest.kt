@@ -396,6 +396,9 @@ class PhaseTwoAndroidTest {
    assertEquals(Rules.DEPUTY,receiver.actor()?.role)
    assertEquals(cancelledOffer.id,lateReceiver.recordOwnershipCancellation(
     incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertTrue(java.io.File(recipientRoot,"ownership-prepared").listFiles()!!.isEmpty())
+   assertTrue(java.io.File(recipientRoot,"ownership-recipient-readiness").listFiles()!!.isEmpty())
+   assertEquals(1,java.io.File(recipientRoot,"ownership-recipient-cancellations").listFiles()!!.size)
    val reopenedRecipient=Administration(before,recipient,afterOfferExpiry)
    assertEquals(cancelledOffer.id,reopenedRecipient.recordOwnershipCancellation(
     incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
@@ -538,7 +541,7 @@ class PhaseTwoAndroidTest {
    assertTrue(conflictingName.message.orEmpty().contains("Users"))
    before.dao().updateUser(projectedPeer)
    val pinnedReadiness=java.io.File(recipientRoot,"ownership-recipient-readiness")
-   assertEquals(2,pinnedReadiness.listFiles()!!.size)
+   assertEquals(1,pinnedReadiness.listFiles()!!.size)
    pinnedReadiness.listFiles()!!.forEach{it.appendText("x")}
    assertThrows(IllegalArgumentException::class.java){
     receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)

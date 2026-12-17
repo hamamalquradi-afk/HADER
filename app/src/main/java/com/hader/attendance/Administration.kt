@@ -1965,22 +1965,27 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  /** Read-only receiver preflight. Never clears readiness or grants an unlock by itself. */
  internal fun inspectOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
   wire:String,expectedRecipientId:String):String=tx{
-  verifiedOwnershipCancellation(context,acceptance,receipt,wire,expectedRecipientId).transferId
+  verifiedOwnershipCancellation(context,acceptance,receipt,wire,expectedRecipientId).claim.transferId
  }
 
- /** Persist the exact terminal notice before any future release or cleanup. No records are deleted. */
+ /** Persist the exact terminal notice before removing its two private staging files. */
  internal fun recordOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
   wire:String,expectedRecipientId:String):String=tx{
-  val claim=verifiedOwnershipCancellation(context,acceptance,receipt,wire,expectedRecipientId)
+  val verified=verifiedOwnershipCancellation(context,acceptance,receipt,wire,expectedRecipientId)
   val root=requireNotNull(db.ownershipFreezeRoot)
-  val key=requireNotNull(d.group(claim.groupId)).ownerKey
-  OwnershipFreezeStore.persistRecipientCancellation(root,claim,wire,
-   {message,signature->DeviceIdentity.verify(key,message,signature)},::syncOwnershipDirectory)
-  claim.transferId
+  val verifyOwner:(String,String)->Boolean={message,signature->DeviceIdentity.verify(verified.ownerKey,message,signature)}
+  val verifyDeputy:(String,String)->Boolean={message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)}
+  OwnershipFreezeStore.persistRecipientCancellation(root,verified.claim,wire,verifyOwner,::syncOwnershipDirectory)
+  OwnershipSnapshotStaging.cleanCancelledIncoming(root,verified.claim,verified.receipt,verified.databaseName,
+   verifyOwner,verifyDeputy,::syncOwnershipDirectory)
+  verified.claim.transferId
  }
 
+ private data class VerifiedCancellation(val claim:OwnershipCancellation.Claim,val receipt:OwnershipSnapshotReceipt.Proof,
+  val databaseName:String,val ownerKey:String)
+
  private fun verifiedOwnershipCancellation(context:android.content.Context,acceptance:String,receipt:String,
-  wire:String,expectedRecipientId:String):OwnershipCancellation.Claim{
+  wire:String,expectedRecipientId:String):VerifiedCancellation{
   val root=requireNotNull(db.ownershipFreezeRoot)
   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
   require(!OwnershipRecipientJournal.hasState(root)){"لا يمكن إلغاء نقل بعد بدء حفظ التفعيل"}
@@ -2007,12 +2012,14 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val name=requireNotNull(db.openHelper.databaseName)
   require(java.io.File(requireNotNull(db.openHelper.writableDatabase.path)).canonicalFile==
    context.getDatabasePath(name).canonicalFile){"مسار قاعدة بيانات النائب غير مطابق"}
-  OwnershipSnapshotStaging.verifiedReadinessDigest(root,scope.groupId,scope.userId,scope.transferId,
-   localReceipt.message,name,{message,signature->DeviceIdentity.verify(scope.signingKey,message,signature)},::syncOwnershipDirectory)
-  requireNotNull(OwnershipSnapshotStaging.readIncoming(root,scope.groupId,scope.userId,scope.transferId,
-   localReceipt.snapshotDigest,::syncOwnershipDirectory)){"ملف النقل المطابق غير محفوظ"}
-  // These are terminal bytes from the pinned owner; the original offer's deadline does not release a hold.
-  return cancellation
+  if(!OwnershipFreezeStore.recipientCancellationMatches(root,cancellation,
+    {message,signature->DeviceIdentity.verify(scope.ownerKey,message,signature)},::syncOwnershipDirectory)){
+   OwnershipSnapshotStaging.verifiedReadinessDigest(root,scope.groupId,scope.userId,scope.transferId,
+    localReceipt.message,name,{message,signature->DeviceIdentity.verify(scope.signingKey,message,signature)},::syncOwnershipDirectory)
+   requireNotNull(OwnershipSnapshotStaging.readIncoming(root,scope.groupId,scope.userId,scope.transferId,
+    localReceipt.snapshotDigest,::syncOwnershipDirectory)){"ملف النقل المطابق غير محفوظ"}
+  }
+  return VerifiedCancellation(cancellation,localReceipt,name,scope.ownerKey)
  }
 
  internal fun inspectOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{

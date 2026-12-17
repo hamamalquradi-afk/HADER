@@ -139,6 +139,47 @@ class OwnershipSnapshotStagingTest{
   assertThrows(IllegalArgumentException::class.java){pin(state)}
  }
 
+ @Test fun cancelledCleanupValidatesBothFilesAndResumesAfterInterruptedDeletion(){
+  val key=java.security.KeyPairGenerator.getInstance("EC").apply{initialize(256)}.generateKeyPair()
+  val pub=java.util.Base64.getEncoder().encodeToString(key.public.encoded)
+  fun sign(v:String)=java.util.Base64.getEncoder().encodeToString(java.security.Signature.getInstance("SHA256withECDSA").run{
+   initSign(key.private);update(v.toByteArray(Charsets.US_ASCII));sign()
+  })
+  fun verify(m:String,s:String)=DeviceIdentity.verify(pub,m,s)
+  val a="a".repeat(64)
+  val digest=OwnershipSnapshotReceipt.digest(initial)
+  val message=OwnershipSnapshotReceipt.message("transfer",1,a,digest)
+  val receipt=requireNotNull(OwnershipSnapshotReceipt.parse("$message|${sign(message)}"))
+  val claim=OwnershipCancellation.Claim("group","owner","deputy","transfer",1,"b".repeat(64),a,
+   OwnershipSnapshotReceipt.digest(message.toByteArray(Charsets.US_ASCII)),"c".repeat(64))
+  fun clean(db:String="hader.db",sync:(File)->Unit={})=
+   OwnershipSnapshotStaging.cleanCancelledIncoming(folder.root,claim,receipt,db,::verify,::verify,sync)
+  save("transfer",initial)
+  val envelope=sealedFiles().single()
+  save("another",other)
+  OwnershipSnapshotStaging.pinRecipientReadiness(folder.root,"group","deputy","transfer",message,"hader.db",
+   "d".repeat(64),::sign,::verify){}
+  val pin=sealedFiles().single{it.parentFile?.name=="ownership-recipient-readiness"}
+  assertThrows(IllegalArgumentException::class.java){clean()}
+  val wire=claim.canonical()+"|"+sign(claim.canonical())
+  OwnershipFreezeStore.persistRecipientCancellation(folder.root,claim,wire,::verify){}
+  assertThrows(IllegalArgumentException::class.java){clean("another.db")}
+  envelope.writeBytes(other)
+  assertThrows(IllegalArgumentException::class.java){clean()}
+  assertTrue(pin.exists())
+  envelope.writeBytes(initial)
+  assertThrows(IOException::class.java){
+   clean{if(it.name=="ownership-prepared")throw IOException("synthetic interrupted fsync")}
+  }
+  assertFalse(envelope.exists())
+  assertTrue(pin.exists())
+  clean()
+  clean()
+  assertFalse(pin.exists())
+  assertTrue(OwnershipFreezeStore.recipientCancellationMatches(folder.root,claim,::verify){})
+  assertArrayEquals(other,sealedFiles().single().readBytes())
+ }
+
  private fun sealedFiles()=folder.root.walkTopDown().filter{it.name.endsWith(".sealed")}.toList()
  private fun save(id:String,bytes:ByteArray,sync:(File)->Unit={}){
   OwnershipSnapshotStaging.persist(folder.root,"group","deputy",id,bytes,OwnershipSnapshotReceipt.digest(bytes),syncDirectory=sync)

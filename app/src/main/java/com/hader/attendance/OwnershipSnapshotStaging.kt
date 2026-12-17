@@ -100,6 +100,39 @@ internal object OwnershipSnapshotStaging {
    require(OwnershipSnapshotReceipt.digest(it)==expectedDigest){"النسخة المستلمة لا تطابق إقرار النقل"}
   }
 
+ /**
+  * Called under the DB transition gate after authenticating the local actor and the exact notice.
+  * Keep the pin until the ciphertext deletion is durable, so interrupted cleanup can authenticate again.
+  */
+ @Synchronized fun cleanCancelledIncoming(root:File,claim:OwnershipCancellation.Claim,receipt:OwnershipSnapshotReceipt.Proof,
+  databaseName:String,verifyOwner:(String,String)->Boolean,verifyDeputy:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  require(receipt.transferId==claim.transferId&&receipt.revision==claim.revision&&
+   receipt.acceptanceDigest==claim.acceptanceDigest&&
+   OwnershipSnapshotReceipt.digest(receipt.message.toByteArray(Charsets.US_ASCII))==claim.receiptDigest&&
+   verifyDeputy(receipt.message,receipt.signature))
+  require(OwnershipFreezeStore.recipientCancellationMatches(root,claim,verifyOwner,syncDirectory))
+  val incoming=File(root,incomingFolder)
+  val readiness=File(root,readinessFolder)
+  val envelope=target(incoming,claim.groupId,claim.successorId,claim.transferId)
+  val pin=target(readiness,claim.groupId,claim.successorId,claim.transferId)
+  val parentEnvelope=metadata(incoming)
+  val parentPin=metadata(readiness)
+  require((parentEnvelope==null||parentEnvelope.isDirectory)&&(parentPin==null||parentPin.isDirectory))
+  val envelopeInfo=metadata(envelope)
+  val pinInfo=metadata(pin)
+  require(envelopeInfo==null||pinInfo!=null){"تعذّر التحقق من ملف الإقرار قبل تنظيف النقل"}
+  if(pinInfo!=null)verifiedReadinessDigest(root,claim.groupId,claim.successorId,claim.transferId,
+   receipt.message,databaseName,verifyDeputy,syncDirectory)
+  if(envelopeInfo!=null){
+   require(envelopeInfo.isRegularFile&&envelopeInfo.size() in 1..OwnershipSnapshotWire.maxWireSize.toLong()&&
+    matches(envelope,envelopeInfo.size().toInt(),receipt.snapshotDigest)){"ملف النقل الملغى لا يطابق الإقرار"}
+   Files.delete(envelope.toPath())
+  }
+  if(parentEnvelope!=null)syncDirectory(incoming)
+  if(pinInfo!=null)Files.delete(pin.toPath())
+  if(parentPin!=null)syncDirectory(readiness)
+ }
+
  private fun read(root:File,folder:String,groupId:String,userId:String,transferId:String,limit:Int,
   syncDirectory:(File)->Unit):ByteArray?{
   val space=File(root,folder)
