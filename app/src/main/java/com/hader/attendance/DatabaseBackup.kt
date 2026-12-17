@@ -99,18 +99,79 @@ internal object DatabaseBackup {
 
  fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?,
   authorizeCurrent:()->Unit={}):HaderDatabase =
-  withCheckedSnapshot(context,snapshot){name,candidate->DatabaseTransition.exclusive{
+  withCheckedSnapshot(context,snapshot){name,candidate,retain->DatabaseTransition.exclusive{
    authorizeCurrent()
    val actor=Administration(candidate,identity).actor()
    require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
-   HaderDatabase.requireOwnershipSelection(context,name){identity}
-   OwnershipFreezeStore.whileNotFrozen(context.noBackupFilesDir,actor.groupId){HaderDatabase.activate(context,name)}
-   HaderDatabase.trackActiveSelection(candidate,context){identity}
+   val root=context.noBackupFilesDir
+   if(!OwnershipRecipientJournal.hasState(root)){
+    OwnershipFreezeStore.whileNotFrozen(root,actor.groupId){
+     // SharedPreferences may be updated in memory even when commit reports a write failure.
+     retain()
+     HaderDatabase.activate(context,name)
+    }
+    HaderDatabase.trackActiveSelection(candidate,context){identity}
+   }else{
+    restoreAfterOwnership(context,name,candidate,identity,actor,expectedOwner,authorizeCurrent,retain)
+   }
   }}
+
+ private fun restoreAfterOwnership(context:Context,name:String,candidate:HaderDatabase,identity:DeviceIdentity,
+  actor:User,expectedOwner:String?,authorizeCurrent:()->Unit,retain:()->Unit):HaderDatabase{
+  val root=context.noBackupFilesDir
+  val key=identity.publicKey
+  val verify:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(key,msg,sig)}
+  val handover=OwnershipRecipientJournal.read(root,verify,::syncDirectory)
+  val previous=OwnershipRecipientJournal.readRestoreHead(root,handover,verify,::syncDirectory)
+  HaderDatabase.requireOwnershipSelection(context,previous.name){identity}
+  val keyHash=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key))
+  require(expectedOwner==handover.recipientId&&actor.id==handover.recipientId&&actor.groupId==handover.groupId&&
+   keyHash==handover.recipientKeyDigest){"النسخة لا تخص المندوب الحالي بعد نقل الملكية"}
+  val sqlite=candidate.openHelper.writableDatabase
+  val digest=candidate.runInTransaction(java.util.concurrent.Callable{
+   OwnershipSnapshotSanitizer.liveStateDigest(sqlite,actor.groupId,key)
+  })
+  sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").use{
+   require(it.moveToFirst()&&it.getInt(0)==0){"تعذر تثبيت قاعدة النسخة قبل اعتمادها"}
+  }
+  candidate.close()
+  val file=context.getDatabasePath(name)
+  // TRUNCATE mode can leave an empty journal; reject any unsettled pages or nonregular file.
+  for(suffix in listOf("-wal","-journal")){
+   val path=File(file.path+suffix).toPath()
+   val metadata=try{
+    java.nio.file.Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes::class.java,
+     java.nio.file.LinkOption.NOFOLLOW_LINKS)
+   }catch(_:java.nio.file.NoSuchFileException){null}
+   require(metadata==null||metadata.isRegularFile&&metadata.size()==0L)
+  }
+  val intent=OwnershipRecipientJournal.RestoreIntent(name,actor.groupId,actor.id,keyHash,digest,previous.generation)
+  OwnershipRecipientJournal.stageRestore(root,handover,intent,identity::sign,verify,::syncDirectory)
+  authorizeCurrent()
+  HaderDatabase.requireOwnershipSelection(context,previous.name){identity}
+  val actual=OwnershipSnapshotSanitizer.namedRecoveryDigest(context,name,actor.groupId,key)
+  java.nio.channels.FileChannel.open(file.toPath(),java.nio.file.StandardOpenOption.WRITE,
+   java.nio.file.LinkOption.NOFOLLOW_LINKS).use{it.force(true)}
+  syncDirectory(requireNotNull(file.parentFile))
+  val next=OwnershipFreezeStore.whileNotFrozen(root,actor.groupId){
+   // A reported publication failure must not delete the possibly selected target.
+   retain()
+   OwnershipRecipientJournal.advanceRestoreHead(root,handover,previous,intent,
+    {intent.copy(stateDigest=actual)},identity::sign,verify,::syncDirectory)
+  }
+  require(next.name==name)
+  HaderDatabase.requireOwnershipSelection(context,name){identity}
+  return HaderDatabase.trackActiveSelection(HaderDatabase.openNamed(context,name),context){identity}
+ }
+
+ private fun syncDirectory(folder:File){
+  val fd=android.system.Os.open(folder.absolutePath,android.system.OsConstants.O_RDONLY,0)
+  try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+ }
 
  // Storage and schema checks do not activate the candidate or grant any authority.
  private fun withCheckedSnapshot(
-  context:Context,snapshot:ByteArray,accept:(String,HaderDatabase)->HaderDatabase
+  context:Context,snapshot:ByteArray,accept:(String,HaderDatabase,()->Unit)->HaderDatabase
  ):HaderDatabase{
   require(snapshot.size in 1..MAX_DATABASE&&SqliteSnapshotHeader.isComplete(snapshot)){"قاعدة النسخة تالفة أو غير مكتملة"}
   val name="hader-restored-"+UUID.randomUUID()+".db"
@@ -118,6 +179,7 @@ internal object DatabaseBackup {
   val parent=requireNotNull(file.parentFile)
   require(parent.isDirectory||parent.mkdirs())
   var db:HaderDatabase?=null
+  var retain=false
   try{
    file.outputStream().use{it.write(snapshot);it.fd.sync()}
    SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{sqlite->
@@ -132,9 +194,9 @@ internal object DatabaseBackup {
    candidate.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{
     require(!it.moveToFirst()){"علاقات قاعدة النسخة غير سليمة بعد الترحيل"}
    }
-   return accept(name,candidate)
+   return accept(name,candidate){retain=true}
   }catch(e:Exception){
-   try{db?.close()}finally{context.deleteDatabase(name)}
+   try{db?.close()}finally{if(!retain)context.deleteDatabase(name)}
    throw e
   }
  }

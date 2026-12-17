@@ -122,12 +122,15 @@ class PhaseTwoAndroidTest {
  @Test fun consolidatedBackupAuthenticatesAndRestoresOnSameIdentity(){
   val testName="qa-backup-"+java.util.UUID.randomUUID()+".db"
   val prefName=testName+"-prefs"
+  val root=java.io.File(context.noBackupFilesDir,testName).apply{check(mkdir())}
   val testContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=root
    override fun getSharedPreferences(name:String,mode:Int)=super.getSharedPreferences(prefName,mode)
   }
   val (_,foreignKey)=other()
   val source=HaderDatabase.openNamed(testContext,testName)
   var restored:HaderDatabase?=null
+  var secondRestoreName:String?=null
   val pass="synthetic test passphrase".toCharArray()
   try{
    val original=Administration(source,key)
@@ -176,11 +179,42 @@ class PhaseTwoAndroidTest {
     assertFalse(testContext.getDatabasePath(missing).exists())
    }finally{assertTrue(prefs.edit().putString("active",live).commit())}
    assertEquals("00050",original.students().single().universityId)
+   // Isolate a settled handover checkpoint; a separate test covers incoming handover verification.
+   val digest=OwnershipSnapshotSanitizer.namedRecoveryDigest(testContext,requireNotNull(live),actor.groupId,key.publicKey)
+   val keyDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey))
+   val pending=OwnershipRecipientJournal.Pending(actor.groupId,"previous-synthetic",actor.id,"synthetic-transfer",
+    "hader.db","1".repeat(64),live,digest,"2".repeat(64),"3".repeat(64),keyDigest)
+   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val sync:(java.io.File)->Unit={folder->
+    val fd=android.system.Os.open(folder.path,android.system.OsConstants.O_RDONLY,0)
+    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+   }
+   OwnershipRecipientJournal.persist(root,pending,key::sign,verify,sync)
+   OwnershipRecipientJournal.settle(root,pending,live,digest,digest,key::sign,verify,sync)
+   val current=Administration(restored,key)
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,null){current.authorizeOwner(actor.id)}
+   }
+   val successor=DatabaseBackup.stage(testContext,verified,key,actor.id){current.authorizeOwner(actor.id)}
+   secondRestoreName=successor.openHelper.databaseName
+   try{
+    assertNotEquals(live,secondRestoreName)
+    assertEquals(live,prefs.getString("active",null))
+    assertEquals("00050",Administration(successor,key).students().single().universityId)
+    assertThrows(IllegalStateException::class.java){current.students()}
+   }finally{successor.close()}
+   val restarted=HaderDatabase.open(testContext)
+   try{
+    assertEquals(secondRestoreName,restarted.openHelper.databaseName)
+    assertEquals("00050",Administration(restarted,key).students().single().universityId)
+   }finally{restarted.close()}
   }finally{
    restored?.let{val name=it.openHelper.databaseName;it.close();if(name!=null)context.deleteDatabase(name)}
+   secondRestoreName?.let{context.deleteDatabase(it)}
    source.close()
    context.deleteDatabase(testName)
    context.deleteSharedPreferences(prefName)
+   root.deleteRecursively()
    pass.fill('\u0000')
   }
  }
