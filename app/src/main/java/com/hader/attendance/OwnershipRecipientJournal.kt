@@ -72,6 +72,12 @@ internal object OwnershipRecipientJournal {
   resume(root,expected,verify,syncDirectory)
  }
 
+ /** Existing different or invalid lineage is never overwritten. */
+ @Synchronized fun verifyIfPresent(root:File,expected:Pending,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  expected.message()
+  if(attributes(journal(root))!=null)resume(root,expected,verify,syncDirectory)
+ }
+
  /** Reject missing, corrupt or different pending data without changing the selected database. */
  @Synchronized fun resume(root:File,expected:Pending,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
   val message=expected.message()

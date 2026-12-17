@@ -1530,6 +1530,56 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return requireNotNull(result)
  }
 
+ /**
+  * Prepare a restartable recipient checkpoint after the old owner's authenticated commitment.
+  * The active selector is never changed here, and the private bytes are not exported.
+  */
+ internal fun stageCommittedOwnershipRecipient(context:android.content.Context,acceptance:String,wire:String,commitWire:String):String=
+  verifyIncomingOwnershipActivation(context,acceptance,wire,rehearse=false,commitWire=commitWire){incoming,scope,proof->
+   val root=requireNotNull(db.ownershipFreezeRoot)
+   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
+   val claim=OwnershipActivation.parse(wire){message,signature->DeviceIdentity.verify(scope.ownerKey,message,signature)}
+   fun verifyRecipient(){
+    require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد النائب أثناء تجهيز النقل"}
+   }
+   fun liveDigest()=OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,scope.groupId,scope.ownerKey)
+   val databaseName=requireNotNull(db.openHelper.databaseName)
+   var priorState=""
+   val retained=DatabaseBackup.snapshot(context,db){
+    verifyRecipient()
+    require(java.io.File(requireNotNull(db.openHelper.writableDatabase.path)).canonicalFile==
+     context.getDatabasePath(databaseName).canonicalFile)
+    priorState=liveDigest()
+   }
+   try{
+    val candidate=OwnershipSnapshotSanitizer.prepareRecipientCandidate(context,incoming,retained,scope,claim)
+    try{
+     val activationHash=fingerprintText(wire)
+     val commitHash=fingerprintText(commitWire)
+     val label=fingerprintText("HADER-RECIPIENT-DB-v1|$activationHash|$commitHash|${claim.successorKeyDigest}").take(32)
+     val candidateName="hader-restored-${label.take(8)}-${label.substring(8,12)}-${label.substring(12,16)}-${label.substring(16,20)}-${label.substring(20)}.db"
+     val pending=OwnershipRecipientJournal.Pending(scope.groupId,claim.ownerId,scope.userId,scope.transferId,
+      databaseName,priorState,candidateName,candidate.stateDigest,activationHash,commitHash,claim.successorKeyDigest)
+     val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(scope.signingKey,message,signature)}
+     DatabaseTransition.exclusive{
+      tx{
+       verifyRecipient()
+       require(liveDigest()==priorState){"تغيّرت بيانات النائب أثناء تجهيز النقل"}
+      }
+      OwnershipRecipientJournal.verifyIfPresent(root,pending,verify,::syncOwnershipDirectory)
+      OwnershipRecipientCandidateStore.persist(root,candidate.bytes,::syncOwnershipDirectory){saved->
+       OwnershipSnapshotSanitizer.snapshotStateDigest(context,saved,scope.groupId,scope.signingKey)==candidate.stateDigest
+      }
+      tx{
+       verifyRecipient()
+       require(liveDigest()==priorState){"تغيّرت بيانات النائب أثناء حفظ النقل"}
+      }
+      OwnershipRecipientJournal.persist(root,pending,identity::sign,verify,::syncOwnershipDirectory)
+     }
+    }finally{candidate.bytes.fill(0)}
+   }finally{retained.fill(0)}
+  }
+
  private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
   rehearse:Boolean,commitWire:String?=null,
   review:(ByteArray,OwnershipSnapshotSanitizer.Recipient,OwnershipAcceptance.Proof)->Unit={_,_,_->}):String{
