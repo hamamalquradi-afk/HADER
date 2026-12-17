@@ -314,21 +314,38 @@ class PhaseTwoAndroidTest {
    val envelope=owner.prepareOwnershipSnapshot(outgoingContext,acceptance,actor.id)
    val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance)
    owner.stageOwnershipActivation(outgoingContext,acceptance,receipt,actor.id)
-   val wire=ownerRoot.walkTopDown().single{it.name.endsWith(".activation")}.readText()
-   val verifyOwner:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}
-   val scope=OwnershipActivation.freezeScope(OwnershipActivation.parse(wire,verifyOwner),wire)
    val issuedAt=offer.signedOffer.split("|")[5].toLong()
    assertTrue(prefs.edit().putString("active",priorName).commit())
    assertEquals(Rules.DEPUTY,receiver.actor()?.role)
    assertNull(before.dao().binding(actor.id))
    assertEquals(Rules.OWNER,owner.actor()?.role)
-   // Production cannot call this primitive yet; this synthetic sender controls both locked test databases.
-   DatabaseTransition.exclusive{
-    owner.verifyOwnershipSnapshotReceipt(outgoingContext,acceptance,receipt,actor.id)
-    OwnershipFreezeStore.persistCommitted(ownerRoot,scope,issuedAt,{issuedAt},key::sign,verifyOwner,sync)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,receipt,deputy.id)
    }
-   val committed=OwnershipFreezeStore.resumeCommitted(ownerRoot,scope,verifyOwner,sync)
-   assertEquals(wire,committed.activationWire)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(incomingContext,acceptance,receipt,actor.id)
+   }
+   val parsed=requireNotNull(OwnershipSnapshotReceipt.parse(receipt))
+   val different=OwnershipSnapshotReceipt.message(parsed.transferId,parsed.revision,parsed.acceptanceDigest,"0".repeat(64))
+   val wrongReceipt=different+"|"+recipient.sign(different)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
+   }
+   assertEquals(Rules.OWNER,owner.actor()?.role)
+   val committed=owner.finalizeOwnershipSender(outgoingContext,acceptance,receipt,actor.id)
+   val wire=committed.activationWire
+   val late=java.time.Clock.fixed(java.time.Instant.ofEpochMilli(issuedAt+86_400_001L),java.time.ZoneOffset.UTC)
+   val reopenedSenderDb=HaderDatabase.openNamed(outgoingContext,outgoingName)
+   try{
+    val restartedSender=Administration(reopenedSenderDb,key,late)
+    assertThrows(IllegalArgumentException::class.java){restartedSender.actor()}
+    assertThrows(IllegalArgumentException::class.java){
+     restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
+    }
+    assertEquals(committed,restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,receipt,actor.id))
+    val reSigned=parsed.message+"|"+recipient.sign(parsed.message)
+    assertEquals(committed,restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,reSigned,actor.id))
+   }finally{reopenedSenderDb.close()}
    assertThrows(IllegalArgumentException::class.java){owner.students()}
    assertThrows(IllegalArgumentException::class.java){
     receiver.stageCommittedOwnershipRecipient(incomingContext,acceptance,wire,committed.commitWire+"x")

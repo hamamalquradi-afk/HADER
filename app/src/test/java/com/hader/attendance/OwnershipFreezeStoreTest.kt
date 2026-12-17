@@ -195,6 +195,25 @@ class OwnershipFreezeStoreTest {
   assertThrows(IllegalArgumentException::class.java){resumeCommitted(scope.copy(revision=4))}
  }
 
+ @Test fun scopedSenderReadbackOnlyReleasesExactCommittedBytes(){
+  fun read(group:String="group",owner:String="owner",transfer:String="transfer",sync:(File)->Unit={})=
+   OwnershipFreezeStore.readCommittedForSender(folder.root,group,owner,transfer,::verify,sync)
+  assertNull(read())
+  prepare()
+  assertNull(read())
+  commit(prepared())
+  val expected=resumeCommitted(prepared())
+  assertEquals(expected,read())
+  assertNull(read(group="other"))
+  assertThrows(IllegalArgumentException::class.java){read(owner="other")}
+  assertThrows(IllegalArgumentException::class.java){read(transfer="other")}
+  assertThrows(IOException::class.java){read(sync={throw IOException("synthetic fsync")})}
+  assertEquals(expected,read())
+  record().writeText("corrupt")
+  assertThrows(IllegalArgumentException::class.java){read()}
+  assertThrows(IllegalArgumentException::class.java){OwnershipFreezeStore.requireNotFrozen(folder.root,"group")}
+ }
+
  @Test fun commitRejectsExpiryWhileStagingAndLeavesOwnerUnfrozen(){
   prepare()
   val scope=prepared()

@@ -114,6 +114,22 @@ internal object OwnershipFreezeStore {
   return readCommittedMarker(marker(directory,expected.groupId),expected,activation,verify)
  }
 
+ /** Fail closed on a marker that exists but is not this sender's exact committed transfer. */
+ @Synchronized fun readCommittedForSender(root:File,groupId:String,ownerId:String,transferId:String,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Committed?{
+  val directory=File(root,"ownership-freezes")
+  val metadata=attributes(directory)?:return null
+  require(metadata.isDirectory)
+  val file=marker(directory,groupId)
+  if(attributes(file)==null)return null
+  syncDirectory(root)
+  syncDirectory(directory)
+  val wire=readWire(activationFile(directory,groupId),OwnershipActivation.MAX_WIRE)
+  val claim=OwnershipActivation.parse(wire,verify)
+  require(claim.groupId==groupId&&claim.ownerId==ownerId&&claim.transferId==transferId)
+  return readCommittedMarker(file,OwnershipActivation.freezeScope(claim,wire),wire,verify)
+ }
+
  private fun inOfferWindow(issued:Long,at:Long)=issued>0&&at>=issued&&at-issued<=OFFER_WINDOW_MS
 
  private fun verifiedActivation(directory:File,expected:Scope,verify:(String,String)->Boolean):String{

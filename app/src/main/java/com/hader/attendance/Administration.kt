@@ -1329,10 +1329,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val accept=OwnershipAcceptance.message(p[4],digest,binding.revision,identity.encryptionKey)
   return accept+"|"+identity.sign(accept)
  }
- private fun validateOwnershipAcceptance(a:User,acceptance:String,requiredStatus:String):Pair<OwnershipTransfer,OwnershipAcceptance.Proof>{
+ private fun validateOwnershipAcceptance(a:User,acceptance:String,requiredStatus:String,
+  checkedAt:Long=now()):Pair<OwnershipTransfer,OwnershipAcceptance.Proof>{
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات القبول غير صالح"}
   val t=requireNotNull(d.transfer(proof.transferId))
-  val checkedAt=now()
   require(t.groupId==a.groupId&&t.status==requiredStatus&&checkedAt-t.createdAt in 0L..86400000L)
   val u=requireNotNull(d.user(t.candidateId));val b=requireNotNull(d.binding(u.id))
   val offer=t.signedOffer.split("|")
@@ -1353,8 +1353,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  // No data disclosure or ownership transition; export must authorize again at the snapshot boundary.
  internal fun authorizeOwnershipPreparation(acceptance:String):String=tx{requireOwnershipPreparation(owner(),acceptance)}
- private fun requireOwnershipPreparation(a:User,acceptance:String):String{
-  val (t,proof)=validateOwnershipAcceptance(a,acceptance,"ACCEPTED_PENDING_HANDOVER")
+ private fun requireOwnershipPreparation(a:User,acceptance:String,checkedAt:Long=now()):String{
+  val (t,proof)=validateOwnershipAcceptance(a,acceptance,"ACCEPTED_PENDING_HANDOVER",checkedAt)
   require(proof.recipientKey!=null&&d.hasOwnershipPreparationReceipt(a.id,t.id,fingerprintText(acceptance.trim()))){
    "إثبات تجهيز النقل غير مطابق للقبول المسجل؛ ألغِ العرض وأنشئ عرضًا جديدًا"
   }
@@ -1449,6 +1449,50 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    require(root.canonicalFile==context.noBackupFilesDir.canonicalFile){"مساحة النقل لا تطابق قاعدة البيانات الحالية"}
    OwnershipFreezeStore.prepareActivation(root,claim,identity::sign,
     {message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)},::syncOwnershipDirectory)
+  }
+ }
+
+ /**
+  * Irreversible sender boundary; keep off the UI until recipient delivery and role trust are wired.
+  * A retry may export only the original matching pair and must not recover ordinary owner access.
+  */
+ internal fun finalizeOwnershipSender(context:android.content.Context,acceptance:String,receipt:String,
+  expectedOwnerId:String):OwnershipFreezeStore.Committed=DatabaseTransition.exclusive{
+  val root=requireNotNull(db.ownershipFreezeRoot){"تعذّر تحديد مساحة نقل الملكية"}
+  require(root.canonicalFile==context.noBackupFilesDir.canonicalFile){"مساحة النقل لا تطابق قاعدة البيانات الحالية"}
+  val proof=requireNotNull(OwnershipSnapshotReceipt.parse(receipt)){"إقرار الاستلام غير صالح"}
+  val key=identity.publicKey
+  val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(key,message,signature)}
+  // Do not call actor()/owner() to read a result after freeze. This path cannot change Room.
+  val stored=tx{
+   val previous=requireNotNull(d.localUser(key))
+   require(previous.id==expectedOwnerId&&previous.active&&previous.role==Rules.OWNER&&
+    d.group(previous.groupId)?.ownerKey==key&&d.binding(previous.id)?.let{it.active&&it.publicKey==key}==true)
+   val committed=OwnershipFreezeStore.readCommittedForSender(root,previous.groupId,previous.id,proof.transferId,
+    verify,::syncOwnershipDirectory)?:return@tx null
+   val signedAt=OwnershipCommit.verify(committed.commitWire,committed.activationWire,Long.MAX_VALUE,verify)
+   val claim=OwnershipActivation.parse(committed.activationWire,verify)
+   require(requireOwnershipPreparation(previous,acceptance,signedAt)==claim.transferId)
+   val transfer=requireNotNull(d.transfer(claim.transferId))
+   val binding=requireNotNull(d.binding(transfer.candidateId))
+   require(transfer.candidateId==claim.successorId&&binding.revision==claim.revision&&proof.revision==claim.revision&&
+    proof.acceptanceDigest==claim.acceptanceDigest&&proof.snapshotDigest==claim.envelopeDigest&&
+    claim.acceptanceDigest==fingerprintText(acceptance.trim())&&claim.receiptDigest==fingerprintText(proof.message)&&
+    claim.successorKeyDigest==OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(binding.publicKey))&&
+    DeviceIdentity.verify(binding.publicKey,proof.message,proof.signature)){"إقرار الاستلام لا يطابق النقل المكتمل"}
+   committed
+  }
+  if(stored!=null)return@exclusive stored
+  withVerifiedOwnershipReceipt(context,acceptance,receipt,expectedOwnerId){claim->
+   require(d.attendanceSessionsForGroup(claim.groupId).none{it.status==AttendanceRules.OPEN}){
+    "أغلق جلسات الحضور المفتوحة قبل تأكيد نقل الملكية"
+   }
+   val transfer=requireNotNull(d.transfer(claim.transferId))
+   val issuedAt=transfer.signedOffer.split("|")[5].toLong()
+   val scope=OwnershipFreezeStore.preparedScope(root,claim,verify,::syncOwnershipDirectory)
+   OwnershipFreezeStore.persistCommitted(root,scope,issuedAt,::now,identity::sign,verify,::syncOwnershipDirectory)
+   // The signed, fsynced marker is the commit point. Never return the prepared token alone.
+   OwnershipFreezeStore.resumeCommitted(root,scope,verify,::syncOwnershipDirectory)
   }
  }
 
