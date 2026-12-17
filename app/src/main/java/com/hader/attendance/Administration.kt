@@ -1927,24 +1927,44 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
 
  internal fun stageOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
   expectedRecipientId:String?=null):String{
-  if(expectedRecipientId!=null){
-   val root=requireNotNull(db.ownershipFreezeRoot)
-   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
-  }
+  val root=requireNotNull(db.ownershipFreezeRoot)
+  require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
   require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize)
   val copy=envelope.copyOf()
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
   val scope=tx{ownershipSnapshotRecipient(proof,acceptance).also{
    require(expectedRecipientId==null||it.userId==expectedRecipientId){"تغير حساب النائب؛ أعد اختيار الملف"}
   }}
-  val digest=verifyOwnershipSnapshot(context,copy,acceptance,proof,scope)
-  val message=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,digest)
-  OwnershipSnapshotStaging.persist(context.noBackupFilesDir,scope.groupId,scope.userId,scope.transferId,copy,digest){folder->
-   syncOwnershipDirectory(folder)
+  fun verifyRecipient(){
+   require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء تجهيز الإقرار"}
   }
-  return tx{
-   require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء الحفظ"}
-   "$message|${identity.sign(message)}"
+  fun liveDigest()=OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,scope.groupId,scope.ownerKey)
+  lateinit var retainedDigest:String
+  val digest=verifyOwnershipSnapshot(context,copy,acceptance,proof,scope){incoming->
+   val retained=DatabaseBackup.snapshot(context,db){
+    verifyRecipient()
+    val name=requireNotNull(db.openHelper.databaseName)
+    require(java.io.File(requireNotNull(db.openHelper.writableDatabase.path)).canonicalFile==
+     context.getDatabasePath(name).canonicalFile){"مسار قاعدة بيانات النائب غير مطابق"}
+    retainedDigest=liveDigest()
+   }
+   try{
+    val differences=OwnershipSnapshotSanitizer.rehearseEnrollmentRetention(context,incoming,retained,scope)
+    require(differences.isEmpty()){"لا يمكن إصدار إقرار قبل مطابقة بيانات النائب: ${differences.joinToString()}"}
+   }finally{retained.fill(0)}
+  }
+  val message=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,digest)
+  return DatabaseTransition.exclusive{
+   fun verifyReady(){
+    verifyRecipient()
+    require(liveDigest()==retainedDigest){"تغيّرت بيانات النائب أثناء تجهيز الإقرار؛ أعد التحقق"}
+   }
+   tx{verifyReady()}
+   OwnershipSnapshotStaging.persist(root,scope.groupId,scope.userId,scope.transferId,copy,digest,syncDirectory=::syncOwnershipDirectory)
+   tx{
+    verifyReady()
+    "$message|${identity.sign(message)}"
+   }
   }
  }
 

@@ -395,6 +395,17 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     receiver.stageOwnershipSnapshot(outgoingContext,envelope,acceptance,deputy.id)
    }
+   val beforeReceiptPeer=before.dao().user(peerUser.id)!!
+   before.dao().updateUser(beforeReceiptPeer.copy(name="اسم محلي قبل الإقرار"))
+   val refusedReceipt=assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id)
+   }
+   assertTrue(refusedReceipt.message.orEmpty().contains("Users"))
+   assertNull(OwnershipSnapshotStaging.readIncoming(recipientRoot,actor.groupId,deputy.id,offer.id,
+    OwnershipSnapshotReceipt.digest(envelope),sync))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   assertFalse(owner.isCommittedOwnershipSender())
+   before.dao().updateUser(beforeReceiptPeer)
    val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id)
    assertThrows(IllegalArgumentException::class.java){
     owner.stageOwnershipActivation(outgoingContext,acceptance,cancelledReceipt,actor.id)
