@@ -1374,11 +1374,13 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
  }
 
- private fun readOutgoingOwnership(context:android.content.Context,source:OutgoingOwnership,acceptance:String):ByteArray?{
+ private fun readOutgoingOwnership(context:android.content.Context,source:OutgoingOwnership,acceptance:String):OwnershipOutgoingRecord.Prepared?{
   val saved=OwnershipSnapshotStaging.readOutgoing(context.noBackupFilesDir,source.groupId,source.ownerId,
    source.transferId,::syncOwnershipDirectory)?:return null
-  OwnershipSnapshotWire.verifyEnvelope(saved,acceptance){msg,sig->DeviceIdentity.verify(identity.publicKey,msg,sig)}
-  return saved
+  val verify:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(identity.publicKey,msg,sig)}
+  val prepared=OwnershipOutgoingRecord.open(saved,fingerprintText(acceptance.trim()),verify)
+  OwnershipSnapshotWire.verifyEnvelope(prepared.envelope,acceptance,verify)
+  return prepared
  }
 
  /** File preparation only. This does not publish the file, freeze the owner, or activate another database. */
@@ -1389,17 +1391,19 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }
   readOutgoingOwnership(context,source,acceptance)?.let{saved->
    tx{verifySource()}
-   return saved
+   return saved.envelope
   }
   val raw=DatabaseBackup.snapshot(context,db,::verifySource)
   val compact=try{
    OwnershipSnapshotSanitizer.compact(context,raw,source.groupId,identity.publicKey)
   }finally{raw.fill(0)}
   try{
+   val state=OwnershipSnapshotSanitizer.snapshotStateDigest(context,compact,source.groupId,identity.publicKey)
    val sealed=OwnershipSnapshotWire.seal(compact,acceptance,identity::sign)
+   val record=OwnershipOutgoingRecord.seal(sealed,state,fingerprintText(acceptance.trim()),identity::sign)
    tx{verifySource()}
    OwnershipSnapshotStaging.persist(context.noBackupFilesDir,source.groupId,source.ownerId,source.transferId,
-    sealed,OwnershipSnapshotReceipt.digest(sealed),outgoing=true,syncDirectory=::syncOwnershipDirectory)
+    record,OwnershipSnapshotReceipt.digest(record),outgoing=true,syncDirectory=::syncOwnershipDirectory)
    tx{verifySource()}
    return sealed
   }finally{compact.fill(0)}
@@ -1410,13 +1414,15 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   expectedOwnerId:String):String{
   val source=tx{outgoingOwnership(acceptance,expectedOwnerId)}
   val prepared=requireNotNull(readOutgoingOwnership(context,source,acceptance)){"لا توجد نسخة صادرة محفوظة لهذا العرض"}
-  val digest=OwnershipSnapshotReceipt.digest(prepared)
+  val digest=prepared.envelopeDigest
   val proof=requireNotNull(OwnershipSnapshotReceipt.parse(receipt)){"إقرار الاستلام غير صالح"}
   return tx{
    require(outgoingOwnership(acceptance,expectedOwnerId)==source&&
     proof.transferId==source.transferId&&proof.revision==source.revision&&
     proof.acceptanceDigest==fingerprintText(acceptance.trim())&&proof.snapshotDigest==digest&&
     DeviceIdentity.verify(source.deviceKey,proof.message,proof.signature)){"إقرار الاستلام لا يطابق النسخة المجهزة"}
+   require(OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,source.groupId,identity.publicKey)==
+    prepared.stateDigest){"تغيرت بيانات المجموعة بعد تجهيز النسخة؛ ألغِ النقل وجهّز نسخة جديدة"}
    digest
   }
  }

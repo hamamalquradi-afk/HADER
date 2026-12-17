@@ -279,8 +279,10 @@ class PhaseTwoAndroidTest {
     // Change the data without adding an audit row: count/audit shortcuts would miss this.
     source.dao().updateStudent(originalStudent.copy(name="طالب تغير اسمه بعد التجهيز"))
     assertNotEquals(sealedState,liveDigest())
+    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
     source.dao().updateStudent(originalStudent)
     assertEquals(sealedState,liveDigest())
+    assertEquals(digest,owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id))
    }finally{prepared.fill(0)}
    assertEquals("00072",owner.students().single().universityId)
    assertEquals(Rules.OWNER,owner.actor()!!.role)

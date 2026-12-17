@@ -6,7 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
-/** Store only authenticated ciphertext; these files are not active databases or authorization. */
+/** Store authenticated ciphertext and local-only signed metadata; these files are not active databases or authorization. */
 internal object OwnershipSnapshotStaging {
  private const val incomingFolder="ownership-prepared"
  private const val outgoingFolder="ownership-outgoing"
@@ -15,7 +15,8 @@ internal object OwnershipSnapshotStaging {
 
  @Synchronized fun persist(root:File,groupId:String,userId:String,transferId:String,envelope:ByteArray,
   expectedDigest:String,outgoing:Boolean=false,syncDirectory:(File)->Unit){
-  require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize&&
+  val limit=if(outgoing)OwnershipOutgoingRecord.maxSize else OwnershipSnapshotWire.maxWireSize
+  require(envelope.size in 1..limit&&
    OwnershipSnapshotReceipt.digest(envelope)==expectedDigest)
   val space=File(root,if(outgoing)outgoingFolder else incomingFolder)
   require((space.isDirectory||space.mkdir())&&space.isDirectory){"تعذّر تجهيز مساحة نقل الملكية"}
@@ -43,7 +44,7 @@ internal object OwnershipSnapshotStaging {
   val file=target(space,groupId,userId,transferId)
   if(!file.exists())return null
   val length=file.length()
-  require(file.isFile&&length in 1..OwnershipSnapshotWire.maxWireSize.toLong()){"ملف النقل المحفوظ غير صالح"}
+  require(file.isFile&&length in 1..OwnershipOutgoingRecord.maxSize.toLong()){"ملف النقل المحفوظ غير صالح"}
   syncDirectory(root)
   syncDirectory(space)
   val bytes=ByteArray(length.toInt())
