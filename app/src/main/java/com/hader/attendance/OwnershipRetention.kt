@@ -50,8 +50,10 @@ internal object OwnershipRetention {
   }
   val positions=(1..(2*columns.size)).joinToString(",")
   // Count identical normalized grants so duplicate tuples cannot be silently collapsed by EXCEPT.
-  fun rows(schema:String)="SELECT $projection,count(*) FROM $schema.$target"+
-   (if(reverseScoped)" WHERE $own" else "")+" GROUP BY $positions"
+  val allowedRedaction=if(table=="Users"&&!reverseScoped)projectedUserRedaction(columns) else null
+  fun rows(schema:String)="SELECT $projection,count(*) FROM $schema.$target AS projectionRow"+
+   (if(reverseScoped)" WHERE $own" else if(schema=="retained"&&allowedRedaction!=null)
+    " WHERE NOT ($allowedRedaction)" else "")+" GROUP BY $positions"
   val from=if(reverseScoped)"main" else "retained"
   val to=if(reverseScoped)"retained" else "main"
   return "SELECT 1 FROM (${rows(from)} EXCEPT ${rows(to)}) LIMIT 1"
@@ -82,6 +84,28 @@ internal object OwnershipRetention {
   val keys=columns.map(Column::primaryKeyRank).filter{it>0}.sorted()
   require(keys.isNotEmpty()&&keys==(1..keys.size).toList())
   return columns
+ }
+
+ /**
+  * Enrollment projects other users without device keys. A retained NULL may therefore stand
+  * for the same authoritative, actively bound source user. Never excuse a local key/binding,
+  * missing source user, changed role/scope/fields, or the receiving deputy's own identity.
+  */
+ private fun projectedUserRedaction(columns:List<String>):String{
+  require(columns.containsAll(listOf("id","groupId","role","publicKey","active")))
+  val same=columns.filterNot{it=="publicKey"}.joinToString(" AND "){name->
+   val col=quoted(name)
+   "typeof(authoritative.$col)=typeof(projectionRow.$col) AND "+
+    "(CASE WHEN typeof(projectionRow.$col)='text' THEN CAST(authoritative.$col AS BLOB) ELSE authoritative.$col END) IS "+
+    "(CASE WHEN typeof(projectionRow.$col)='text' THEN CAST(projectionRow.$col AS BLOB) ELSE projectionRow.$col END)"
+  }
+  return """projectionRow.id<>?1 AND projectionRow.publicKey IS NULL AND projectionRow.active=1 AND projectionRow.role IN ('STUDENT','TEACHER','DEPUTY')
+   AND NOT EXISTS(SELECT 1 FROM retained.DeviceBindings localBinding WHERE localBinding.userId=projectionRow.id)
+   AND EXISTS(SELECT 1 FROM main.Users authoritative JOIN main.DeviceBindings sourceBinding
+    ON sourceBinding.userId=authoritative.id
+    WHERE authoritative.id=projectionRow.id AND authoritative.publicKey IS NOT NULL AND length(authoritative.publicKey)>0
+    AND sourceBinding.active=1 AND sourceBinding.revision>0
+    AND CAST(sourceBinding.publicKey AS BLOB)=CAST(authoritative.publicKey AS BLOB) AND $same)"""
  }
 
  // Only a receipt created by acceptGrant for the exact receiving deputy may be reconciled here.

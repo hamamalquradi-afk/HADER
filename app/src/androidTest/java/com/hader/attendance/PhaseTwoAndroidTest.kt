@@ -351,7 +351,12 @@ class PhaseTwoAndroidTest {
   try{
    val owner=Administration(source,key)
    val actor=owner.createGroup("Synthetic source group","Synthetic owner")
-   owner.addStudent("طالب اختبار النقل","01488")
+   val transferredStudent=owner.addStudent("طالب اختبار النقل","01488")
+   val (testPeer,_)=other()
+   val testPeerDao=extraDbs.last().dao()
+   val peerChallenge=owner.issueDeviceLink(transferredStudent.userId,false)
+   val peerGrant=owner.approveDeviceLink(transferredStudent.userId,testPeer.proof(peerChallenge),false)
+   val peerUser=testPeer.acceptGrant(peerGrant,peerChallenge.split("|")[2],owner.ownerFingerprint(),peerChallenge)
    val deputy=owner.createDeputy("Synthetic successor",setOf("STUDENTS"))
    val receiver=Administration(before,recipient)
    val request=receiver.proof(owner.challengeText(deputy.id)).split("|")
@@ -445,6 +450,21 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     receiver.stageCommittedOwnershipFile(incomingContext,acceptance,changed.inputStream(),deputy.id)
    }
+   val projectedPeer=before.dao().user(peerUser.id)!!
+   assertNull(projectedPeer.publicKey)
+   assertNull(before.dao().binding(peerUser.id))
+   assertNotNull(source.dao().user(peerUser.id)?.publicKey)
+   before.dao().updateUser(projectedPeer.copy(publicKey=key.publicKey))
+   val conflictingKey=assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)
+   }
+   assertTrue(conflictingKey.message.orEmpty().contains("Users"))
+   before.dao().updateUser(projectedPeer.copy(name="طالب باسم مختلف"))
+   val conflictingName=assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)
+   }
+   assertTrue(conflictingName.message.orEmpty().contains("Users"))
+   before.dao().updateUser(projectedPeer)
    assertEquals(offer.id,receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id))
    val verifyNew:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(recipient.publicKey,msg,sig)}
    val pending=OwnershipRecipientJournal.read(recipientRoot,verifyNew,sync)
@@ -471,6 +491,10 @@ class PhaseTwoAndroidTest {
      val verifiedTrust=OwnershipPeerTrust.verify(OwnershipPeerTrust.read(trust.inputStream()),actor.groupId,
       key.publicKey,System.currentTimeMillis())
      assertEquals(offer.id,verifiedTrust.transferId)
+     if(pass==0)assertEquals(offer.id,testPeer.applyPeerOwnershipTrust(trust.inputStream(),peerUser.id))
+     else assertThrows(IllegalArgumentException::class.java){testPeer.applyPeerOwnershipTrust(trust.inputStream(),peerUser.id)}
+     assertEquals(recipient.publicKey,testPeerDao.group(actor.groupId)?.ownerKey)
+     assertEquals(peerUser,testPeer.actor())
      assertFalse(reopened.dao().user(actor.id)!!.active)
      assertFalse(reopened.dao().binding(actor.id)!!.active)
      assertTrue(reopened.openHelper.writableDatabase.query(
