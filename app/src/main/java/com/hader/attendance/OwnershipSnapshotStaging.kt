@@ -3,6 +3,9 @@ package com.hader.attendance
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
@@ -39,12 +42,24 @@ internal object OwnershipSnapshotStaging {
  }
 
  @Synchronized fun readOutgoing(root:File,groupId:String,userId:String,transferId:String,
+  syncDirectory:(File)->Unit):ByteArray?=
+  read(root,outgoingFolder,groupId,userId,transferId,OwnershipOutgoingRecord.maxSize,syncDirectory)
+
+ @Synchronized fun readIncoming(root:File,groupId:String,userId:String,transferId:String,expectedDigest:String,
+  syncDirectory:(File)->Unit):ByteArray?=
+  read(root,incomingFolder,groupId,userId,transferId,OwnershipSnapshotWire.maxWireSize,syncDirectory)?.also{
+   require(OwnershipSnapshotReceipt.digest(it)==expectedDigest){"النسخة المستلمة لا تطابق إقرار النقل"}
+  }
+
+ private fun read(root:File,folder:String,groupId:String,userId:String,transferId:String,limit:Int,
   syncDirectory:(File)->Unit):ByteArray?{
-  val space=File(root,outgoingFolder)
+  val space=File(root,folder)
+  val directory=metadata(space)?:return null
+  require(directory.isDirectory){"مساحة النقل المحفوظة غير صالحة"}
   val file=target(space,groupId,userId,transferId)
-  if(!file.exists())return null
-  val length=file.length()
-  require(file.isFile&&length in 1..OwnershipOutgoingRecord.maxSize.toLong()){"ملف النقل المحفوظ غير صالح"}
+  val info=metadata(file)?:return null
+  val length=info.size()
+  require(info.isRegularFile&&length in 1..limit.toLong()){"ملف النقل المحفوظ غير صالح"}
   syncDirectory(root)
   syncDirectory(space)
   val bytes=ByteArray(length.toInt())
@@ -54,6 +69,10 @@ internal object OwnershipSnapshotStaging {
   }
   return bytes
  }
+
+ private fun metadata(file:File):BasicFileAttributes?=try{
+  Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+ }catch(_:NoSuchFileException){null}
 
  private fun target(space:File,groupId:String,userId:String,transferId:String):File{
   val slot=OwnershipSnapshotReceipt.digest(

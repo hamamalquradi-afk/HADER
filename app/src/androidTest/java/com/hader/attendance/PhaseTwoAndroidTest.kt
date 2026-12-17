@@ -292,6 +292,20 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     OwnershipFreezeStore.resumeActivation(storage,actor.groupId,{msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}){}
    }
+   assertEquals(offer.id,remote.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization))
+   assertThrows(IllegalArgumentException::class.java){remote.inspectOwnershipActivation(context,receipt,originalAuthorization)}
+   assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization)}
+   val claim=OwnershipActivation.parse(originalAuthorization){msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}
+   for(wrong in listOf(claim.copy(ownerId="wrong-owner"),claim.copy(successorId="wrong-deputy"),
+    claim.copy(revision=claim.revision+1),claim.copy(receiptDigest="a".repeat(64)),
+    claim.copy(stateDigest="b".repeat(64)),claim.copy(envelopeDigest="c".repeat(64)))){
+    assertThrows(IllegalArgumentException::class.java){
+     remote.inspectOwnershipActivation(stagingContext,receipt,OwnershipActivation.sign(wrong,key::sign))
+    }
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    remote.inspectOwnershipActivation(stagingContext,receipt,OwnershipActivation.sign(claim,recipient::sign))
+   }
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
    try{
     assertTrue(SqliteSnapshotHeader.isComplete(prepared))

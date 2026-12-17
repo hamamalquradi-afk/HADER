@@ -52,7 +52,7 @@ internal object OwnershipSnapshotSanitizer {
   return OwnershipSourceState.digest(groupTables){db.query(it)}
  }
 
- fun inspect(context:Context,bytes:ByteArray,recipient:Recipient):String=
+ fun inspect(context:Context,bytes:ByteArray,recipient:Recipient,activation:OwnershipActivation.Claim?=null):String=
   withPrivateSnapshot(context,bytes){staged->
    SQLiteDatabase.openDatabase(staged.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
     requireScope(db,recipient.groupId,recipient.ownerKey)
@@ -60,14 +60,19 @@ internal object OwnershipSnapshotSanitizer {
     db.rawQuery(recipientQuery,parameters).use{
      require(it.moveToFirst()){"النسخة لا تطابق تفويض النائب وإثبات القبول"}
      val offer=it.getString(0)
+     if(activation!=null)require(it.getString(1)==activation.ownerId){"المندوب في النسخة لا يطابق تفويض النقل"}
      require(!it.moveToNext()){"تكرار غير صالح في بيانات المندوب"}
      offer
+    }.also{
+     if(activation!=null)require(OwnershipSourceState.digest(groupTables){sql->db.rawQuery(sql,null)}==activation.stateDigest){
+      "بيانات النسخة المستلمة لا تطابق تفويض النقل"
+     }
     }
    }
   }
 
  private val recipientQuery="""
-  SELECT t.signedOffer FROM OwnershipTransfers t
+  SELECT t.signedOffer,o.id FROM OwnershipTransfers t
   JOIN Users u ON u.id=t.candidateId AND u.groupId=t.groupId
   JOIN DeviceBindings b ON b.userId=u.id
   JOIN Users o ON o.groupId=t.groupId AND o.role='OWNER' AND o.active=1

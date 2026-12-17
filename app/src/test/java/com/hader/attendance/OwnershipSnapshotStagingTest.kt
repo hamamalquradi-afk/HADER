@@ -62,6 +62,24 @@ class OwnershipSnapshotStagingTest{
   assertEquals(2,sealedFiles().size)
  }
 
+ @Test fun incomingReadRequiresExactDurableSlotAndCiphertext(){
+  val digest=OwnershipSnapshotReceipt.digest(initial)
+  OwnershipSnapshotStaging.persist(folder.root,"group","deputy","transfer",other,
+   OwnershipSnapshotReceipt.digest(other),outgoing=true){}
+  fun read(id:String="transfer",user:String="deputy",sync:(File)->Unit={})=
+   OwnershipSnapshotStaging.readIncoming(folder.root,"group",user,id,digest,sync)
+  assertNull(read())
+  save("transfer",initial)
+  assertArrayEquals(initial,read())
+  assertNull(read(id="other"))
+  assertNull(read(user="other"))
+  assertThrows(IOException::class.java){read(sync={throw IOException("synthetic fsync")})}
+  val file=sealedFiles().single{it.parentFile?.name=="ownership-prepared"}
+  file.writeBytes(other)
+  assertThrows(IllegalArgumentException::class.java){read()}
+  assertArrayEquals(other,file.readBytes())
+ }
+
  @Test fun receiptBindsExactAcceptanceRevisionAndCiphertext(){
   val acceptance=OwnershipSnapshotReceipt.digest(byteArrayOf(20))
   val snapshot=OwnershipSnapshotReceipt.digest(initial)

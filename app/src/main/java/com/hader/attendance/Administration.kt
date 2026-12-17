@@ -1464,15 +1464,36 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
 
  private fun verifyOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
-  proof:OwnershipAcceptance.Proof,scope:OwnershipSnapshotSanitizer.Recipient):String{
+  proof:OwnershipAcceptance.Proof,scope:OwnershipSnapshotSanitizer.Recipient,activation:OwnershipActivation.Claim?=null):String{
   val prepared=identity.openOwnershipSnapshot(envelope,acceptance,scope.ownerKey)
-  val signedOffer=try{OwnershipSnapshotSanitizer.inspect(context,prepared,scope)}finally{prepared.fill(0)}
+  val signedOffer=try{OwnershipSnapshotSanitizer.inspect(context,prepared,scope,activation)}finally{prepared.fill(0)}
   val fields=signedOffer.split("|")
   require(OwnershipOffer.matches(fields,scope.groupId,scope.userId,scope.signingKey,scope.transferId,now())&&
    proof.matches(fingerprintText(signedOffer),scope.revision)&&
    DeviceIdentity.verify(scope.ownerKey,fields.take(6).joinToString("|"),fields[6])){"عرض النسخة لا يطابق إثبات القبول"}
   tx{require(ownershipSnapshotRecipient(proof,acceptance)==scope){"تغيّر اعتماد الجهاز أثناء التحقق"}}
   return OwnershipSnapshotReceipt.digest(envelope)
+ }
+
+ /**
+  * Verify the exact previously stored package on the intended recipient's current device.
+  * This never selects a database or grants authority; activation must later reauthorize at commit.
+  */
+ internal fun inspectOwnershipActivation(context:android.content.Context,acceptance:String,wire:String):String{
+  val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
+  val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}
+  val claim=OwnershipActivation.parse(wire){message,signature->DeviceIdentity.verify(scope.ownerKey,message,signature)}
+  require(claim.groupId==scope.groupId&&claim.successorId==scope.userId&&claim.transferId==scope.transferId&&
+   claim.revision==scope.revision&&claim.acceptanceDigest==scope.receiptDigest&&
+   claim.successorKeyDigest==OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(scope.signingKey))){
+   "تفويض النقل لا يطابق هوية النائب الحالية"
+  }
+  val receipt=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,claim.envelopeDigest)
+  require(claim.receiptDigest==fingerprintText(receipt)){"تفويض النقل لا يطابق إقرار الاستلام"}
+  val envelope=requireNotNull(OwnershipSnapshotStaging.readIncoming(context.noBackupFilesDir,scope.groupId,
+   scope.userId,scope.transferId,claim.envelopeDigest,::syncOwnershipDirectory)){"لا توجد نسخة مستلمة محفوظة لهذا النقل"}
+  require(verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope,claim)==claim.envelopeDigest)
+  return claim.transferId
  }
 
  internal fun inspectOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{
