@@ -450,16 +450,27 @@ class PhaseTwoAndroidTest {
    val pending=OwnershipRecipientJournal.read(recipientRoot,verifyNew,sync)
    publishedName=pending.candidateName
    assertEquals(priorName,HaderDatabase.selectedName(incomingContext))
+   assertThrows(IllegalArgumentException::class.java){receiver.exportPeerOwnershipTrust(incomingContext,deputy.id)}
    before.close()
-   repeat(2){
+   repeat(2){pass->
     val reopened=HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}
     try{
      assertEquals(pending.candidateName,reopened.openHelper.databaseName)
      val adopted=Administration(reopened,recipient)
      assertEquals(deputy.id,adopted.actor()?.id)
      assertEquals(Rules.OWNER,adopted.actor()?.role)
-     assertEquals("01488",adopted.students().single().universityId)
+     assertTrue(adopted.students().any{it.universityId=="01488"})
      assertEquals("COMPLETED",reopened.dao().transfer(offer.id)?.status)
+     assertThrows(IllegalArgumentException::class.java){adopted.exportPeerOwnershipTrust(incomingContext,actor.id)}
+     val localOffer=reopened.dao().transfer(offer.id)!!
+     reopened.dao().updateTransfer(localOffer.copy(signedOffer=localOffer.signedOffer+"x"))
+     assertThrows(IllegalArgumentException::class.java){adopted.exportPeerOwnershipTrust(incomingContext,deputy.id)}
+     reopened.dao().updateTransfer(localOffer)
+     if(pass==0)adopted.addStudent("طالب بعد النقل","01489")
+     val trust=adopted.exportPeerOwnershipTrust(incomingContext,deputy.id)
+     val verifiedTrust=OwnershipPeerTrust.verify(OwnershipPeerTrust.read(trust.inputStream()),actor.groupId,
+      key.publicKey,System.currentTimeMillis())
+     assertEquals(offer.id,verifiedTrust.transferId)
      assertFalse(reopened.dao().user(actor.id)!!.active)
      assertFalse(reopened.dao().binding(actor.id)!!.active)
      assertTrue(reopened.openHelper.writableDatabase.query(

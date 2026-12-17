@@ -1551,6 +1551,40 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   expectedOwnerId:String):ByteArray=
   OwnershipFinalizationFile.encode(finalizeOwnershipSender(context,acceptance,receipt,expectedOwnerId))
 
+ /** Export only the original handover from the verified, settled successor installation. */
+ internal fun exportPeerOwnershipTrust(context:android.content.Context,expectedOwnerId:String):ByteArray=tx{
+  val root=context.noBackupFilesDir
+  require(requireNotNull(db.ownershipFreezeRoot).canonicalFile==root.canonicalFile)
+  val active=owner()
+  val signingKey=identity.publicKey
+  val verifyLocal:(String,String)->Boolean={message,signature->DeviceIdentity.verify(signingKey,message,signature)}
+  val pending=OwnershipRecipientJournal.read(root,verifyLocal,::syncOwnershipDirectory)
+  require(active.id==expectedOwnerId&&active.id==pending.recipientId&&active.groupId==pending.groupId)
+  val selected=HaderDatabase.selectedName(context)
+  require(OwnershipRecipientJournal.isSettled(root,pending,selected,verifyLocal,::syncOwnershipDirectory)){
+   "يجب إتمام النقل قبل إصدار إشعار الثقة"
+  }
+  val inputs=OwnershipRecipientRecoveryInputs.read(root,pending,identity::openOwnershipRecovery,::syncOwnershipDirectory)
+  val accepted=requireNotNull(OwnershipAcceptance.parse(inputs.acceptance))
+  val revision=requireNotNull(accepted.revision)
+  require(accepted.transferId==pending.transferId&&accepted.recipientKey==identity.encryptionKey&&
+   verifyLocal(accepted.signedMessage,accepted.signature)&&d.binding(active.id)?.revision==revision)
+  val pin=OwnershipSnapshotSanitizer.retainedRecoveryOwner(context,pending,signingKey,revision)
+  val verifyPrior:(String,String)->Boolean={message,signature->DeviceIdentity.verify(pin,message,signature)}
+  val claim=OwnershipActivation.parse(inputs.activation,verifyPrior)
+  val committedAt=OwnershipCommit.verify(inputs.commit,inputs.activation,now(),verifyPrior)
+  val acceptedDigest=fingerprintText(inputs.acceptance)
+  val transfer=requireNotNull(d.transfer(pending.transferId))
+  require(claim.groupId==pending.groupId&&claim.ownerId==pending.previousOwnerId&&claim.successorId==active.id&&
+   claim.transferId==pending.transferId&&claim.revision==revision&&claim.acceptanceDigest==acceptedDigest&&
+   transfer.status=="COMPLETED"&&transfer.groupId==pending.groupId&&transfer.candidateId==active.id&&
+   accepted.matches(fingerprintText(transfer.signedOffer),revision)&&
+   claim.receiptDigest==fingerprintText(OwnershipSnapshotReceipt.message(pending.transferId,revision,
+    acceptedDigest,claim.envelopeDigest)))
+  OwnershipPeerTrust.encode(OwnershipPeerTrust.sign(transfer.signedOffer,inputs.activation,inputs.commit,
+   pending.groupId,pin,signingKey,committedAt,identity::sign))
+ }
+
  /**
   * Apply a signed trust notice on a peer only. An incoming successor must adopt through the
   * separate, durable database activation path. This does not change the peer account or binding.
