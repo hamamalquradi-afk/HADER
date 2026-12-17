@@ -1659,6 +1659,39 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   pending.candidateName
  }
 
+ /**
+  * Explicit handover completion; no UI/production callers until startup and restore enforce
+  * the settlement gate. Selection and signed completion are resumable across process failure.
+  */
+ internal fun completePendingOwnershipRecipient(context:android.content.Context,acceptance:String,
+  wire:String,commitWire:String):String=DatabaseTransition.exclusive{
+  val root=context.noBackupFilesDir
+  require(requireNotNull(db.ownershipFreezeRoot).canonicalFile==root.canonicalFile)
+  val signingKey=identity.publicKey
+  val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(signingKey,message,signature)}
+  val pending=OwnershipRecipientJournal.read(root,verify,::syncOwnershipDirectory)
+  require(wire.length in 1..OwnershipActivation.MAX_WIRE&&commitWire.length in 1..768&&
+   pending.activationDigest==fingerprintText(wire)&&pending.commitDigest==fingerprintText(commitWire)&&
+   pending.recipientKeyDigest==OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(signingKey)))
+  OwnershipRecipientSelection.complete(pending,
+   alreadySettled={OwnershipRecipientJournal.isSettled(root,pending,HaderDatabase.selectedName(context),verify,::syncOwnershipDirectory)},
+   inspect={inspectPendingOwnershipRecovery(context,acceptance,wire,commitWire)},
+   materialize={materializePendingOwnershipDatabase(context,acceptance,wire,commitWire)},
+   select={name->
+    require(HaderDatabase.selectedName(context)==pending.priorName)
+    HaderDatabase.activate(context,name)
+   },
+   settle={
+    val selected=HaderDatabase.selectedName(context)
+    require(selected==pending.candidateName)
+    val state=OwnershipSnapshotSanitizer.namedRecoveryDigest(context,selected,pending.groupId,signingKey)
+    require(state==pending.candidateState)
+    // A previous commit may have updated the in-memory selector before a disk error.
+    HaderDatabase.activate(context,selected)
+    OwnershipRecipientJournal.settle(root,pending,selected,state,pending.candidateState,identity::sign,verify,::syncOwnershipDirectory)
+   })
+ }
+
  private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
   rehearse:Boolean,commitWire:String?=null,
   review:(ByteArray,OwnershipSnapshotSanitizer.Recipient,OwnershipAcceptance.Proof)->Unit={_,_,_->}):String{

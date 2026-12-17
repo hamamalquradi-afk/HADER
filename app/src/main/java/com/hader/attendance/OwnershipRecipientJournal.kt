@@ -94,6 +94,17 @@ internal object OwnershipRecipientJournal {
   require(readMessage(terminal,verify)==settlementMessage(expected)){"سجل إتمام النقل لا يطابق التجهيز"}
  }
 
+ /** An already published, authenticated terminal record is reusable after normal data changes. */
+ @Synchronized fun isSettled(root:File,expected:Pending,selectedName:String,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit):Boolean{
+  resume(root,expected,verify,syncDirectory)
+  val terminal=settlement(root)
+  if(attributes(terminal)==null)return false
+  require(readMessage(terminal,verify)==settlementMessage(expected))
+  check(selectedName==expected.candidateName){"تغيّر اختيار قاعدة البيانات بعد إتمام النقل"}
+  return true
+ }
+
  /**
   * Before ordinary access, a pending transition must be resolved by the recovery path.
   * After settlement, only the settled candidate name is legal; its records may now evolve.
