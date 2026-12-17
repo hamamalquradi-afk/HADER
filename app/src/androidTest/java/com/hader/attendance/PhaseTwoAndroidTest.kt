@@ -313,6 +313,19 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     remote.inspectOwnershipActivation(stagingContext,receipt,OwnershipActivation.sign(claim,recipient::sign))
    }
+   // Synthetic finalization attestation; production issuance is not enabled by this fixture.
+   val issuedAt=offer.signedOffer.split("|")[5].toLong()
+   val recovered=Administration(extraDbs.last(),recipient,java.time.Clock.fixed(
+    java.time.Instant.ofEpochMilli(issuedAt+2*86_400_000),java.time.ZoneOffset.UTC))
+   val committed=OwnershipCommit.sign(originalAuthorization,issuedAt+1000,key::sign)
+   assertThrows(IllegalArgumentException::class.java){recovered.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization)}
+   assertEquals(offer.id,recovered.inspectCommittedOwnershipActivation(stagingContext,receipt,originalAuthorization,committed))
+   for(at in listOf(issuedAt-1,issuedAt+86_400_001,issuedAt+3*86_400_000)){
+    assertThrows(IllegalArgumentException::class.java){
+     recovered.inspectCommittedOwnershipActivation(stagingContext,receipt,originalAuthorization,
+      OwnershipCommit.sign(originalAuthorization,at,key::sign))
+    }
+   }
    val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
    try{
     assertTrue(SqliteSnapshotHeader.isComplete(prepared))
