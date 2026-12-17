@@ -218,23 +218,39 @@ abstract class HaderDatabase:RoomDatabase(){
      finally{prior.close()}
     }
    }
-   val selected=selectedName(context)
-   requireOwnershipSelection(context,selected){device}
+   val selected=ordinaryDatabaseName(context){device}
    trackActiveSelection(openNamed(context,selected),context){device}
   }
 
   internal fun trackActiveSelection(db:HaderDatabase,context:Context,identity:()->DeviceIdentity={DeviceIdentity()}):HaderDatabase=db.apply{
-   activeName={
-    val selected=selectedName(context)
-    requireOwnershipSelection(context,selected,identity)
-    selected
-   }
+   val device by lazy(identity)
+   activeName={ordinaryDatabaseName(context){device}}
+  }
+
+  private fun ordinaryDatabaseName(context:Context,identity:()->DeviceIdentity):String{
+   val root=context.noBackupFilesDir
+   if(!OwnershipRecipientJournal.hasState(root))return selectedName(context)
+   return OwnershipRecipientJournal.ordinarySelection(root,{selectedName(context)},
+    {name->hasSafeOwnershipDatabase(context,name)},ownershipVerifier(identity()),::syncOwnershipRoot)
   }
 
   internal fun requireOwnershipSelection(context:Context,name:String,identity:()->DeviceIdentity){
-   val root=context.noBackupFilesDir
-   if(OwnershipRecipientJournal.hasState(root))
-    OwnershipRecipientJournal.requireOrdinarySelection(root,name,ownershipVerifier(identity()),::syncOwnershipRoot)
+   if(OwnershipRecipientJournal.hasState(context.noBackupFilesDir)){
+    check(ordinaryDatabaseName(context,identity)==name){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
+   }
+  }
+
+  private fun hasSafeOwnershipDatabase(context:Context,name:String):Boolean{
+   val file=context.getDatabasePath(name)
+   val parent=requireNotNull(file.parentFile)
+   val noFollow=java.nio.file.LinkOption.NOFOLLOW_LINKS
+   fun attributes(path:java.io.File)=try{
+    java.nio.file.Files.readAttributes(path.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java,noFollow)
+   }catch(_:java.nio.file.NoSuchFileException){null}
+   return attributes(parent)?.isDirectory==true&&attributes(file)?.let{it.isRegularFile&&it.size()>0}==true&&
+    listOf("-wal","-shm","-journal").all{suffix->
+     attributes(java.io.File(parent,name+suffix))?.isRegularFile!=false
+    }
   }
 
   private fun ownershipVerifier(identity:DeviceIdentity):(String,String)->Boolean{

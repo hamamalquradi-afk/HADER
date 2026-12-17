@@ -206,6 +206,28 @@ class OwnershipRecipientJournalTest{
   rejects<IllegalArgumentException>{j.readRestoreHead(root,tx,::verify){}}
  }
 
+ @Test fun ordinaryOpenUsesSignedRestoreHeadNotStalePreferences(){
+  val root=temp.newFolder()
+  val j=OwnershipRecipientJournal
+  val target=tx.candidateName.replace("aaaa","ffff")
+  val intent=OwnershipRecipientJournal.RestoreIntent(target,tx.groupId,tx.recipientId,tx.recipientKeyDigest,"a".repeat(64))
+  j.persist(root,tx,::sign,::verify){}
+  j.settle(root,tx,tx.candidateName,tx.candidateState,tx.candidateState,::sign,::verify){}
+  val initial=j.readRestoreHead(root,tx,::verify){}
+  j.stageRestore(root,tx,intent,::sign,::verify){}
+  assertEquals(tx.candidateName,j.ordinarySelection(root,{tx.candidateName},{it==tx.candidateName},::verify){})
+  rejects<IllegalStateException>{j.ordinarySelection(root,{target},{true},::verify){}}
+  j.advanceRestoreHead(root,tx,initial,intent,{intent},::sign,::verify){}
+  assertEquals(target,j.ordinarySelection(root,{error("ignore stale preference")},{it==target},::verify){})
+  rejects<IllegalStateException>{j.ordinarySelection(root,{tx.candidateName},{it!=target},::verify){}}
+  rejects<IllegalStateException>{j.requireOrdinarySelection(root,tx.candidateName,::verify){}}
+  Files.delete(File(root,"ownership-recipient-pending").toPath())
+  Files.delete(File(root,"ownership-recipient-settled").toPath())
+  assertEquals(true,j.hasState(root))
+  rejects<IllegalStateException>{j.needsRecovery(root,::verify){}}
+  rejects<IllegalStateException>{j.ordinarySelection(root,{tx.candidateName},{true},::verify){}}
+ }
+
  private fun sign(value:String):String=signWith(value,key)
 
  private fun signWith(value:String,signingKey:java.security.KeyPair):String=Signature.getInstance("SHA256withECDSA").run{

@@ -106,20 +106,23 @@ internal object OwnershipRecipientJournal {
  }
 
  /**
-  * Before ordinary access, a pending transition must be resolved by the recovery path.
-  * After settlement, only the settled candidate name is legal; its records may now evolve.
+  * Original handover still uses the durably verified legacy selector. After a restore is published,
+  * only its signed head is authoritative; a stale preference cannot select an older database.
   */
- @Synchronized fun requireOrdinarySelection(root:File,selectedName:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
-  val pendingFile=journal(root)
-  val settledFile=settlement(root)
-  if(attributes(pendingFile)==null){
-   check(attributes(settledFile)==null){"سجل إتمام النقل بلا نقطة استئناف"}
-   return
+ @Synchronized fun ordinarySelection(root:File,legacy:()->String,exists:(String)->Boolean,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit):String{
+  if(attributes(journal(root))==null){
+   check(attributes(settlement(root))==null&&attributes(restoreHead(root))==null){"سجل إتمام النقل بلا نقطة استئناف"}
+   return legacy()
   }
   val pending=read(root,verify,syncDirectory)
-  check(attributes(settledFile)!=null){"يجب استئناف نقل الملكية قبل استخدام قاعدة البيانات"}
-  require(readMessage(settledFile,verify)==settlementMessage(pending)){"سجل إتمام النقل لا يطابق التجهيز"}
-  check(selectedName==pending.candidateName){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
+  val head=readRestoreHead(root,pending,verify,syncDirectory)
+  if(head.generation==0L)check(legacy()==head.name){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
+  return ActiveDatabaseSelection.requireRestored(head.name,exists)
+ }
+
+ @Synchronized fun requireOrdinarySelection(root:File,selectedName:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  check(ordinarySelection(root,{selectedName},{true},verify,syncDirectory)==selectedName){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
  }
 
  /**
@@ -211,18 +214,21 @@ internal object OwnershipRecipientJournal {
 
  /** Avoid loading the device key during ordinary startup when no handover exists. */
  @Synchronized fun hasState(root:File):Boolean=
-  attributes(journal(root))!=null||attributes(settlement(root))!=null
+  attributes(journal(root))!=null||attributes(settlement(root))!=null||attributes(restoreHead(root))!=null
 
  /** Reads only the local signed phase; callers must verify the selector independently. */
  @Synchronized fun needsRecovery(root:File,verify:(String,String)->Boolean,syncDirectory:(File)->Unit):Boolean{
   val pendingFile=journal(root)
   val terminal=settlement(root)
   if(attributes(pendingFile)==null){
-   check(attributes(terminal)==null){"سجل إتمام النقل بلا نقطة استئناف"}
+   check(attributes(terminal)==null&&attributes(restoreHead(root))==null){"سجل إتمام النقل بلا نقطة استئناف"}
    return false
   }
   val pending=read(root,verify,syncDirectory)
-  if(attributes(terminal)==null)return true
+  if(attributes(terminal)==null){
+   check(attributes(restoreHead(root))==null){"سجل استعادة بلا نقل مكتمل"}
+   return true
+  }
   require(readMessage(terminal,verify)==settlementMessage(pending)){"سجل إتمام النقل لا يطابق التجهيز"}
   return false
  }
