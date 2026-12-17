@@ -26,6 +26,7 @@ internal object OwnershipSnapshotSanitizer {
      require(it.moveToFirst()&&it.getString(0).equals("delete",ignoreCase=true)){"تعذر تجهيز قاعدة نقل مستقلة"}
     }
     requireScope(db,groupId,ownerKey)
+    requireTransferTriggers(db,"main")
     val sourceState=OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
     db.execSQL("VACUUM")
     requireScope(db,groupId,ownerKey)
@@ -41,6 +42,7 @@ internal object OwnershipSnapshotSanitizer {
   withPrivateSnapshot(context,bytes){staged->
    SQLiteDatabase.openDatabase(staged.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
     requireScope(db,groupId,ownerKey)
+    requireTransferTriggers(db,"main")
     OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
    }
   }
@@ -56,11 +58,16 @@ internal object OwnershipSnapshotSanitizer {
    require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==pending.priorState){
     "تغيّرت بيانات النائب منذ تجهيز النقل"
    }
-   db.rawQuery("""SELECT 1 FROM Users u JOIN DeviceBindings b ON b.userId=u.id
-    WHERE u.id=? AND u.groupId=? AND u.role='OWNER' AND u.active=1 AND u.publicKey=?
-      AND b.active=1 AND b.publicKey=?""",
-    arrayOf(pending.previousOwnerId,pending.groupId,ownerKey,ownerKey)).use{
-    require(it.moveToFirst()&&!it.moveToNext())
+   // The enrollment grant pins the old owner key in StudyGroups, not an owner-device
+   // binding on the deputy's phone. Reject contradictory projected rows, but authenticate
+   // the old owner's exact identity and active binding from the separately signed snapshot.
+   db.rawQuery("""SELECT 1 FROM Users u LEFT JOIN DeviceBindings b ON b.userId=u.id
+    WHERE (u.id=? AND (u.groupId<>? OR u.role<>'OWNER' OR u.active<>1
+      OR (u.publicKey IS NOT NULL AND u.publicKey<>?)
+      OR (b.userId IS NOT NULL AND (b.active<>1 OR b.publicKey<>?))))
+     OR (u.groupId=? AND u.role='OWNER' AND u.active=1 AND u.id<>?) LIMIT 1""",
+    arrayOf(pending.previousOwnerId,pending.groupId,ownerKey,ownerKey,pending.groupId,pending.previousOwnerId)).use{
+    require(!it.moveToFirst()){"سجل المندوب المحتفظ به لا يطابق مفتاح المجموعة الموثق"}
    }
    db.rawQuery("""SELECT 1 FROM Users u JOIN DeviceBindings b ON b.userId=u.id
     WHERE u.id=? AND u.groupId=? AND u.role='DEPUTY' AND u.active=1 AND u.publicKey=?
@@ -74,6 +81,7 @@ internal object OwnershipSnapshotSanitizer {
  internal fun namedRecoveryDigest(context:Context,name:String,groupId:String,ownerKey:String):String=
   withNamedRecoveryDatabase(context,name){db->
    requireScope(db,groupId,ownerKey)
+   requireTransferTriggers(db,"main")
    OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
   }
 
@@ -132,7 +140,7 @@ internal object OwnershipSnapshotSanitizer {
 
  private fun applyTransition(db:SQLiteDatabase,recipient:Recipient,claim:OwnershipActivation.Claim){
   check(db.inTransaction())
-  db.rawQuery("SELECT name FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{require(!it.moveToFirst())}
+  requireTransferTriggers(db,"main")
   require(claim.groupId==recipient.groupId&&claim.successorId==recipient.userId&&claim.transferId==recipient.transferId)
   changeOne(db,"UPDATE DeviceBindings SET active=0 WHERE userId=? AND publicKey=? AND active=1",
    claim.ownerId,recipient.ownerKey)
@@ -249,12 +257,42 @@ internal object OwnershipSnapshotSanitizer {
    }finally{SQLiteDatabase.deleteDatabase(local)}
   }
 
+ // Preserve the schema guards on transferred databases, but never run unexpected embedded SQL.
+ private val transferTriggerSql by lazy{
+  buildList<String>{
+   SchemaFour.emitTriggers { add(it) }
+   SchemaFour.emitPeriodGuards { add(it) }
+   SchemaFive.emitTriggers { add(it) }
+  }.associate{sql->
+   val definition=canonicalTransferTrigger(sql)
+   definition.removePrefix("CREATE TRIGGER ").substringBefore(' ') to definition
+  }
+ }
+
+ internal fun canonicalTransferTrigger(sql:String):String=
+  sql.trim().removeSuffix(";").replaceFirst("CREATE TRIGGER IF NOT EXISTS ","CREATE TRIGGER ")
+
+ internal fun isApprovedTransferTrigger(name:String,sql:String):Boolean=
+  transferTriggerSql[name]==canonicalTransferTrigger(sql)
+
+ private fun requireTransferTriggers(db:SQLiteDatabase,schema:String){
+  check(schema=="main"||schema=="retained")
+  db.rawQuery("SELECT type,name,sql FROM $schema.sqlite_master WHERE type IN ('trigger','view')",null).use{rows->
+   var count=0
+   while(rows.moveToNext()){
+    require(rows.getString(0)=="trigger"&&isApprovedTransferTrigger(rows.getString(1),rows.getString(2))){
+     "ملف النقل يحتوي على تعريف قاعدة بيانات غير معتمد"
+    }
+    count++
+   }
+   require(count==transferTriggerSql.size){"ملف النقل لا يحتوي على ضوابط قاعدة البيانات المطلوبة"}
+  }
+ }
+
  private fun reconcileEnrollmentAudit(db:SQLiteDatabase,recipient:Recipient):List<String>{
    check(db.inTransaction())
    for(schema in listOf("main","retained")){
-    db.rawQuery("SELECT name FROM $schema.sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{
-     require(!it.moveToFirst())
-    }
+    requireTransferTriggers(db,schema)
     db.rawQuery("""SELECT 1 FROM $schema.Users u JOIN $schema.DeviceBindings b ON b.userId=u.id
      WHERE u.id=? AND u.groupId=? AND u.role='DEPUTY' AND u.active=1 AND u.publicKey=?
      AND b.publicKey=? AND b.active=1 AND b.revision=CAST(? AS INTEGER)""",
