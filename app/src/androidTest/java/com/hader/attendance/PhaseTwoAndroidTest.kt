@@ -325,8 +325,23 @@ class PhaseTwoAndroidTest {
    val offer=owner.pendingTransfer(deputy.id)
    val acceptance=receiver.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
    owner.verifyTransferAcceptance(acceptance)
-   val envelope=owner.prepareOwnershipSnapshot(outgoingContext,acceptance,actor.id)
-   val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance)
+   val file=java.io.ByteArrayOutputStream()
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipSnapshot(outgoingContext,cancelledAcceptance,actor.id){file.write(it)}
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipSnapshot(outgoingContext,acceptance,deputy.id){file.write(it)}
+   }
+   assertEquals(0,file.size())
+   owner.exportOwnershipSnapshot(outgoingContext,acceptance,actor.id){file.write(it)}
+   val envelope=OwnershipSnapshotWire.read(file.toByteArray().inputStream())
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,actor.id)
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(outgoingContext,envelope,acceptance,deputy.id)
+   }
+   val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id)
    assertThrows(IllegalArgumentException::class.java){
     owner.stageOwnershipActivation(outgoingContext,acceptance,cancelledReceipt,actor.id)
    }

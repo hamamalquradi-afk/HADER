@@ -18,6 +18,9 @@ import android.provider.OpenableColumns
 import java.time.LocalDate
 import java.util.concurrent.Executors
 
+private const val OWNERSHIP_PREPARE_EXPORT=81
+private const val OWNERSHIP_PREPARE_IMPORT=82
+
 class MainActivity:Activity(){
  private val worker=Executors.newSingleThreadExecutor()
  private val bluetoothController=lazy{BluetoothAttendance(this,worker)}
@@ -33,6 +36,8 @@ class MainActivity:Activity(){
  private var pendingGrant:String?=null
  private data class AttendanceSyncSave(val actor:String,val token:String)
  private var pendingAttendanceSync:AttendanceSyncSave?=null
+ private data class OwnershipFileRequest(val scope:ImportPickerScope,val acceptance:String,val exporting:Boolean)
+ private var pendingOwnershipFile:OwnershipFileRequest?=null
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
  private var pendingMappedCatalog:CatalogTarget?=null
@@ -329,7 +334,14 @@ class MainActivity:Activity(){
    if("TEACHERS" in grants)button("إدارة الدكاترة"){teachers()}
    if("SUBJECTS" in grants)button("إدارة المواد"){subjects()}
    if("SCHEDULES" in grants)button("إدارة الجداول"){schedules()}
-   if(u.role==Rules.DEPUTY)button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->work({service.signTransferAcceptance(v[0])}){showText("إثبات القبول — أرسله للمندوب",it)}}}
+   if(u.role==Rules.DEPUTY){
+    button("قبول عرض نقل المسؤولية"){form("عرض المندوب الموقع",listOf("نص العرض" to "")){v->
+     work({service.signTransferAcceptance(v[0],prepareRecipient=true)}){
+      showText("إثبات القبول — احتفظ بالنص وأرسله للمندوب",it)
+     }
+    }}
+    button("استلام ملف تجهيز نقل المسؤولية"){ownershipFile(false)}
+   }
    if(u.role==Rules.OWNER){
     button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()};button("إدارة القاعات"){rooms()}
     button("إعدادات البرنامج والمستوى"){work({service.groupConfiguration()}){g->
@@ -590,9 +602,62 @@ class MainActivity:Activity(){
   val name=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}
   return ImportSourceGuard.read(requireNotNull(contentResolver.openInputStream(uri)){"تعذر فتح الملف"},name,contentResolver.getType(uri),consume)
  }
+ private fun ownershipFile(exporting:Boolean){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId==null||scope.route.page!=(if(exporting)Page.ADMINS else Page.HOME)||pendingOwnershipFile!=null)return
+  form(if(exporting)"حفظ ملف النقل المشفّر" else "استلام ملف النقل المشفّر",
+   listOf("نص إثبات القبول" to "")){v->
+   val acceptance=v[0].trim()
+   work({
+    require(OwnershipAcceptance.parse(acceptance)?.recipientKey!=null){"ألصق إثبات قبول التجهيز الموقّع"}
+    if(exporting)service.authorizeOwnershipPreparation(acceptance)
+    Unit
+   }){
+    if(ImportPickerScope(navigation.current.route,actorId)!=scope||pendingOwnershipFile!=null)return@work
+    pendingOwnershipFile=OwnershipFileRequest(scope,acceptance,exporting)
+    val picker=Intent(if(exporting)Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply{
+     addCategory(Intent.CATEGORY_OPENABLE); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+     type=if(exporting)"application/octet-stream" else "*/*"
+     if(exporting){
+      addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      putExtra(Intent.EXTRA_TITLE,"hader-ownership-prepared.hader")
+     }
+    }
+    try{startActivityForResult(picker,if(exporting)OWNERSHIP_PREPARE_EXPORT else OWNERSHIP_PREPARE_IMPORT)}
+    catch(e:Exception){pendingOwnershipFile=null;error(e)}
+   }
+  }
+ }
+ private fun handleOwnershipFile(requestCode:Int,resultCode:Int,uri:android.net.Uri?){
+  val request=pendingOwnershipFile
+  pendingOwnershipFile=null
+  if(resultCode!=RESULT_OK||request==null||busy||
+   request.exporting!=(requestCode==OWNERSHIP_PREPARE_EXPORT)||
+   request.scope!=ImportPickerScope(navigation.current.route,actorId)||
+   uri?.scheme!=android.content.ContentResolver.SCHEME_CONTENT)return
+  val expected=request.scope.actorId?:return
+  if(request.exporting)work({
+   service.exportOwnershipSnapshot(this,request.acceptance,expected){sealed->
+    requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذر فتح وجهة الملف"}.use{it.write(sealed)}
+   }
+  }){
+   if(request.scope==ImportPickerScope(navigation.current.route,actorId))
+    showText("تم حفظ ملف التجهيز المشفّر","سلّم الملف للنائب المقصود، واطلب إقرار الاستلام. لم تُنقل الصلاحيات.")
+  }else work({
+   val bytes=requireNotNull(contentResolver.openInputStream(uri)){"تعذّر فتح الملف"}.use(OwnershipSnapshotWire::read)
+   service.stageOwnershipSnapshot(this,bytes,request.acceptance,expected)
+  }){receipt->
+   if(request.scope==ImportPickerScope(navigation.current.route,actorId))
+    showText("إقرار الاستلام — أرسله للمندوب",receipt)
+  }
+ }
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==OWNERSHIP_PREPARE_EXPORT||requestCode==OWNERSHIP_PREPARE_IMPORT){
+   handleOwnershipFile(requestCode,resultCode,data?.data)
+   return
+  }
   if(requestCode==73||requestCode==74){
    val uri=data?.data
    val outgoing=pendingAttendanceSync
@@ -1203,6 +1268,16 @@ class MainActivity:Activity(){
    }
   }
   button("تسجيل قبول نقل المسؤولية"){form("إثبات القبول الموقع",listOf("نص الإثبات" to "")){v->work({service.verifyTransferAcceptance(v[0])}){showText("تم التحقق","القبول مسجل؛ النقل النهائي معلق حتى تسليم البيانات والتحقق من المالك الجديد.")}}}
+  button("حفظ ملف تجهيز نقل المسؤولية"){ownershipFile(true)}
+  button("التحقق من إقرار استلام ملف النقل"){
+   val expected=actorId?:return@button
+   form("تحقق دون نقل الصلاحيات",listOf("نص إثبات القبول" to "","إقرار استلام النائب" to "")){v->
+    work({service.stageOwnershipActivation(this,v[0].trim(),v[1].trim(),expected)}){
+     if(actorId==expected&&navigation.current.route.page==Page.ADMINS)
+      showText("تم التحقق من الاستلام","التجهيز محفوظ. لم تُغيّر صلاحيات المندوب أو النائب.")
+    }
+   }
+  }
   button("إدارة عروض نقل المسؤولية"){
    work({service.openOwnershipTransfers()}){offers->
     if(offers.isEmpty())Toast.makeText(this,"لا توجد عروض نقل مفتوحة",Toast.LENGTH_SHORT).show()

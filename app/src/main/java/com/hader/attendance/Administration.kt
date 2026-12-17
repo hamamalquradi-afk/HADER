@@ -1413,6 +1413,21 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }finally{compact.fill(0)}
  }
 
+ /** Write only the current, verified encrypted package into a caller-selected destination. */
+ internal fun exportOwnershipSnapshot(context:android.content.Context,acceptance:String,expectedOwnerId:String,
+  write:(ByteArray)->Unit){
+  val root=requireNotNull(db.ownershipFreezeRoot)
+  require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
+  prepareOwnershipSnapshot(context,acceptance,expectedOwnerId)
+  tx{
+   val source=outgoingOwnership(acceptance,expectedOwnerId)
+   val prepared=requireNotNull(readOutgoingOwnership(context,source,acceptance))
+   require(OwnershipSnapshotSanitizer.liveStateDigest(db.openHelper.writableDatabase,source.groupId,identity.publicKey)==
+    prepared.stateDigest){"تغيرت بيانات المجموعة بعد تجهيز النسخة؛ ألغِ النقل وجهّز نسخة جديدة"}
+   write(prepared.envelope)
+  }
+ }
+
  /**
   * Capture and validate the claim while the current Room transaction and process transition guard
   * are both held. The caller can stage it but must never use it later without revalidating live data.
@@ -1789,11 +1804,18 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   return verifyOwnershipSnapshot(context,envelope,acceptance,proof,scope)
  }
 
- internal fun stageOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String):String{
+ internal fun stageOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
+  expectedRecipientId:String?=null):String{
+  if(expectedRecipientId!=null){
+   val root=requireNotNull(db.ownershipFreezeRoot)
+   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
+  }
   require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize)
   val copy=envelope.copyOf()
   val proof=requireNotNull(OwnershipAcceptance.parse(acceptance)){"إثبات التجهيز غير صالح"}
-  val scope=tx{ownershipSnapshotRecipient(proof,acceptance)}
+  val scope=tx{ownershipSnapshotRecipient(proof,acceptance).also{
+   require(expectedRecipientId==null||it.userId==expectedRecipientId){"تغير حساب النائب؛ أعد اختيار الملف"}
+  }}
   val digest=verifyOwnershipSnapshot(context,copy,acceptance,proof,scope)
   val message=OwnershipSnapshotReceipt.message(scope.transferId,scope.revision,scope.receiptDigest,digest)
   OwnershipSnapshotStaging.persist(context.noBackupFilesDir,scope.groupId,scope.userId,scope.transferId,copy,digest){folder->

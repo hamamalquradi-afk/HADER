@@ -27,6 +27,20 @@ internal object OwnershipSnapshotWire {
  internal val maxWireSize=2+SIGNATURE_MAX+headerSize+TAG+MAX_SNAPSHOT
  private val oaep=OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA1,PSource.PSpecified.DEFAULT)
 
+ /** Bound a document provider even if it reports no size or keeps streaming. */
+ internal fun read(input:java.io.InputStream):ByteArray{
+  val out=java.io.ByteArrayOutputStream()
+  val buffer=ByteArray(8192)
+  while(true){
+   val count=input.read(buffer)
+   if(count<0)break
+   require(count in 1..minOf(buffer.size,maxWireSize-out.size())){"ملف نقل الملكية غير صالح أو كبير"}
+   out.write(buffer,0,count)
+  }
+  require(out.size()>0){"ملف نقل الملكية فارغ"}
+  return out.toByteArray()
+ }
+
  fun seal(snapshot:ByteArray,acceptedReceipt:String,sign:(String)->String):ByteArray{
   require(snapshot.size in 1..MAX_SNAPSHOT)
   val key=requireNotNull(OwnershipAcceptance.parse(acceptedReceipt)?.recipientKey){"يلزم إثبات تجهيز نقل حديث"}

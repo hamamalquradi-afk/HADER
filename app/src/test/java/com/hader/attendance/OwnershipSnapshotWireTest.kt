@@ -13,6 +13,34 @@ class OwnershipSnapshotWireTest{
  private val receipt=OwnershipAcceptance.message("transfer","ab".repeat(32),2,b64(recipient.public.encoded))+"|signature"
  private val data=ByteArray(4096){(it and 255).toByte()}
 
+ @Test fun selectedFileReaderRejectsEmptyAndNonProgressingProviders(){
+  val wire=byteArrayOf(4,5,6)
+  org.junit.Assert.assertArrayEquals(wire,OwnershipSnapshotWire.read(wire.inputStream()))
+  org.junit.Assert.assertThrows(IllegalArgumentException::class.java){
+   OwnershipSnapshotWire.read(byteArrayOf().inputStream())
+  }
+  val stalled=object:java.io.InputStream(){
+   override fun read()=0
+   override fun read(b:ByteArray,off:Int,len:Int)=0
+  }
+  org.junit.Assert.assertThrows(IllegalArgumentException::class.java){OwnershipSnapshotWire.read(stalled)}
+ }
+
+ @Test fun selectedFileReaderCapsAnUnboundedProvider(){
+  var bytesRemaining=OwnershipSnapshotWire.maxWireSize+1
+  val oversized=object:java.io.InputStream(){
+   override fun read()=if(bytesRemaining-- >0)0 else -1
+   override fun read(b:ByteArray,off:Int,len:Int):Int{
+    if(bytesRemaining<=0)return -1
+    val count=minOf(len,bytesRemaining)
+    b.fill(0,off,off+count);bytesRemaining-=count
+    return count
+   }
+  }
+  org.junit.Assert.assertThrows(IllegalArgumentException::class.java){OwnershipSnapshotWire.read(oversized)}
+  org.junit.Assert.assertEquals(0,bytesRemaining)
+ }
+
  @Test fun usesRecipientKeyAndRoundTripsBinaryData(){
   val wire=seal()
   assertArrayEquals(data,OwnershipSnapshotWire.open(wire,receipt,recipient.private,::verify))
