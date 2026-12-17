@@ -36,7 +36,7 @@ internal class BluetoothAttendance(private val context:Context,private val worke
  private var scanner:ScanCallback?=null
  @Volatile private var generation=0
 
- fun host(issue:()->String,accept:(String)->Unit,events:(String)->Unit){
+ fun host(authorize:()->Unit,issue:()->String,accept:(String)->Unit,events:(String)->Unit){
   close()
   val adapter=requireNotNull(manager?.adapter?.takeIf{it.isEnabled}){"فعّل البلوتوث أولًا"}
   val advertiser=requireNotNull(adapter.bluetoothLeAdvertiser){"هذا الجهاز لا يدعم إعلان BLE"}
@@ -84,11 +84,12 @@ internal class BluetoothAttendance(private val context:Context,private val worke
      }
      val address=device.address
      val bytes=try{
+      authorize()
       if(offset==0){
        require(address in pending||pending.size<MAX_CLIENTS)
        issue().toByteArray(Charsets.US_ASCII).also{require(it.size in 1..MAX_ATTRIBUTE);pending[address]=it}
       }else requireNotNull(pending[address])
-     }catch(_:Exception){null}
+     }catch(_:Exception){pending.remove(address);null}
      if(bytes==null||offset>=bytes.size)
       respond(active,device,requestId,BluetoothGatt.GATT_FAILURE,offset,null)
      else respond(active,device,requestId,BluetoothGatt.GATT_SUCCESS,offset,bytes.copyOfRange(offset,bytes.size))
@@ -102,6 +103,7 @@ internal class BluetoothAttendance(private val context:Context,private val worke
      val active=server?:return@execute
      try{
       val original=pending.remove(device.address)
+      authorize()
       require(characteristic.uuid==PROOF&&!preparedWrite&&responseNeeded&&offset==0&&original!=null&&value.size in 1..MAX_ATTRIBUTE)
       val proof=String(value,Charsets.US_ASCII)
       val prefix="HADER-ATTEND-PROOF-v1|"+String(original,Charsets.US_ASCII)+"|"

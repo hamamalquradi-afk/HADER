@@ -23,7 +23,7 @@ class MainActivity:Activity(){
  private val bluetoothController=lazy{BluetoothAttendance(this,worker)}
  private val bluetoothAttendance by bluetoothController
  private var pendingBluetoothPermission:(()->Unit)?=null
- private lateinit var service:Administration
+ @Volatile private lateinit var service:Administration
  private lateinit var db:HaderDatabase
  private lateinit var root:LinearLayout
  private lateinit var body:LinearLayout
@@ -1461,11 +1461,16 @@ class MainActivity:Activity(){
   val expectedActor=actorId
   val route=navigation.current.route
   withAttendanceBluetooth(true){
-   try{bluetoothAttendance.host(
-    issue={require(service.actor()?.id==expectedActor);service.attendanceChallenge(sessionId)},
-    accept={proof->require(service.actor()?.id==expectedActor);service.acceptAttendanceProof(sessionId,proof)},
-    events={message->if(route==navigation.current.route)Toast.makeText(this,message,Toast.LENGTH_SHORT).show()}
-   )}catch(e:Exception){bluetoothAttendance.close();error(e)}
+   try{
+    val host=service
+    val lease=AttendanceHostLease(host,requireNotNull(expectedActor),{service},{it.actor()?.id})
+    bluetoothAttendance.host(
+     authorize=lease::requireCurrent,
+     issue={host.attendanceChallenge(sessionId)},
+     accept={proof->host.acceptAttendanceProof(sessionId,proof)},
+     events={message->if(route==navigation.current.route)Toast.makeText(this,message,Toast.LENGTH_SHORT).show()}
+    )
+   }catch(e:Exception){bluetoothAttendance.close();error(e)}
   }
  }
  @android.annotation.SuppressLint("MissingPermission")
