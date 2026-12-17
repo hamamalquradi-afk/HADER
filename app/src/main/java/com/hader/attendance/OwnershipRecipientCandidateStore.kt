@@ -18,17 +18,7 @@ internal object OwnershipRecipientCandidateStore {
   val file=File(root,"ownership-recipient-candidate.db")
   if(attributes(file)==null){
    require(verify(bytes)){"الحالة المرشحة لا تطابق تجهيز النقل"}
-   val temp=File(root,".ownership-recipient-candidate.tmp").toPath()
-   Files.deleteIfExists(temp)
-   try{
-    FileChannel.open(temp,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS).use{channel->
-     val buffer=ByteBuffer.wrap(bytes)
-     while(buffer.hasRemaining())check(channel.write(buffer)>0)
-     channel.force(true)
-    }
-    check(attributes(file)==null)
-    Files.move(temp,file.toPath(),StandardCopyOption.ATOMIC_MOVE)
-   }finally{Files.deleteIfExists(temp)}
+   install(file,bytes)
   }
   read(root,syncDirectory){saved->require(verify(saved)){"النسخة المحفوظة لا تطابق هذا النقل"}}
  }
@@ -50,6 +40,40 @@ internal object OwnershipRecipientCandidateStore {
    require(SqliteSnapshotHeader.isComplete(readback)){"النسخة المحفوظة غير مكتملة"}
    return review(readback)
   }finally{readback.fill(0)}
+ }
+
+ /** Copy the verified private bytes to an inactive database name. Never replace an existing file. */
+ @Synchronized fun materialize(root:File,targetDirectory:File,name:String,syncDirectory:(File)->Unit,
+  verifySource:(ByteArray)->Boolean,verifyTarget:(File)->Unit){
+  ActiveDatabaseSelection.requireRestored(name){true}
+  require(attributes(targetDirectory)?.isDirectory==true)
+  val target=File(targetDirectory,name)
+  read(root,syncDirectory){bytes->
+   require(verifySource(bytes)){"النسخة المحفوظة لا تطابق سجل النقل"}
+   if(attributes(target)==null){
+    require(listOf("-wal","-shm","-journal").all{attributes(File(target.path+it))==null}){
+     "يوجد ملف جانبي دون قاعدة النقل"
+    }
+    install(target,bytes)
+   }
+   syncDirectory(targetDirectory)
+   require(attributes(target)?.isRegularFile==true)
+   verifyTarget(target)
+  }
+ }
+
+ private fun install(file:File,bytes:ByteArray){
+  val temp=File(requireNotNull(file.parentFile),".${file.name}.ownership-tmp").toPath()
+  Files.deleteIfExists(temp)
+  try{
+   FileChannel.open(temp,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS).use{channel->
+    val buffer=ByteBuffer.wrap(bytes)
+    while(buffer.hasRemaining())check(channel.write(buffer)>0)
+    channel.force(true)
+   }
+   check(attributes(file)==null)
+   Files.move(temp,file.toPath(),StandardCopyOption.ATOMIC_MOVE)
+  }finally{Files.deleteIfExists(temp)}
  }
 
  private fun attributes(file:File):BasicFileAttributes?=try{

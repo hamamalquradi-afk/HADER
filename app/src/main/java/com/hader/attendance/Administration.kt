@@ -1627,6 +1627,38 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   OwnershipRecipientJournal.classify(pending,selected,state,pending.candidateState)
  }
 
+ /** Persist and open the inactive candidate for Room validation only; never select it here. */
+ internal fun materializePendingOwnershipDatabase(context:android.content.Context,acceptance:String,
+  wire:String,commitWire:String):String=DatabaseTransition.exclusive{
+  require(inspectPendingOwnershipRecovery(context,acceptance,wire,commitWire)==OwnershipRecipientJournal.SelectorState.STILL_PRIOR)
+  val root=context.noBackupFilesDir
+  val signingKey=identity.publicKey
+  val pending=OwnershipRecipientJournal.read(root,{message,signature->DeviceIdentity.verify(signingKey,message,signature)},
+   ::syncOwnershipDirectory)
+  require(HaderDatabase.selectedName(context)==pending.priorName)
+  val directory=requireNotNull(context.getDatabasePath(pending.candidateName).parentFile).canonicalFile
+  OwnershipRecipientCandidateStore.materialize(root,directory,pending.candidateName,::syncOwnershipDirectory,{bytes->
+   OwnershipSnapshotSanitizer.snapshotStateDigest(context,bytes,pending.groupId,signingKey)==pending.candidateState
+  }){target->
+   require(target.canonicalFile==directory.resolve(pending.candidateName))
+   require(OwnershipSnapshotSanitizer.namedRecoveryDigest(context,pending.candidateName,pending.groupId,signingKey)==pending.candidateState)
+   val candidate=HaderDatabase.openNamed(context,pending.candidateName)
+   try{
+    candidate.runInTransaction(java.util.concurrent.Callable{
+     val actor=requireNotNull(candidate.dao().localUser(signingKey))
+     val binding=requireNotNull(candidate.dao().binding(actor.id))
+     val proof=requireNotNull(OwnershipAcceptance.parse(acceptance))
+     require(actor.id==pending.recipientId&&actor.groupId==pending.groupId&&actor.active&&actor.role==Rules.OWNER&&
+      binding.active&&binding.publicKey==signingKey&&binding.revision==proof.revision)
+     require(OwnershipSnapshotSanitizer.liveStateDigest(candidate.openHelper.writableDatabase,pending.groupId,signingKey)==pending.candidateState)
+    })
+   }finally{candidate.close()}
+   require(OwnershipSnapshotSanitizer.namedRecoveryDigest(context,pending.candidateName,pending.groupId,signingKey)==pending.candidateState)
+  }
+  require(HaderDatabase.selectedName(context)==pending.priorName)
+  pending.candidateName
+ }
+
  private fun verifyIncomingOwnershipActivation(context:android.content.Context,acceptance:String,wire:String,
   rehearse:Boolean,commitWire:String?=null,
   review:(ByteArray,OwnershipSnapshotSanitizer.Recipient,OwnershipAcceptance.Proof)->Unit={_,_,_->}):String{

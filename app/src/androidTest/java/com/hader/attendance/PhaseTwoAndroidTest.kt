@@ -254,6 +254,7 @@ class PhaseTwoAndroidTest {
   val recipientDb=HaderDatabase.openNamed(stagingContext,recipientName)
   val alias="hader.qa."+java.util.UUID.randomUUID()
   testAliases.add(alias)
+  var namedCandidate:String?=null
   try{
    val owner=Administration(source,key)
    val actor=owner.createGroup("Synthetic group","Synthetic owner")
@@ -337,7 +338,12 @@ class PhaseTwoAndroidTest {
    assertEquals(offer.id,recovered.stageCommittedOwnershipRecipient(stagingContext,receipt,originalAuthorization,committed))
    assertEquals(OwnershipRecipientJournal.SelectorState.STILL_PRIOR,
     recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed))
+   val candidateName=recovered.materializePendingOwnershipDatabase(stagingContext,receipt,originalAuthorization,committed)
+   namedCandidate=candidateName
+   assertEquals(candidateName,recovered.materializePendingOwnershipDatabase(stagingContext,receipt,originalAuthorization,committed))
+   assertTrue(context.getDatabasePath(candidateName).isFile)
    assertEquals(recipientName,HaderDatabase.selectedName(stagingContext))
+   assertEquals(Rules.DEPUTY,recovered.actor()?.role)
    recipientDb.dao().audit(AuditLog("synthetic-recipient-only",deputy.id,"LOCAL_SYNTHETIC_REVIEW",deputy.id,"",issuedAt))
    assertThrows(IllegalArgumentException::class.java){
     recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed)
@@ -409,6 +415,7 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
   }finally{
+   namedCandidate?.let{context.deleteDatabase(it)}
    recipientDb.close();source.close();context.deleteDatabase(recipientName);context.deleteDatabase(name);context.deleteSharedPreferences(selectorPrefs);storage.deleteRecursively()
   }
  }

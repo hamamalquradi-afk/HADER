@@ -6,6 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -30,6 +31,29 @@ class OwnershipRecipientCandidateStoreTest{
    OwnershipRecipientCandidateStore.persist(root,other,{}){it.contentEquals(other)}
   }
   assertArrayEquals(original,File(root,"ownership-recipient-candidate.db").readBytes())
+ }
+
+ @Test fun materializesOnlyExactInactiveFileAndWillNotOverwrite(){
+  val root=temp.newFolder()
+  val destination=temp.newFolder()
+  val original=snapshot(1)
+  val name="hader-restored-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.db"
+  val target=File(destination,name)
+  OwnershipRecipientCandidateStore.persist(root,original,{}){it.contentEquals(original)}
+  fun materialize()=OwnershipRecipientCandidateStore.materialize(root,destination,name,{}, {it.contentEquals(original)}){
+   require(it.readBytes().contentEquals(original))
+  }
+  File(target.path+"-wal").writeText("orphan")
+  assertThrows(IllegalArgumentException::class.java){materialize()}
+  assertEquals(false,target.exists())
+  Files.delete(File(target.path+"-wal").toPath())
+  materialize()
+  materialize()
+  assertArrayEquals(original,target.readBytes())
+  val different=snapshot(2)
+  target.writeBytes(different)
+  assertThrows(IllegalArgumentException::class.java){materialize()}
+  assertArrayEquals(different,target.readBytes())
  }
 
  @Test fun linkedCandidateCannotBeFollowedOrOverwritten(){
