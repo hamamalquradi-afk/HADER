@@ -159,6 +159,23 @@ class OwnershipFreezeStoreTest {
   assertEquals(successor,OwnershipActivation.parse(resume(),::verify))
  }
 
+ @Test fun discoverPreparationReturnsOnlyScopedSignedUnfrozenState(){
+  fun find(group:String="group",owner:String="owner")=
+   OwnershipFreezeStore.findPreparation(folder.root,group,owner,::verify)
+  assertNull(find())
+  prepare()
+  assertEquals(prepared(),find())
+  assertNull(find(group="other"))
+  assertThrows(IllegalArgumentException::class.java){find(owner="unrelated")}
+  val wire=activation().readText()
+  activation().writeText("invalid")
+  assertThrows(IllegalArgumentException::class.java){find()}
+  activation().writeText(wire)
+  commit(prepared())
+  assertThrows(IllegalArgumentException::class.java){find()}
+  assertEquals(wire,resumeCommitted(prepared()).activationWire)
+ }
+
  @Test fun discardCannotEraseRecoveryAfterFreezeEvenIfMarkerIsCorrupt(){
   prepare()
   val scope=prepared()

@@ -174,6 +174,17 @@ internal object OwnershipFreezeStore {
   require(OwnershipActivation.parse(readWire(file,OwnershipActivation.MAX_WIRE),verify)==claim)
  }
 
+ /** Identify the sender's signed, unfrozen preparation without returning its activation token. */
+ @Synchronized fun findPreparation(root:File,groupId:String,ownerId:String,
+  verify:(String,String)->Boolean):Scope?{
+  requireNotFrozen(root,groupId)
+  val directory=File(root,"ownership-freezes")
+  if(attributes(activationFile(directory,groupId))==null)return null
+  val scope=activationScope(directory,groupId,verify)
+  require(scope.ownerId==ownerId){"سجل التجهيز لا يطابق المندوب الحالي"}
+  return scope
+ }
+
  /**
   * Remove only the exact, verified pre-freeze bytes. No marker is ever removed.
   * Caller must reauthorize the current owner and cancelled/stale transfer under DatabaseTransition and Room.

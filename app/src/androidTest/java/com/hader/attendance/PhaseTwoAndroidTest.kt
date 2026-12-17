@@ -308,12 +308,33 @@ class PhaseTwoAndroidTest {
    val request=receiver.proof(owner.challengeText(deputy.id)).split("|")
    receiver.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),
     request[0],owner.ownerFingerprint())
+   // Cancel an already-staged signed attempt. Only a valid new receipt may reclaim its slot.
+   val cancelledOffer=owner.pendingTransfer(deputy.id)
+   val cancelledAcceptance=receiver.signTransferAcceptance(cancelledOffer.signedOffer,prepareRecipient=true)
+   owner.verifyTransferAcceptance(cancelledAcceptance)
+   val cancelledEnvelope=owner.prepareOwnershipSnapshot(outgoingContext,cancelledAcceptance,actor.id)
+   val cancelledReceipt=receiver.stageOwnershipSnapshot(incomingContext,cancelledEnvelope,cancelledAcceptance)
+   owner.stageOwnershipActivation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   val activationFile=ownerRoot.walkTopDown().single{it.name.endsWith(".activation")}
+   val cancelledWire=activationFile.readText()
+   owner.cancelOwnershipTransfer(cancelledOffer.id)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   }
+   assertEquals(cancelledWire,activationFile.readText())
    val offer=owner.pendingTransfer(deputy.id)
    val acceptance=receiver.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
    owner.verifyTransferAcceptance(acceptance)
    val envelope=owner.prepareOwnershipSnapshot(outgoingContext,acceptance,actor.id)
    val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.stageOwnershipActivation(outgoingContext,acceptance,cancelledReceipt,actor.id)
+   }
+   assertEquals(cancelledWire,activationFile.readText())
    owner.stageOwnershipActivation(outgoingContext,acceptance,receipt,actor.id)
+   assertNotEquals(cancelledWire,activationFile.readText())
+   assertEquals("CANCELLED",source.dao().transfer(cancelledOffer.id)?.status)
+   OwnershipFreezeStore.requireNotFrozen(ownerRoot,actor.groupId)
    val issuedAt=offer.signedOffer.split("|")[5].toLong()
    assertTrue(prefs.edit().putString("active",priorName).commit())
    assertEquals(Rules.DEPUTY,receiver.actor()?.role)

@@ -1447,8 +1447,18 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   withVerifiedOwnershipReceipt(context,acceptance,receipt,expectedOwnerId){claim->
    val root=requireNotNull(db.ownershipFreezeRoot){"تعذّر تحديد مساحة تجهيز نقل الملكية"}
    require(root.canonicalFile==context.noBackupFilesDir.canonicalFile){"مساحة النقل لا تطابق قاعدة البيانات الحالية"}
-   OwnershipFreezeStore.prepareActivation(root,claim,identity::sign,
-    {message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)},::syncOwnershipDirectory)
+   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)}
+   val previous=OwnershipFreezeStore.findPreparation(root,claim.groupId,claim.ownerId,verify)
+   if(previous!=null&&previous.transferId!=claim.transferId){
+    // The current receipt was verified first. Reclaim only an exact, cancelled preparation
+    // from this same group and sender. A frozen or now-replaced record is never removed.
+    val cancelled=requireNotNull(d.transfer(previous.transferId))
+    require(cancelled.groupId==claim.groupId&&cancelled.status=="CANCELLED"){
+     "يوجد تجهيز نقل آخر؛ ألغِ عرضه قبل تجهيز نقل جديد"
+    }
+    OwnershipFreezeStore.discardPrepared(root,previous,verify,::syncOwnershipDirectory)
+   }
+   OwnershipFreezeStore.prepareActivation(root,claim,identity::sign,verify,::syncOwnershipDirectory)
   }
  }
 
