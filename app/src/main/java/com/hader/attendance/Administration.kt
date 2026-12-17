@@ -1521,6 +1521,17 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }
  }
 
+ /** Returns only the durable signed commitment, including on an exact retry. */
+ internal fun finalizeOwnershipSenderFile(context:android.content.Context,acceptance:String,receipt:String,
+  expectedOwnerId:String):ByteArray=
+  OwnershipFinalizationFile.encode(finalizeOwnershipSender(context,acceptance,receipt,expectedOwnerId))
+
+ internal fun stageCommittedOwnershipFile(context:android.content.Context,acceptance:String,input:java.io.InputStream,
+  expectedRecipientId:String):String{
+  val document=OwnershipFinalizationFile.read(input)
+  return stageCommittedOwnershipRecipient(context,acceptance,document.activationWire,document.commitWire,expectedRecipientId)
+ }
+
  /** A read-only check: it never installs this database or acknowledges durable receipt. */
  private fun ownershipSnapshotRecipient(proof:OwnershipAcceptance.Proof,acceptance:String):OwnershipSnapshotSanitizer.Recipient{
   require(proof.recipientKey==identity.encryptionKey){"ملف التجهيز ليس لهذا الجهاز"}
@@ -1603,8 +1614,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   * Prepare a restartable recipient checkpoint after the old owner's authenticated commitment.
   * The active selector is never changed here, and the private bytes are not exported.
   */
- internal fun stageCommittedOwnershipRecipient(context:android.content.Context,acceptance:String,wire:String,commitWire:String):String=
+ internal fun stageCommittedOwnershipRecipient(context:android.content.Context,acceptance:String,wire:String,commitWire:String,
+  expectedRecipientId:String?=null):String=
   verifyIncomingOwnershipActivation(context,acceptance,wire,rehearse=false,commitWire=commitWire){incoming,scope,proof->
+   require(expectedRecipientId==null||scope.userId==expectedRecipientId){"تغير حساب النائب؛ أعد اختيار ملف التأكيد"}
    val root=requireNotNull(db.ownershipFreezeRoot)
    require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
    val claim=OwnershipActivation.parse(wire){message,signature->DeviceIdentity.verify(scope.ownerKey,message,signature)}

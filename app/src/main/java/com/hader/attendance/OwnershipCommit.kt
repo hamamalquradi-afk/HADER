@@ -5,7 +5,7 @@ import java.util.Base64
 /** Finalization attestation, deliberately separate from the prepared activation. */
 internal object OwnershipCommit {
  private const val TYPE="HADER-OWNERSHIP-COMMITTED-v1"
- private const val LIMIT=768
+ internal const val MAX_WIRE=768
  private const val SIGNATURE_LIMIT=512
 
  /** Caller must only release the resulting attestation after the matching sender freeze is durable. */
@@ -18,7 +18,7 @@ internal object OwnershipCommit {
 
  /** The caller still verifies the original signed offer at this time and verifies local scope. */
  fun verify(wire:String,activationWire:String,now:Long,verifier:(String,String)->Boolean):Long{
-  require(wire.length in 1..LIMIT)
+  require(wire.length in 1..MAX_WIRE)
   val fields=wire.split('|')
   require(fields.size==4&&fields[0]==TYPE)
   val committedAt=requireNotNull(fields[2].toLongOrNull())

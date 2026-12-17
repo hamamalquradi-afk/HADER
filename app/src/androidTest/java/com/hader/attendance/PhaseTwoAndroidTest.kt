@@ -368,7 +368,8 @@ class PhaseTwoAndroidTest {
     owner.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
    }
    assertEquals(Rules.OWNER,owner.actor()?.role)
-   val committed=owner.finalizeOwnershipSender(outgoingContext,acceptance,receipt,actor.id)
+   val finalization=owner.finalizeOwnershipSenderFile(outgoingContext,acceptance,receipt,actor.id)
+   val committed=OwnershipFinalizationFile.read(finalization.inputStream())
    val wire=committed.activationWire
    val late=java.time.Clock.fixed(java.time.Instant.ofEpochMilli(issuedAt+86_400_001L),java.time.ZoneOffset.UTC)
    val reopenedSenderDb=HaderDatabase.openNamed(outgoingContext,outgoingName)
@@ -386,7 +387,14 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     receiver.stageCommittedOwnershipRecipient(incomingContext,acceptance,wire,committed.commitWire+"x")
    }
-   assertEquals(offer.id,receiver.stageCommittedOwnershipRecipient(incomingContext,acceptance,wire,committed.commitWire))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),actor.id)
+   }
+   val changed=OwnershipFinalizationFile.encode(committed.copy(commitWire=committed.commitWire+"x"))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,changed.inputStream(),deputy.id)
+   }
+   assertEquals(offer.id,receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id))
    val verifyNew:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(recipient.publicKey,msg,sig)}
    val pending=OwnershipRecipientJournal.read(recipientRoot,verifyNew,sync)
    publishedName=pending.candidateName
