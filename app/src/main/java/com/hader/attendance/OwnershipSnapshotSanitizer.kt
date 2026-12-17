@@ -81,29 +81,32 @@ internal object OwnershipSnapshotSanitizer {
  private fun rehearseTransition(db:SQLiteDatabase,recipient:Recipient,claim:OwnershipActivation.Claim){
   db.setForeignKeyConstraintsEnabled(true)
   db.beginTransaction()
-  try{
-   db.rawQuery("SELECT name FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{require(!it.moveToFirst())}
-   require(claim.groupId==recipient.groupId&&claim.successorId==recipient.userId&&claim.transferId==recipient.transferId)
-   changeOne(db,"UPDATE DeviceBindings SET active=0 WHERE userId=? AND publicKey=? AND active=1",
-    claim.ownerId,recipient.ownerKey)
-   changeOne(db,"UPDATE Users SET role='DEPUTY',active=0 WHERE id=? AND groupId=? AND active=1 AND role='OWNER'",
-    claim.ownerId,recipient.groupId)
-   changeOne(db,"UPDATE Users SET role='OWNER' WHERE id=? AND groupId=? AND active=1 AND role='DEPUTY' AND publicKey=?",
-    recipient.userId,recipient.groupId,recipient.signingKey)
-   changeOne(db,"UPDATE StudyGroups SET ownerKey=? WHERE id=? AND ownerKey=?",
-    recipient.signingKey,recipient.groupId,recipient.ownerKey)
-   changeOne(db,"UPDATE OwnershipTransfers SET status='COMPLETED' WHERE id=? AND groupId=? AND candidateId=? AND status='ACCEPTED_PENDING_HANDOVER'",
-    recipient.transferId,recipient.groupId,recipient.userId)
-   db.execSQL("UPDATE OwnershipTransfers SET status='CANCELLED' WHERE groupId=? AND status='PENDING'",arrayOf(recipient.groupId))
-   requireScope(db,recipient.groupId,recipient.signingKey)
-   db.rawQuery("""SELECT u.id,b.publicKey,b.revision,b.active FROM Users u
-    LEFT JOIN DeviceBindings b ON b.userId=u.id WHERE u.groupId=? AND u.role='OWNER'""",arrayOf(recipient.groupId)).use{
-    require(it.moveToFirst()&&it.getString(0)==recipient.userId&&it.getString(1)==recipient.signingKey&&
-     it.getLong(2)==recipient.revision&&it.getInt(3)==1&&!it.moveToNext()){"تعذّر إثبات المندوب الوحيد"}
-   }
-  }finally{db.endTransaction()}
+  try{applyTransition(db,recipient,claim)}finally{db.endTransaction()}
   requireScope(db,recipient.groupId,recipient.ownerKey)
   require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==claim.stateDigest){"لم تُسترجع حالة النسخة بعد المحاكاة"}
+ }
+
+ private fun applyTransition(db:SQLiteDatabase,recipient:Recipient,claim:OwnershipActivation.Claim){
+  check(db.inTransaction())
+  db.rawQuery("SELECT name FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{require(!it.moveToFirst())}
+  require(claim.groupId==recipient.groupId&&claim.successorId==recipient.userId&&claim.transferId==recipient.transferId)
+  changeOne(db,"UPDATE DeviceBindings SET active=0 WHERE userId=? AND publicKey=? AND active=1",
+   claim.ownerId,recipient.ownerKey)
+  changeOne(db,"UPDATE Users SET role='DEPUTY',active=0 WHERE id=? AND groupId=? AND active=1 AND role='OWNER'",
+   claim.ownerId,recipient.groupId)
+  changeOne(db,"UPDATE Users SET role='OWNER' WHERE id=? AND groupId=? AND active=1 AND role='DEPUTY' AND publicKey=?",
+   recipient.userId,recipient.groupId,recipient.signingKey)
+  changeOne(db,"UPDATE StudyGroups SET ownerKey=? WHERE id=? AND ownerKey=?",
+   recipient.signingKey,recipient.groupId,recipient.ownerKey)
+  changeOne(db,"UPDATE OwnershipTransfers SET status='COMPLETED' WHERE id=? AND groupId=? AND candidateId=? AND status='ACCEPTED_PENDING_HANDOVER'",
+   recipient.transferId,recipient.groupId,recipient.userId)
+  db.execSQL("UPDATE OwnershipTransfers SET status='CANCELLED' WHERE groupId=? AND status='PENDING'",arrayOf(recipient.groupId))
+  requireScope(db,recipient.groupId,recipient.signingKey)
+  db.rawQuery("""SELECT u.id,b.publicKey,b.revision,b.active FROM Users u
+   LEFT JOIN DeviceBindings b ON b.userId=u.id WHERE u.groupId=? AND u.role='OWNER'""",arrayOf(recipient.groupId)).use{
+   require(it.moveToFirst()&&it.getString(0)==recipient.userId&&it.getString(1)==recipient.signingKey&&
+    it.getLong(2)==recipient.revision&&it.getInt(3)==1&&!it.moveToNext()){"تعذّر إثبات المندوب الوحيد"}
+  }
  }
 
  private fun changeOne(db:SQLiteDatabase,sql:String,vararg args:String){
@@ -128,30 +131,82 @@ internal object OwnershipSnapshotSanitizer {
  internal fun rehearseEnrollmentRetention(context:Context,incoming:ByteArray,retained:ByteArray,
   recipient:Recipient):List<String> =compareRetention(context,incoming,retained,recipient.groupId,recipient.ownerKey,recipient)
 
+ /** Unselected disposable result; caller owns the returned bytes and must clear them when done. */
+ internal data class RecipientCandidate(val bytes:ByteArray,val stateDigest:String)
+
+ /**
+  * Materialize only a private candidate from an authenticated source and genuine retained snapshot.
+  * Nothing is written to the live database path or selector; an unknown retention conflict aborts.
+  */
+ internal fun prepareRecipientCandidate(context:Context,incoming:ByteArray,retained:ByteArray,
+  recipient:Recipient,claim:OwnershipActivation.Claim):RecipientCandidate=
+  withRetentionCopies(context,incoming,retained,recipient.groupId,recipient.ownerKey){candidate,local->
+   val after=SQLiteDatabase.openDatabase(candidate.path,null,
+    SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+    requireScope(db,recipient.groupId,recipient.ownerKey)
+    require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==claim.stateDigest){
+     "بيانات النسخة المستلمة لا تطابق تفويض النقل"
+    }
+    db.rawQuery("PRAGMA journal_mode=DELETE",null).use{
+     require(it.moveToFirst()&&it.getString(0).equals("delete",ignoreCase=true))
+    }
+    db.setForeignKeyConstraintsEnabled(true)
+    db.execSQL("ATTACH DATABASE ? AS retained",arrayOf(local.path))
+    db.beginTransaction()
+    try{
+     val differences=reconcileEnrollmentAudit(db,recipient)
+     require(differences.isEmpty()){"توجد بيانات محلية لا يمكن نقلها بأمان: ${differences.joinToString()}"}
+     applyTransition(db,recipient,claim)
+     db.setTransactionSuccessful()
+    }finally{db.endTransaction()}
+    db.execSQL("DETACH DATABASE retained")
+    val state=OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}
+    db.execSQL("VACUUM")
+    db.rawQuery("PRAGMA freelist_count",null).use{require(it.moveToFirst()&&it.getLong(0)==0L)}
+    requireScope(db,recipient.groupId,recipient.signingKey)
+    require(OwnershipSourceState.digest(groupTables){db.rawQuery(it,null)}==state)
+    state
+   }
+   require(!File(candidate.path+"-wal").exists()&&!File(candidate.path+"-journal").exists())
+   require(candidate.length() in 1..OwnershipSnapshotWire.MAX_SNAPSHOT.toLong())
+   val bytes=candidate.readBytes()
+   if(!SqliteSnapshotHeader.isComplete(bytes)){
+    bytes.fill(0)
+    error("ملف نقل الملكية الناتج غير مكتمل")
+   }
+   RecipientCandidate(bytes,after)
+  }
+
  private fun compareRetention(context:Context,incoming:ByteArray,retained:ByteArray,groupId:String,ownerKey:String,
-  enrollment:Recipient?):List<String> =withPrivateSnapshot(context,incoming){candidate->
+  enrollment:Recipient?):List<String> =withRetentionCopies(context,incoming,retained,groupId,ownerKey){candidate,local->
+   val mode=if(enrollment==null)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE
+   SQLiteDatabase.openDatabase(candidate.path,null,mode or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+    requireScope(db,groupId,ownerKey)
+    if(enrollment!=null)db.setForeignKeyConstraintsEnabled(true)
+    db.execSQL("ATTACH DATABASE ? AS retained",arrayOf(local.path))
+    if(enrollment==null)OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
+    else{
+     db.beginTransaction()
+     try{reconcileEnrollmentAudit(db,enrollment)}finally{db.endTransaction()}
+    }
+   }
+  }
+
+ private fun <T> withRetentionCopies(context:Context,incoming:ByteArray,retained:ByteArray,groupId:String,
+  ownerKey:String,action:(File,File)->T):T=withPrivateSnapshot(context,incoming){candidate->
    require(retained.size in 1..OwnershipSnapshotWire.MAX_SNAPSHOT&&SqliteSnapshotHeader.isComplete(retained))
    val local=File.createTempFile("hader-ownership-",".db",requireNotNull(candidate.parentFile))
    try{
     local.outputStream().use{it.write(retained)}
-    val mode=if(enrollment==null)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE
-    SQLiteDatabase.openDatabase(candidate.path,null,mode or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
-     requireScope(db,groupId,ownerKey)
-     // Open separately first so a wrong-group or invalid local source never enters the comparison.
-     SQLiteDatabase.openDatabase(local.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{
-      requireScope(it,groupId,ownerKey)
-     }
-     if(enrollment!=null)db.setForeignKeyConstraintsEnabled(true)
-     db.execSQL("ATTACH DATABASE ? AS retained",arrayOf(local.path))
-     if(enrollment==null)OwnershipRetention.differingTables(groupTables){db.rawQuery(it,null)}
-     else rehearseEnrollmentAudit(db,enrollment)
+    SQLiteDatabase.openDatabase(local.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{
+     requireScope(it,groupId,ownerKey)
     }
+    action(candidate,local)
    }finally{SQLiteDatabase.deleteDatabase(local)}
   }
 
- private fun rehearseEnrollmentAudit(db:SQLiteDatabase,recipient:Recipient):List<String>{
-  db.beginTransaction()
-  try{
+ private fun reconcileEnrollmentAudit(db:SQLiteDatabase,recipient:Recipient):List<String>{
+   check(db.inTransaction())
    for(schema in listOf("main","retained")){
     db.rawQuery("SELECT name FROM $schema.sqlite_master WHERE type IN ('trigger','view') LIMIT 1",null).use{
      require(!it.moveToFirst())
@@ -173,7 +228,6 @@ internal object OwnershipSnapshotSanitizer {
    db.execSQL(OwnershipRetention.appendEnrollmentAudit,id)
    requireScope(db,recipient.groupId,recipient.ownerKey)
    return OwnershipRetention.differingEnrollmentTables(groupTables,recipient.groupId,recipient.userId){sql,args->db.rawQuery(sql,args)}
-  }finally{db.endTransaction()}
  }
 
  private val recipientQuery="""

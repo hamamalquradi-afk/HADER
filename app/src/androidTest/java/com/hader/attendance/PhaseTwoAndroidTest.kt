@@ -355,6 +355,23 @@ class PhaseTwoAndroidTest {
     assertEquals(sealedState,liveDigest())
     assertTrue(OwnershipSnapshotSanitizer.retentionDifferences(stagingContext,prepared,prepared,
      actor.groupId,key.publicKey).isEmpty())
+    val candidateScope=OwnershipSnapshotSanitizer.Recipient(actor.groupId,key.publicKey,deputy.id,
+     recipient.publicKey,claim.revision,offer.id,claim.acceptanceDigest)
+    val candidate=OwnershipSnapshotSanitizer.prepareRecipientCandidate(stagingContext,prepared,prepared,candidateScope,claim)
+    try{
+     assertNotEquals(sealedState,candidate.stateDigest)
+     assertEquals(candidate.stateDigest,OwnershipSnapshotSanitizer.snapshotStateDigest(stagingContext,candidate.bytes,
+      actor.groupId,recipient.publicKey))
+     assertEquals(sealedState,OwnershipSnapshotSanitizer.snapshotStateDigest(stagingContext,prepared,actor.groupId,key.publicKey))
+     assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+     assertEquals(Rules.OWNER,owner.actor()?.role)
+    }finally{candidate.bytes.fill(0)}
+    val retainedWithConflict=DatabaseBackup.snapshot(stagingContext,recipientDb){}
+    try{
+     assertThrows(IllegalArgumentException::class.java){
+      OwnershipSnapshotSanitizer.prepareRecipientCandidate(stagingContext,prepared,retainedWithConflict,candidateScope,claim)
+     }
+    }finally{retainedWithConflict.fill(0)}
     val originalStudent=owner.students().single()
     // Change the data without adding an audit row: count/audit shortcuts would miss this.
     source.dao().updateStudent(originalStudent.copy(name="طالب تغير اسمه بعد التجهيز"))
