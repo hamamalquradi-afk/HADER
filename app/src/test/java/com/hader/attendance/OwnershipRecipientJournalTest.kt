@@ -132,6 +132,48 @@ class OwnershipRecipientJournalTest{
   rejects<IllegalStateException>{OwnershipRecipientJournal.requireOrdinarySelection(root,tx.priorName,::verify){}}
  }
 
+ @Test fun restoreIntentRequiresSettlementAndExactSuccessorScope(){
+  val root=temp.newFolder()
+  val j=OwnershipRecipientJournal
+  val target=tx.candidateName.replace("aaaa","dddd")
+  val intent=OwnershipRecipientJournal.RestoreIntent(target,tx.groupId,tx.recipientId,tx.recipientKeyDigest,"a".repeat(64))
+  j.persist(root,tx,::sign,::verify){}
+  rejects<IllegalStateException>{j.stageRestore(root,tx,intent,::sign,::verify){}}
+  j.settle(root,tx,tx.candidateName,tx.candidateState,tx.candidateState,::sign,::verify){}
+  listOf(intent.copy(ownerId=tx.previousOwnerId),intent.copy(groupId="other"),intent.copy(ownerKeyDigest="9".repeat(64)),
+   intent.copy(targetName=tx.candidateName)).forEach{bad->
+   rejects<IllegalArgumentException>{j.stageRestore(root,tx,bad,::sign,::verify){}}
+  }
+  var syncs=0
+  rejects<IOException>{j.stageRestore(root,tx,intent,::sign,::verify){if(++syncs==2)throw IOException("sync")}}
+  j.stageRestore(root,tx,intent,{error("must reuse existing intent")},::verify){}
+  rejects<IllegalArgumentException>{j.stageRestore(root,tx,intent.copy(stateDigest="b".repeat(64)),
+   {error("must not overwrite intent")},::verify){}}
+  j.verifyRestore(root,tx,intent,::verify){}
+  j.requireOrdinarySelection(root,tx.candidateName,::verify){}
+  rejects<IllegalStateException>{j.requireOrdinarySelection(root,target,::verify){}}
+ }
+
+ @Test fun restoreIntentRejectsCrossSlotCopiesAndLinkedRecords(){
+  val root=temp.newFolder()
+  val j=OwnershipRecipientJournal
+  val target=tx.candidateName.replace("aaaa","dddd")
+  val other=target.replace("dddd","ffff")
+  val intent=OwnershipRecipientJournal.RestoreIntent(target,tx.groupId,tx.recipientId,tx.recipientKeyDigest,"a".repeat(64))
+  j.persist(root,tx,::sign,::verify){}
+  j.settle(root,tx,tx.candidateName,tx.candidateState,tx.candidateState,::sign,::verify){}
+  j.stageRestore(root,tx,intent,::sign,::verify){}
+  val record=File(root,"ownership-recipient-restore-$target")
+  val otherRecord=File(root,"ownership-recipient-restore-$other")
+  Files.copy(record.toPath(),otherRecord.toPath())
+  rejects<IllegalArgumentException>{j.verifyRestore(root,tx,intent.copy(targetName=other),::verify){}}
+  Files.delete(otherRecord.toPath())
+  Files.createSymbolicLink(otherRecord.toPath(),record.toPath())
+  rejects<IllegalArgumentException>{j.stageRestore(root,tx,intent.copy(targetName=other),
+   {error("must not overwrite linked entry")},::verify){}}
+  j.verifyRestore(root,tx,intent,::verify){}
+ }
+
  private fun sign(value:String):String=signWith(value,key)
 
  private fun signWith(value:String,signingKey:java.security.KeyPair):String=Signature.getInstance("SHA256withECDSA").run{

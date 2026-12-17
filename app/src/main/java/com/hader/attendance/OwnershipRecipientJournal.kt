@@ -122,6 +122,48 @@ internal object OwnershipRecipientJournal {
   check(selectedName==pending.candidateName){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
  }
 
+ /**
+  * Authorize one exact, newly staged backup after authenticating the terminal handover.
+  * The caller must verify the signed backup and obtain owner, group, key and state from the
+  * actual candidate. This intent alone neither authorizes ordinary access nor changes selection.
+  */
+ data class RestoreIntent(val targetName:String,val groupId:String,val ownerId:String,
+  val ownerKeyDigest:String,val stateDigest:String)
+
+ @Synchronized fun stageRestore(root:File,expected:Pending,intent:RestoreIntent,
+  sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val message=restoreMessage(expected,intent)
+  requireTerminal(root,expected,verify,syncDirectory)
+  writeRecord(restoreFile(root,intent.targetName),message,sign,verify)
+  verifyRestore(root,expected,intent,verify,syncDirectory)
+ }
+
+ /** Interrupted callers may reuse an exact signed intent, never sign over an existing slot. */
+ @Synchronized fun verifyRestore(root:File,expected:Pending,intent:RestoreIntent,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val message=restoreMessage(expected,intent)
+  requireTerminal(root,expected,verify,syncDirectory)
+  require(readMessage(restoreFile(root,intent.targetName),verify)==message){"سجل الاستعادة لا يطابق النسخة"}
+ }
+
+ private fun requireTerminal(root:File,expected:Pending,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  resume(root,expected,verify,syncDirectory)
+  check(attributes(settlement(root))!=null){"لم يكتمل نقل الملكية"}
+  require(readMessage(settlement(root),verify)==settlementMessage(expected))
+ }
+
+ private fun restoreMessage(expected:Pending,intent:RestoreIntent):String{
+  ActiveDatabaseSelection.requireRestored(intent.targetName){true}
+  require(intent.targetName!=expected.priorName&&intent.targetName!=expected.candidateName)
+  require(intent.groupId==expected.groupId&&intent.ownerId==expected.recipientId&&
+   intent.ownerKeyDigest==expected.recipientKeyDigest&&hash.matches(intent.stateDigest))
+  val lineage=OwnershipSnapshotReceipt.digest(expected.message().toByteArray(Charsets.US_ASCII))
+  return listOf("HADER-OWNERSHIP-RECIPIENT-RESTORE-v1",lineage,intent.targetName,intent.groupId,
+   intent.ownerId,intent.ownerKeyDigest,intent.stateDigest).joinToString("|")
+ }
+
+ private fun restoreFile(root:File,name:String)=File(requireNotNull(journal(root).parentFile),"ownership-recipient-restore-$name")
+
  /** Avoid loading the device key during ordinary startup when no handover exists. */
  @Synchronized fun hasState(root:File):Boolean=
   attributes(journal(root))!=null||attributes(settlement(root))!=null
