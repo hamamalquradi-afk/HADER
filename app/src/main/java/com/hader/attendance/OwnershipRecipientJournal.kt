@@ -128,12 +128,14 @@ internal object OwnershipRecipientJournal {
   * actual candidate. This intent alone neither authorizes ordinary access nor changes selection.
   */
  data class RestoreIntent(val targetName:String,val groupId:String,val ownerId:String,
-  val ownerKeyDigest:String,val stateDigest:String)
+  val ownerKeyDigest:String,val stateDigest:String,val priorGeneration:Long=0)
 
  @Synchronized fun stageRestore(root:File,expected:Pending,intent:RestoreIntent,
   sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
   val message=restoreMessage(expected,intent)
   requireTerminal(root,expected,verify,syncDirectory)
+  val head=readRestoreHead(root,expected,verify,syncDirectory)
+  check(intent.priorGeneration==head.generation&&intent.targetName!=head.name)
   writeRecord(restoreFile(root,intent.targetName),message,sign,verify)
   verifyRestore(root,expected,intent,verify,syncDirectory)
  }
@@ -156,13 +158,56 @@ internal object OwnershipRecipientJournal {
   ActiveDatabaseSelection.requireRestored(intent.targetName){true}
   require(intent.targetName!=expected.priorName&&intent.targetName!=expected.candidateName)
   require(intent.groupId==expected.groupId&&intent.ownerId==expected.recipientId&&
-   intent.ownerKeyDigest==expected.recipientKeyDigest&&hash.matches(intent.stateDigest))
+   intent.ownerKeyDigest==expected.recipientKeyDigest&&hash.matches(intent.stateDigest)&&intent.priorGeneration>=0)
   val lineage=OwnershipSnapshotReceipt.digest(expected.message().toByteArray(Charsets.US_ASCII))
   return listOf("HADER-OWNERSHIP-RECIPIENT-RESTORE-v1",lineage,intent.targetName,intent.groupId,
-   intent.ownerId,intent.ownerKeyDigest,intent.stateDigest).joinToString("|")
+   intent.ownerId,intent.ownerKeyDigest,intent.stateDigest,intent.priorGeneration).joinToString("|")
  }
 
  private fun restoreFile(root:File,name:String)=File(requireNotNull(journal(root).parentFile),"ownership-recipient-restore-$name")
+
+ /** An intent is not a selection. Only this authenticated, atomically advanced head can select a restore. */
+ data class RestoreHead(val generation:Long,val name:String,val stateDigest:String)
+
+ @Synchronized fun readRestoreHead(root:File,expected:Pending,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit):RestoreHead{
+  requireTerminal(root,expected,verify,syncDirectory)
+  val file=restoreHead(root)
+  if(attributes(file)==null)return RestoreHead(0,expected.candidateName,expected.candidateState)
+  val message=readMessage(file,verify)
+  val fields=message.split('|')
+  require(fields.size==5)
+  val result=RestoreHead(fields[2].toLong(),fields[3],fields[4])
+  require(result.generation>0&&restoreHeadMessage(expected,result)==message)
+  verifyRestore(root,expected,RestoreIntent(result.name,expected.groupId,expected.recipientId,
+   expected.recipientKeyDigest,result.stateDigest,result.generation-1),verify,syncDirectory)
+  return result
+ }
+
+ /**
+  * Caller holds DatabaseTransition and has made the exact candidate durable. The old head is
+  * unchanged until the atomic rename. Never delete a target after an uncertain publication.
+  */
+ @Synchronized fun advanceRestoreHead(root:File,expected:Pending,previous:RestoreHead,intent:RestoreIntent,
+  inspect:()->RestoreIntent,sign:(String)->String,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit):RestoreHead{
+  check(previous.generation in 0 until Long.MAX_VALUE&&previous.name!=intent.targetName&&intent.priorGeneration==previous.generation)
+  val current=readRestoreHead(root,expected,verify,syncDirectory)
+  val next=RestoreHead(previous.generation+1,intent.targetName,intent.stateDigest)
+  if(current==next)return current // Exact retry after publication; legitimate data may since have changed.
+  check(current==previous){"تغيّرت قاعدة البيانات قبل اعتماد الاستعادة"}
+  verifyRestore(root,expected,intent,verify,syncDirectory)
+  require(inspect()==intent){"تغيرت النسخة قبل اعتماد الاستعادة"}
+  writeRecord(restoreHead(root),restoreHeadMessage(expected,next),sign,verify,replace=true)
+  return readRestoreHead(root,expected,verify,syncDirectory).also{check(it==next)}
+ }
+
+ private fun restoreHead(root:File)=File(requireNotNull(journal(root).parentFile),"ownership-recipient-restore-head")
+
+ private fun restoreHeadMessage(expected:Pending,head:RestoreHead):String{
+  val lineage=OwnershipSnapshotReceipt.digest(expected.message().toByteArray(Charsets.US_ASCII))
+  return listOf("HADER-OWNERSHIP-RECIPIENT-RESTORE-HEAD-v1",lineage,head.generation,head.name,head.stateDigest).joinToString("|")
+ }
 
  /** Avoid loading the device key during ordinary startup when no handover exists. */
  @Synchronized fun hasState(root:File):Boolean=
@@ -187,8 +232,8 @@ internal object OwnershipRecipientJournal {
  private fun settlementMessage(pending:Pending):String=
   "HADER-OWNERSHIP-RECIPIENT-SETTLED-v1|"+OwnershipSnapshotReceipt.digest(pending.message().toByteArray(Charsets.US_ASCII))
 
- private fun writeRecord(destination:File,message:String,sign:(String)->String,verify:(String,String)->Boolean){
-  if(attributes(destination)==null){
+ private fun writeRecord(destination:File,message:String,sign:(String)->String,verify:(String,String)->Boolean,replace:Boolean=false){
+  if(replace||attributes(destination)==null){
    val signature=sign(message)
    require(validSignature(signature)&&verify(message,signature))
    val bytes="$message|$signature".toByteArray(Charsets.US_ASCII)
@@ -200,8 +245,11 @@ internal object OwnershipRecipientJournal {
      while(buffer.hasRemaining())check(channel.write(buffer)>0)
      channel.force(true)
     }
-    check(attributes(destination)==null)
-    Files.move(temp,destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
+    if(replace)Files.move(temp,destination.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
+    else{
+     check(attributes(destination)==null)
+     Files.move(temp,destination.toPath(),StandardCopyOption.ATOMIC_MOVE)
+    }
    }finally{Files.deleteIfExists(temp)}
   }
  }

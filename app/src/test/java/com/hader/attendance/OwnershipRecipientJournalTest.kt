@@ -145,7 +145,7 @@ class OwnershipRecipientJournalTest{
    rejects<IllegalArgumentException>{j.stageRestore(root,tx,bad,::sign,::verify){}}
   }
   var syncs=0
-  rejects<IOException>{j.stageRestore(root,tx,intent,::sign,::verify){if(++syncs==2)throw IOException("sync")}}
+  rejects<IOException>{j.stageRestore(root,tx,intent,::sign,::verify){if(++syncs==3)throw IOException("sync")}}
   j.stageRestore(root,tx,intent,{error("must reuse existing intent")},::verify){}
   rejects<IllegalArgumentException>{j.stageRestore(root,tx,intent.copy(stateDigest="b".repeat(64)),
    {error("must not overwrite intent")},::verify){}}
@@ -172,6 +172,38 @@ class OwnershipRecipientJournalTest{
   rejects<IllegalArgumentException>{j.stageRestore(root,tx,intent.copy(targetName=other),
    {error("must not overwrite linked entry")},::verify){}}
   j.verifyRestore(root,tx,intent,::verify){}
+ }
+
+ @Test fun restoreHeadChecksCandidateAndRejectsStaleAdvances(){
+  val root=temp.newFolder()
+  val j=OwnershipRecipientJournal
+  val first=tx.candidateName.replace("aaaa","dddd")
+  val second=tx.candidateName.replace("aaaa","eeee")
+  val intent=OwnershipRecipientJournal.RestoreIntent(first,tx.groupId,tx.recipientId,tx.recipientKeyDigest,"a".repeat(64))
+  j.persist(root,tx,::sign,::verify){}
+  j.settle(root,tx,tx.candidateName,tx.candidateState,tx.candidateState,::sign,::verify){}
+  val original=j.readRestoreHead(root,tx,::verify){}
+  j.stageRestore(root,tx,intent,::sign,::verify){}
+  assertEquals(original,j.readRestoreHead(root,tx,::verify){})
+  rejects<IllegalArgumentException>{
+   j.advanceRestoreHead(root,tx,original,intent,{intent.copy(stateDigest="b".repeat(64))},::sign,::verify){}
+  }
+  val head=j.advanceRestoreHead(root,tx,original,intent,{intent},::sign,::verify){}
+  assertEquals(1L,head.generation)
+  val next=intent.copy(targetName=second,priorGeneration=1)
+  j.stageRestore(root,tx,next,::sign,::verify){}
+  var renamed=false
+  val advancedSign:(String)->String={message->sign(message).also{renamed=true}}
+  rejects<IOException>{
+   j.advanceRestoreHead(root,tx,head,next,{next},advancedSign,::verify){if(renamed)throw IOException("sync")}
+  }
+  val latest=j.advanceRestoreHead(root,tx,head,next,{error("already published")},{error("already signed")},::verify){}
+  assertEquals(2L,latest.generation)
+  assertEquals(second,latest.name)
+  rejects<IllegalStateException>{j.advanceRestoreHead(root,tx,original,intent,{intent},::sign,::verify){}}
+  rejects<IllegalArgumentException>{j.stageRestore(root,tx,intent.copy(priorGeneration=2),::sign,::verify){}}
+  File(root,"ownership-recipient-restore-head").writeText("bad")
+  rejects<IllegalArgumentException>{j.readRestoreHead(root,tx,::verify){}}
  }
 
  private fun sign(value:String):String=signWith(value,key)
