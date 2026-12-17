@@ -20,6 +20,8 @@ import java.util.concurrent.Executors
 
 private const val OWNERSHIP_PREPARE_EXPORT=81
 private const val OWNERSHIP_PREPARE_IMPORT=82
+private const val OWNERSHIP_FINALIZATION_IMPORT=83
+private const val OWNERSHIP_PEER_TRUST_IMPORT=84
 
 class MainActivity:Activity(){
  private val worker=Executors.newSingleThreadExecutor()
@@ -38,6 +40,8 @@ class MainActivity:Activity(){
  private var pendingAttendanceSync:AttendanceSyncSave?=null
  private data class OwnershipFileRequest(val scope:ImportPickerScope,val acceptance:String,val exporting:Boolean)
  private var pendingOwnershipFile:OwnershipFileRequest?=null
+ private data class OwnershipNoticeRequest(val scope:ImportPickerScope,val acceptance:String?)
+ private var pendingOwnershipNotice:OwnershipNoticeRequest?=null
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
  private var pendingMappedCatalog:CatalogTarget?=null
@@ -347,7 +351,9 @@ class MainActivity:Activity(){
      }
     }}
     button("استلام ملف تجهيز نقل المسؤولية"){ownershipFile(false)}
+    button("استلام تأكيد نقل المسؤولية"){receiveOwnershipFinalization()}
    }
+   if(u.role!=Rules.OWNER)button("تحديث هوية المندوب من ملف موقّع"){receivePeerTrust()}
    if(u.role==Rules.OWNER){
     button("الفصول الدراسية"){terms()};button("إدارة المسؤولين"){admins()};button("سجل العمليات"){audit()};button("سجل الاستيراد"){importHistory()};button("إدارة القاعات"){rooms()}
     button("إعدادات البرنامج والمستوى"){work({service.groupConfiguration()}){g->
@@ -610,7 +616,7 @@ class MainActivity:Activity(){
  }
  private fun ownershipFile(exporting:Boolean){
   val scope=ImportPickerScope(navigation.current.route,actorId)
-  if(scope.actorId==null||scope.route.page!=(if(exporting)Page.ADMINS else Page.HOME)||pendingOwnershipFile!=null)return
+  if(scope.actorId==null||scope.route.page!=(if(exporting)Page.ADMINS else Page.HOME)||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
   form(if(exporting)"حفظ ملف النقل المشفّر" else "استلام ملف النقل المشفّر",
    listOf("نص إثبات القبول" to "")){v->
    val acceptance=v[0].trim()
@@ -619,7 +625,7 @@ class MainActivity:Activity(){
     if(exporting)service.authorizeOwnershipPreparation(acceptance)
     Unit
    }){
-    if(ImportPickerScope(navigation.current.route,actorId)!=scope||pendingOwnershipFile!=null)return@work
+    if(ImportPickerScope(navigation.current.route,actorId)!=scope||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return@work
     pendingOwnershipFile=OwnershipFileRequest(scope,acceptance,exporting)
     val picker=Intent(if(exporting)Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply{
      addCategory(Intent.CATEGORY_OPENABLE); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -657,9 +663,69 @@ class MainActivity:Activity(){
     showText("إقرار الاستلام — أرسله للمندوب",receipt)
   }
  }
+ private fun receiveOwnershipFinalization(){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  form("استلام تأكيد نقل المسؤولية",listOf("نص إثبات القبول" to "")){values->
+   val acceptance=values[0].trim()
+   work({
+    require(OwnershipAcceptance.parse(acceptance)?.recipientKey!=null){"ألصق إثبات قبول التجهيز الموقّع"}
+   }){
+    chooseOwnershipNotice(scope,acceptance)
+   }
+  }
+ }
+ private fun receivePeerTrust(){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  confirm("اختر الإشعار الموقّع الذي استلمته من المندوب الجديد. إذا صحّ التوقيع، ستُحدَّث هوية المندوب فقط."){
+   chooseOwnershipNotice(scope,null)
+  }
+ }
+ private fun chooseOwnershipNotice(scope:ImportPickerScope,acceptance:String?){
+  if(busy||scope!=ImportPickerScope(navigation.current.route,actorId)||
+   pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  pendingOwnershipNotice=OwnershipNoticeRequest(scope,acceptance)
+  try{
+   startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
+    addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);type="*/*"
+   },if(acceptance==null)OWNERSHIP_PEER_TRUST_IMPORT else OWNERSHIP_FINALIZATION_IMPORT)
+  }catch(e:Exception){pendingOwnershipNotice=null;error(e)}
+ }
+ private fun handleOwnershipNotice(code:Int,result:Int,uri:android.net.Uri?){
+  val request=pendingOwnershipNotice?:return
+  if(code!=(if(request.acceptance==null)OWNERSHIP_PEER_TRUST_IMPORT else OWNERSHIP_FINALIZATION_IMPORT))return
+  pendingOwnershipNotice=null
+  if(result!=RESULT_OK||busy||request.scope!=ImportPickerScope(navigation.current.route,actorId)||
+   uri?.scheme!=android.content.ContentResolver.SCHEME_CONTENT)return
+  val expected=request.scope.actorId?:return
+  val finalization=request.acceptance!=null
+  work({
+   requireNotNull(contentResolver.openInputStream(uri)){"تعذّر فتح الملف"}.use{input->
+    val acceptance=request.acceptance
+    if(acceptance!=null)service.stageCommittedOwnershipFile(this,acceptance,input,expected)
+    else service.applyPeerOwnershipTrust(input,expected)
+   }
+  }){
+   if(request.scope!=ImportPickerScope(navigation.current.route,actorId))return@work
+   if(finalization){
+    // The signed journal is durable. Reopen via the normal database selector to complete adoption.
+    actorId=null
+    screen("نقل المسؤولية",Route(Page.HOME));note("جاري التحقق من قاعدة المجموعة المستلمة")
+    recreate()
+   }else{
+    Toast.makeText(this,"تم تحديث هوية المندوب دون تغيير حسابك",Toast.LENGTH_LONG).show()
+    home()
+   }
+  }
+ }
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==OWNERSHIP_FINALIZATION_IMPORT||requestCode==OWNERSHIP_PEER_TRUST_IMPORT){
+   handleOwnershipNotice(requestCode,resultCode,data?.data)
+   return
+  }
   if(requestCode==OWNERSHIP_PREPARE_EXPORT||requestCode==OWNERSHIP_PREPARE_IMPORT){
    handleOwnershipFile(requestCode,resultCode,data?.data)
    return

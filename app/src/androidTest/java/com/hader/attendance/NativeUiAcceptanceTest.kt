@@ -275,6 +275,50 @@ class NativeUiAcceptanceTest {
   }
  }
 
+ @Test fun cancellingIncomingOwnershipNoticeDoesNotChangeRoleOrTrust(){
+  val c=inst.targetContext
+  val deputyName="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val ownerName="qa-ownership-old-"+java.util.UUID.randomUUID()+".db"
+  val prefs=c.getSharedPreferences("hader-database",android.content.Context.MODE_PRIVATE)
+  val prior=prefs.getString("active",null)
+  val ownerDb=HaderDatabase.openNamed(c,ownerName)
+  val deputyDb=HaderDatabase.openNamed(c,deputyName)
+  val ownerAlias="hader.qa.ui."+java.util.UUID.randomUUID()
+  var activity:MainActivity?=null
+  try{
+   val key=DeviceIdentity(ownerAlias)
+   val owner=Administration(ownerDb,key)
+   val actor=owner.createGroup("QA Notice Group","QA Notice Owner")
+   val deputy=owner.createDeputy("QA Notice Deputy",setOf("STUDENTS"))
+   val recipient=Administration(deputyDb,DeviceIdentity())
+   val request=recipient.proof(owner.challengeText(deputy.id)).split("|")
+   recipient.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),
+    request[0],owner.ownerFingerprint())
+   val offer=owner.pendingTransfer(deputy.id)
+   val acceptance=recipient.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
+   assertTrue(prefs.edit().putString("active",deputyName).commit())
+   activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+   fun cancelPicker(){
+    waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
+    automation.executeShellCommand("input keyevent 4").use{android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use{input->input.readBytes()}}
+    text("استلام تأكيد نقل المسؤولية")
+   }
+   click("استلام تأكيد نقل المسؤولية")
+   enter(0,acceptance);click("حفظ");cancelPicker()
+   click("تحديث هوية المندوب من ملف موقّع");click("تأكيد");cancelPicker()
+   assertEquals(Rules.DEPUTY,recipient.actor()?.role)
+   assertEquals(key.publicKey,deputyDb.dao().group(actor.groupId)?.ownerKey)
+   assertEquals(deputyName,HaderDatabase.selectedName(c))
+  }finally{
+   activity?.let{a->inst.runOnMainSync{a.finish()};inst.waitForIdleSync()}
+   assertTrue(prefs.edit().apply{if(prior==null)remove("active")else putString("active",prior)}.commit())
+   ownerDb.close();deputyDb.close()
+   c.deleteDatabase(ownerName);c.deleteDatabase(deputyName)
+   val keys=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+   java.util.Collections.list(keys.aliases()).filter{it.startsWith(ownerAlias)}.forEach(keys::deleteEntry)
+  }
+ }
+
  @Test fun firstLaunchCreateGroupAndStudent(){
   val c=inst.targetContext
   // Fresh emulator installation; only synthetic records, no clear-data on a user device.
