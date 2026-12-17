@@ -52,6 +52,9 @@ internal object OwnershipFreezeStore {
   require(attributes(directory)?.isDirectory==true)
   syncDirectory(root)
   val destination=marker(directory,scope.groupId)
+  // Never freeze from a stale in-memory scope after its recovery token was discarded or replaced.
+  require(activationScope(directory,scope.groupId,verify)==scope){"لا يطابق سجل الاستئناف طلب التجميد"}
+  syncDirectory(directory)
   if(attributes(destination)==null){
    val sig=sign(canonical)
    require(signatureValid(sig)&&verify(canonical,sig))
@@ -65,7 +68,7 @@ internal object OwnershipFreezeStore {
 
  /**
   * Stage one authenticated recovery record per group. It is not exported here.
-  * A different claim cannot overwrite it. Keep callers disabled until safe cancellation exists.
+  * A different claim cannot overwrite it; discard the exact obsolete record first.
   */
  @Synchronized fun prepareActivation(root:File,claim:OwnershipActivation.Claim,
   sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
@@ -83,6 +86,34 @@ internal object OwnershipFreezeStore {
   }
   syncDirectory(directory)
   require(OwnershipActivation.parse(readWire(file,OwnershipActivation.MAX_WIRE),verify)==claim)
+ }
+
+ /**
+  * Remove only the exact, verified pre-freeze bytes. No marker is ever removed.
+  * Caller must reauthorize the current owner and cancelled/stale transfer under DatabaseTransition and Room.
+  */
+ @Synchronized fun discardPrepared(root:File,expected:Scope,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit){
+  expected.canonical()
+  requireNotFrozen(root,expected.groupId)
+  val directory=File(root,"ownership-freezes")
+  if(attributes(directory)==null)return
+  syncDirectory(root)
+  val file=activationFile(directory,expected.groupId)
+  if(attributes(file)!=null){
+   require(activationScope(directory,expected.groupId,verify)==expected){"تغيّر سجل التجهيز المطلوب إلغاؤه"}
+   Files.delete(file.toPath())
+  }
+  // A retry after delete but before directory fsync must still make the deletion durable.
+  syncDirectory(directory)
+  require(attributes(file)==null)
+ }
+
+ private fun activationScope(directory:File,groupId:String,verify:(String,String)->Boolean):Scope{
+  val wire=readWire(activationFile(directory,groupId),OwnershipActivation.MAX_WIRE)
+  val claim=OwnershipActivation.parse(wire,verify)
+  require(claim.groupId==groupId)
+  return OwnershipActivation.freezeScope(claim,wire)
  }
 
  /** Read verified scope without exporting a token. Callers must still revalidate fresh Room state. */
