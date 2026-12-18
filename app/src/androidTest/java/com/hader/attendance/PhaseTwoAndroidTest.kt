@@ -244,6 +244,29 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){
     DatabaseBackup.stage(testContext,verified,key,null){current.authorizeOwner(actor.id)}
    }
+   val hold=OwnershipRecipientHold(actor.groupId,actor.id,"synthetic-pending-hold",1,live,digest,
+    "a".repeat(64),keyDigest,"b".repeat(64),"c".repeat(64),"d".repeat(64))
+   val knownDatabases=context.databaseList().toSet()
+   val restoreHead=OwnershipRecipientJournal.readRestoreHead(root,pending,verify,sync)
+   var authorizations=0
+   val blocked=assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,actor.id){
+     current.authorizeOwner(actor.id)
+     if(++authorizations==2)OwnershipFreezeStore.persistRecipientHold(root,hold,key::sign,verify,sync)
+    }
+   }
+   assertEquals("لا يمكن استعادة نسخة احتياطية أثناء انتظار إتمام أو إلغاء نقل المسؤولية",blocked.message)
+   assertEquals(2,authorizations)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,actor.id){error("Held restore reached authorization")}
+   }
+   assertEquals(restoreHead,OwnershipRecipientJournal.readRestoreHead(root,pending,verify,sync))
+   assertEquals(knownDatabases,context.databaseList().toSet())
+   assertEquals(live,prefs.getString("active",null))
+   assertEquals("00050",current.students().single().universityId)
+   // Remove only the synthetic fixture in this test's isolated storage, not an app hold.
+   assertTrue(java.io.File(root,"ownership-recipient-hold").delete())
    val successor=DatabaseBackup.stage(testContext,verified,key,actor.id){current.authorizeOwner(actor.id)}
    secondRestoreName=successor.openHelper.databaseName
    try{

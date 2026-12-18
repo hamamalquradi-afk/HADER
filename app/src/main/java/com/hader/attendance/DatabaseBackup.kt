@@ -98,12 +98,15 @@ internal object DatabaseBackup {
  }
 
  fun stage(context:Context,snapshot:ByteArray,identity:DeviceIdentity,expectedOwner:String?,
-  authorizeCurrent:()->Unit={}):HaderDatabase =
-  withCheckedSnapshot(context,snapshot){name,candidate,retain->DatabaseTransition.exclusive{
+  authorizeCurrent:()->Unit={}):HaderDatabase {
+  val root=context.noBackupFilesDir
+  DatabaseTransition.exclusive{requireNoRecipientHold(root,identity)}
+  return withCheckedSnapshot(context,snapshot){name,candidate,retain->DatabaseTransition.exclusive{
    authorizeCurrent()
+   // A hold can start while the backup is being validated outside the transition lock.
+   requireNoRecipientHold(root,identity)
    val actor=Administration(candidate,identity).actor()
    require(actor?.role==Rules.OWNER&&(expectedOwner==null||actor.id==expectedOwner)){"النسخة تخص هوية مندوب مختلفة"}
-   val root=context.noBackupFilesDir
    if(!OwnershipRecipientJournal.hasState(root)){
     OwnershipFreezeStore.whileNotFrozen(root,actor.groupId){
      // SharedPreferences may be updated in memory even when commit reports a write failure.
@@ -115,6 +118,14 @@ internal object DatabaseBackup {
     restoreAfterOwnership(context,name,candidate,identity,actor,expectedOwner,authorizeCurrent,retain)
    }
   }}
+ }
+
+ private fun requireNoRecipientHold(root:File,identity:DeviceIdentity){
+  val hold=OwnershipFreezeStore.readRecipientHold(root,{message,signature->
+   DeviceIdentity.verify(identity.publicKey,message,signature)
+  },::syncDirectory)
+  require(hold==null){"لا يمكن استعادة نسخة احتياطية أثناء انتظار إتمام أو إلغاء نقل المسؤولية"}
+ }
 
  private fun restoreAfterOwnership(context:Context,name:String,candidate:HaderDatabase,identity:DeviceIdentity,
   actor:User,expectedOwner:String?,authorizeCurrent:()->Unit,retain:()->Unit):HaderDatabase{
@@ -146,9 +157,10 @@ internal object DatabaseBackup {
    require(metadata==null||metadata.isRegularFile&&metadata.size()==0L)
   }
   val intent=OwnershipRecipientJournal.RestoreIntent(name,actor.groupId,actor.id,keyHash,digest,previous.generation)
-  OwnershipRecipientJournal.stageRestore(root,handover,intent,identity::sign,verify,::syncDirectory)
   authorizeCurrent()
+  requireNoRecipientHold(root,identity)
   HaderDatabase.requireOwnershipSelection(context,previous.name){identity}
+  OwnershipRecipientJournal.stageRestore(root,handover,intent,identity::sign,verify,::syncDirectory)
   val actual=OwnershipSnapshotSanitizer.namedRecoveryDigest(context,name,actor.groupId,key)
   java.nio.channels.FileChannel.open(file.toPath(),java.nio.file.StandardOpenOption.WRITE,
    java.nio.file.LinkOption.NOFOLLOW_LINKS).use{it.force(true)}
