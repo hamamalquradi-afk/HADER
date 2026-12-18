@@ -217,7 +217,8 @@ abstract class HaderDatabase:RoomDatabase(){
    val device by lazy(identity)
    if(OwnershipRecipientJournal.hasState(root)){
     val verify=ownershipVerifier(device)
-    if(OwnershipRecipientJournal.needsRecovery(root,verify,::syncOwnershipRoot)){
+    if(OwnershipRecipientJournal.needsRecovery(root,verify,::syncOwnershipRoot)||
+     OwnershipFreezeStore.readRecipientHold(root,verify,::syncOwnershipRoot)!=null){
      // A bare named handle is never returned. Recovery independently verifies the files before write.
      val prior=openNamed(context,selectedName(context))
      try{Administration(prior,device).resumePendingOwnershipRecipient(context)}

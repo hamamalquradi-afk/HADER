@@ -17,6 +17,14 @@ internal data class OwnershipRecipientHold(val groupId:String,val deputyId:Strin
    deputyKeyDigest==claim.successorKeyDigest&&offerDigest==claim.offerDigest&&acceptanceDigest==claim.acceptanceDigest&&
    receiptDigest==claim.receiptDigest
 
+ fun matchesActivation(pending:OwnershipRecipientJournal.Pending,claim:OwnershipActivation.Claim,
+  pinnedOwnerDigest:String,signedOfferDigest:String):Boolean=
+  groupId==pending.groupId&&groupId==claim.groupId&&deputyId==pending.recipientId&&deputyId==claim.successorId&&
+   transferId==pending.transferId&&transferId==claim.transferId&&revision==claim.revision&&
+   databaseName==pending.priorName&&stateDigest==pending.priorState&&ownerKeyDigest==pinnedOwnerDigest&&
+   deputyKeyDigest==pending.recipientKeyDigest&&deputyKeyDigest==claim.successorKeyDigest&&
+   offerDigest==signedOfferDigest&&acceptanceDigest==claim.acceptanceDigest&&receiptDigest==claim.receiptDigest
+
  companion object{
   private const val TYPE="HADER-OWNERSHIP-RECIPIENT-HOLD-v1"
   private val id=Regex("[A-Za-z0-9_-]{1,128}")

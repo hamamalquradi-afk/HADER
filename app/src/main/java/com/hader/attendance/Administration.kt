@@ -1813,6 +1813,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
       }
       OwnershipSnapshotStaging.requireRecipientReadiness(root,scope.groupId,scope.userId,scope.transferId,
        receiptMessage,databaseName,priorState,verify,::syncOwnershipDirectory)
+      requireRecipientHoldMatches(root,pending,claim,scope.ownerKey,proof.offerDigest,verify)
       OwnershipRecipientJournal.verifyIfPresent(root,pending,verify,::syncOwnershipDirectory)
       OwnershipRecipientCandidateStore.persist(root,candidate.bytes,::syncOwnershipDirectory){saved->
        OwnershipSnapshotSanitizer.snapshotStateDigest(context,saved,scope.groupId,scope.signingKey)==candidate.stateDigest
@@ -1854,6 +1855,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(claim.acceptanceDigest==acceptanceDigest&&claim.revision==proof.revision)
   val receipt=OwnershipSnapshotReceipt.message(pending.transferId,proof.revision,acceptanceDigest,claim.envelopeDigest)
   require(claim.receiptDigest==fingerprintText(receipt))
+  requireRecipientHoldMatches(root,pending,claim,ownerKey,proof.offerDigest,verifyRecipient)
   val envelope=requireNotNull(OwnershipSnapshotStaging.readIncoming(root,pending.groupId,pending.recipientId,
    pending.transferId,claim.envelopeDigest,::syncOwnershipDirectory))
   val source=identity.openOwnershipSnapshot(envelope,acceptance,ownerKey)
@@ -1922,7 +1924,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(wire.length in 1..OwnershipActivation.MAX_WIRE&&commitWire.length in 1..768&&
    pending.activationDigest==fingerprintText(wire)&&pending.commitDigest==fingerprintText(commitWire)&&
    pending.recipientKeyDigest==OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(signingKey)))
-  OwnershipRecipientSelection.complete(pending,
+  val hold=OwnershipFreezeStore.readRecipientHold(root,verify,::syncOwnershipDirectory)
+  // A settled journal may still have a hold after a crash. Reauthenticate the entire handover.
+  if(hold!=null)inspectPendingOwnershipRecovery(context,acceptance,wire,commitWire)
+  val selectedDatabase=OwnershipRecipientSelection.complete(pending,
    alreadySettled={OwnershipRecipientJournal.isSettled(root,pending,HaderDatabase.selectedName(context),verify,::syncOwnershipDirectory)},
    inspect={inspectPendingOwnershipRecovery(context,acceptance,wire,commitWire)},
    materialize={materializePendingOwnershipDatabase(context,acceptance,wire,commitWire)},
@@ -1939,6 +1944,17 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
     HaderDatabase.activate(context,selected)
     OwnershipRecipientJournal.settle(root,pending,selected,state,pending.candidateState,identity::sign,verify,::syncOwnershipDirectory)
    })
+  if(hold!=null)OwnershipFreezeStore.releaseSettledRecipientHold(root,hold,pending,
+   HaderDatabase.selectedName(context),verify,::syncOwnershipDirectory)
+  selectedDatabase
+ }
+
+ private fun requireRecipientHoldMatches(root:java.io.File,pending:OwnershipRecipientJournal.Pending,
+  claim:OwnershipActivation.Claim,ownerKey:String,offerDigest:String,verify:(String,String)->Boolean){
+  OwnershipFreezeStore.readRecipientHold(root,verify,::syncOwnershipDirectory)?.let{hold->
+   val ownerDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(ownerKey))
+   require(hold.matchesActivation(pending,claim,ownerDigest,offerDigest)){"إثبات الإتمام لا يطابق إقرار النقل قيد الانتظار"}
+  }
  }
 
  /** Restart supplies no external proof; the complete path re-verifies the recovered inputs. */

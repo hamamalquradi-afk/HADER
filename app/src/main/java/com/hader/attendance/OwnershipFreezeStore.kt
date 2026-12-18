@@ -365,6 +365,17 @@ internal object OwnershipFreezeStore {
   syncDirectory(root)
  }
 
+ /** Only the exact hold verified by the recipient recovery path can be retired after settlement. */
+ @Synchronized fun releaseSettledRecipientHold(root:File,expected:OwnershipRecipientHold,
+  pending:OwnershipRecipientJournal.Pending,selectedName:String,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit){
+  require(OwnershipRecipientJournal.isSettled(root,pending,selectedName,verify,syncDirectory))
+  val current=readRecipientHold(root,verify,syncDirectory)
+  require(current==null||current==expected){"تغيّر إقرار النقل قيد الانتظار"}
+  if(current!=null)Files.delete(recipientHold(root).toPath())
+  syncDirectory(root)
+ }
+
  private fun recipientHold(root:File):File{
   require(attributes(root)?.isDirectory==true){"مساحة نقل الملكية غير صالحة"}
   return File(root,"ownership-recipient-hold")

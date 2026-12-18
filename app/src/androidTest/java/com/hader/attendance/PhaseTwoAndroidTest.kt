@@ -643,10 +643,24 @@ class PhaseTwoAndroidTest {
    publishedName=pending.candidateName
    assertEquals(priorName,HaderDatabase.selectedName(incomingContext))
    assertThrows(IllegalArgumentException::class.java){receiver.exportPeerOwnershipTrust(incomingContext,deputy.id)}
+   val accepted=requireNotNull(OwnershipAcceptance.parse(acceptance))
+   val claim=OwnershipActivation.parse(wire){message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val hold=OwnershipRecipientHold(actor.groupId,deputy.id,offer.id,claim.revision,priorName,pending.priorState,
+    OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey)),
+    pending.recipientKeyDigest,accepted.offerDigest,claim.acceptanceDigest,claim.receiptDigest)
+   val mismatch=hold.copy(receiptDigest="0".repeat(64))
+   OwnershipFreezeStore.persistRecipientHold(recipientRoot,mismatch,recipient::sign,verifyNew,sync)
+   assertThrows(IllegalArgumentException::class.java){HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}}
+   assertEquals(priorName,HaderDatabase.selectedName(incomingContext))
+   assertEquals(mismatch,OwnershipFreezeStore.readRecipientHold(recipientRoot,verifyNew,sync))
+   assertTrue(java.io.File(recipientRoot,"ownership-recipient-hold").delete())
    before.close()
-   repeat(2){pass->
+   repeat(3){pass->
+    // First pass settles with a hold. Second reproduces a crash after settlement but before release.
+    if(pass<2)OwnershipFreezeStore.persistRecipientHold(recipientRoot,hold,recipient::sign,verifyNew,sync)
     val reopened=HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}
     try{
+     assertNull(OwnershipFreezeStore.readRecipientHold(recipientRoot,verifyNew,sync))
      assertEquals(pending.candidateName,reopened.openHelper.databaseName)
      val adopted=Administration(reopened,recipient)
      assertEquals(deputy.id,adopted.actor()?.id)
@@ -659,7 +673,8 @@ class PhaseTwoAndroidTest {
      reopened.dao().updateTransfer(localOffer.copy(signedOffer=localOffer.signedOffer+"x"))
      assertThrows(IllegalArgumentException::class.java){adopted.exportPeerOwnershipTrust(incomingContext,deputy.id)}
      reopened.dao().updateTransfer(localOffer)
-     if(pass==0)adopted.addStudent("طالب بعد النقل","01489")
+     if(pass==1)adopted.addStudent("طالب بعد النقل","01489")
+     if(pass==2)assertTrue(adopted.students().any{it.universityId=="01489"})
      val trust=adopted.exportPeerOwnershipTrust(incomingContext,deputy.id)
      val verifiedTrust=OwnershipPeerTrust.verify(OwnershipPeerTrust.read(trust.inputStream()),actor.groupId,
       key.publicKey,System.currentTimeMillis())
