@@ -307,6 +307,14 @@ jobs:
           ref: 1de248cfcf3a4b48a7f8a086e67e8d865e028b2e
           path: historical-seed
           persist-credentials: false
+      - name: Fetch exact last delivered V1.0.0 STABLE-TEST APK
+        if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: HADER-V1.0.0-stable-test
+          github-token: ${{ github.token }}
+          run-id: 49153408885
+          path: historical-v100
       - name: Prepare original baseline and candidate verification (no signing secrets)
         if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         run: |
@@ -318,6 +326,9 @@ jobs:
           cp historical-v021/HADER-V0.2.1-stable-test.apk signing-input/intermediate.apk
           printf '%s  %s\n' 'e91611f9b6044bbcf489aecc1f36edb9444a406ab569cc86e8d6f55eeb2a47c4' signing-input/intermediate.apk | sha256sum -c -
           test "$(stat -c '%s' signing-input/intermediate.apk)" = 2427476
+          cp historical-v100/HADER-V1.0.0-stable-test.apk signing-input/previous-stable.apk
+          printf '%s  %s\n' '1789fc72c31c4cc0290d6ea9b85aa4f6d5367b7e1269cad9bde7aebc06c62031' signing-input/previous-stable.apk | sha256sum -c -
+          test "$(stat -c '%s' signing-input/previous-stable.apk)" = 2812500
           cp dist/HADER-V1.0.0-debug.apk signing-input/candidate.apk
           gradle --no-daemon -PhaderStableUpdateQa=true :app:assembleDebugAndroidTest
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk signing-input/update-test.apk
@@ -329,7 +340,7 @@ jobs:
           "$bt/aapt" dump badging signing-input/candidate.apk > "$RUNNER_TEMP/hader-candidate-metadata.txt"
           grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/hader-baseline-metadata.txt"
           grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
-          (cd signing-input && sha256sum baseline.apk intermediate.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
+          (cd signing-input && sha256sum baseline.apk intermediate.apk previous-stable.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
       - name: Upload code-only signing inputs
         if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -405,8 +416,9 @@ jobs:
           # Keep the original historical APK byte-for-byte. Never re-sign it.
           printf '%s  %s\n' '523dc5d1bd34fba9817b03518ef0a1a151cfabd07506f6151ac80f98eb694f05' signing-input/baseline.apk | sha256sum -c -
           printf '%s  %s\n' 'e91611f9b6044bbcf489aecc1f36edb9444a406ab569cc86e8d6f55eeb2a47c4' signing-input/intermediate.apk | sha256sum -c -
-          for f in baseline intermediate candidate seed-test update-test; do
-            if [[ "$f" = baseline || "$f" = intermediate ]]; then
+          printf '%s  %s\n' '1789fc72c31c4cc0290d6ea9b85aa4f6d5367b7e1269cad9bde7aebc06c62031' signing-input/previous-stable.apk | sha256sum -c -
+          for f in baseline intermediate previous-stable candidate seed-test update-test; do
+            if [[ "$f" = baseline || "$f" = intermediate || "$f" = previous-stable ]]; then
               cp "signing-input/$f.apk" "signed/$f.apk"
             else
               "$bt/apksigner" sign --ks "$work/hader-test.p12" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "signed/$f.apk" "signing-input/$f.apk"
@@ -423,6 +435,8 @@ jobs:
           "$bt/aapt" dump badging signed/baseline.apk > signed/baseline-metadata.txt
           "$bt/aapt" dump badging signed/intermediate.apk > signed/intermediate-metadata.txt
           grep -E "^package: name='com.hader.attendance' versionCode='3' versionName='0.2.1'" signed/intermediate-metadata.txt
+          "$bt/aapt" dump badging signed/previous-stable.apk > signed/previous-stable-metadata.txt
+          grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" signed/previous-stable-metadata.txt
           "$bt/aapt" dump badging signed/candidate.apk > signed/candidate-metadata.txt
           grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" signed/baseline-metadata.txt
           grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" signed/candidate-metadata.txt
@@ -449,7 +463,7 @@ jobs:
             test ! -e "signed/$f.apk"
           done
           unset QA_TRANSPORT_KEY
-          (cd signed && sha256sum baseline.apk intermediate.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg > SHA256SUMS)
+          (cd signed && sha256sum baseline.apk intermediate.apk previous-stable.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg > SHA256SUMS)
       - name: Hand off signed APKs only for update QA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -477,6 +491,12 @@ jobs:
           - api: 35
             target: google_apis
             path: via-v021
+          - api: 26
+            target: default
+            path: via-v100
+          - api: 35
+            target: google_apis
+            path: via-v100
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -514,7 +534,7 @@ jobs:
           set -euo pipefail
           cat > "$RUNNER_TEMP/hader-upgrade-qa.sh" <<'HADER_UPGRADE_QA'
           set -euo pipefail
-          [[ "$HADER_UPGRADE_PATH" = direct || "$HADER_UPGRADE_PATH" = via-v021 ]]
+          [[ "$HADER_UPGRADE_PATH" = direct || "$HADER_UPGRADE_PATH" = via-v021 || "$HADER_UPGRADE_PATH" = via-v100 ]]
           adb install signed/baseline.apk;
           adb install "$RUNNER_TEMP/hader-qa/seed-test.apk";
           adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#seed com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/seed.txt;
@@ -528,6 +548,15 @@ jobs:
             adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verifyIntermediate com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify-v021.txt;
             grep -F "OK (1 test)" update-report/verify-v021.txt;
             if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify-v021.txt; then exit 1; fi;
+            adb shell am force-stop com.hader.attendance;
+          fi;
+          if [[ "$HADER_UPGRADE_PATH" = via-v100 ]]; then
+            adb install -r signed/previous-stable.apk | tee update-report/install-v100.txt;
+            grep -Fx Success update-report/install-v100.txt;
+            adb install -r "$RUNNER_TEMP/hader-qa/update-test.apk";
+            adb shell am instrument -w -e class com.hader.attendance.StableUpdateQaTest#verify com.hader.attendance.test/androidx.test.runner.AndroidJUnitRunner | tee update-report/verify-v100.txt;
+            grep -F "OK (1 test)" update-report/verify-v100.txt;
+            if grep -E "FAILURES|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]" update-report/verify-v100.txt; then exit 1; fi;
             adb shell am force-stop com.hader.attendance;
           fi;
           adb install -r signed/candidate.apk | tee update-report/install.txt;
