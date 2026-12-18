@@ -455,7 +455,7 @@ class PhaseTwoAndroidTest {
    val cancelledAcceptance=receiver.signTransferAcceptance(cancelledOffer.signedOffer,prepareRecipient=true)
    owner.verifyTransferAcceptance(cancelledAcceptance)
    val cancelledEnvelope=owner.prepareOwnershipSnapshot(outgoingContext,cancelledAcceptance,actor.id)
-   val cancelledReceipt=receiver.stageOwnershipSnapshot(incomingContext,cancelledEnvelope,cancelledAcceptance)
+   val cancelledReceipt=receiver.stageOwnershipSnapshot(incomingContext,cancelledEnvelope,cancelledAcceptance,guardedReceipt=true)
    owner.stageOwnershipActivation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
    val activationFile=ownerRoot.walkTopDown().single{it.name.endsWith(".activation")}
    val cancelledWire=activationFile.readText()
@@ -484,6 +484,7 @@ class PhaseTwoAndroidTest {
    assertEquals(Rules.DEPUTY,receiver.actor()?.role)
    assertEquals(cancelledOffer.id,lateReceiver.recordOwnershipCancellation(
     incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertNull(OwnershipFreezeStore.readRecipientHold(recipientRoot,{msg,sig->DeviceIdentity.verify(recipient.publicKey,msg,sig)},sync))
    assertTrue(java.io.File(recipientRoot,"ownership-prepared").listFiles()!!.isEmpty())
    assertTrue(java.io.File(recipientRoot,"ownership-recipient-readiness").listFiles()!!.isEmpty())
    assertEquals(1,java.io.File(recipientRoot,"ownership-recipient-cancellations").listFiles()!!.size)
@@ -538,7 +539,7 @@ class PhaseTwoAndroidTest {
    assertEquals(Rules.DEPUTY,receiver.actor()?.role)
    assertFalse(owner.isCommittedOwnershipSender())
    before.dao().updateUser(beforeReceiptPeer)
-   val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id)
+   val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id,guardedReceipt=true)
    assertThrows(IllegalArgumentException::class.java){
     receiver.inspectOwnershipCancellation(incomingContext,acceptance,receipt,cancellation,deputy.id)
    }
@@ -572,6 +573,16 @@ class PhaseTwoAndroidTest {
    assertFalse(owner.hasPeerOwnershipNotice(outgoingContext))
    assertThrows(IllegalArgumentException::class.java){
     owner.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,actor.id)
+   }
+   assertFalse(owner.isCommittedOwnershipSender())
+   val legacyOnly=parsed.message+"|"+parsed.signature
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,legacyOnly,actor.id)
+   }
+   assertFalse(owner.isCommittedOwnershipSender())
+   val wrongGuard=parsed.message+"|"+parsed.signature+"|HADER-OWNERSHIP-GUARDED-RECEIPT-v1|"+key.sign(parsed.message)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,wrongGuard,actor.id)
    }
    assertFalse(owner.isCommittedOwnershipSender())
    val finalization=owner.finalizeOwnershipSenderFile(outgoingContext,acceptance,receipt,actor.id)
@@ -648,6 +659,8 @@ class PhaseTwoAndroidTest {
    val hold=OwnershipRecipientHold(actor.groupId,deputy.id,offer.id,claim.revision,priorName,pending.priorState,
     OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey)),
     pending.recipientKeyDigest,accepted.offerDigest,claim.acceptanceDigest,claim.receiptDigest)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(recipientRoot,verifyNew,sync))
+   assertTrue(java.io.File(recipientRoot,"ownership-recipient-hold").delete())
    val mismatch=hold.copy(receiptDigest="0".repeat(64))
    OwnershipFreezeStore.persistRecipientHold(recipientRoot,mismatch,recipient::sign,verifyNew,sync)
    assertThrows(IllegalArgumentException::class.java){HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}}

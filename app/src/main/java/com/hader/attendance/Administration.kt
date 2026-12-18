@@ -1589,6 +1589,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
     "أغلق جلسات الحضور المفتوحة قبل تأكيد نقل الملكية"
    }
    val transfer=requireNotNull(d.transfer(claim.transferId))
+   val binding=requireNotNull(d.binding(claim.successorId))
+   OwnershipSnapshotReceipt.requireGuarded(proof,claim.groupId,claim.successorId,fingerprintText(transfer.signedOffer)){
+    message,signature->DeviceIdentity.verify(binding.publicKey,message,signature)
+   }
    val issuedAt=transfer.signedOffer.split("|")[5].toLong()
    val scope=OwnershipFreezeStore.preparedScope(root,claim,verify,::syncOwnershipDirectory)
    OwnershipFreezeStore.persistCommitted(root,scope,issuedAt,::now,identity::sign,verify,::syncOwnershipDirectory)
@@ -2067,7 +2071,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
 
  internal fun stageOwnershipSnapshot(context:android.content.Context,envelope:ByteArray,acceptance:String,
-  expectedRecipientId:String?=null):String{
+  expectedRecipientId:String?=null,guardedReceipt:Boolean=false):String{
   val root=requireNotNull(db.ownershipFreezeRoot)
   require(root.canonicalFile==context.noBackupFilesDir.canonicalFile)
   require(envelope.size in 1..OwnershipSnapshotWire.maxWireSize)
@@ -2107,7 +2111,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
     {value,signature->DeviceIdentity.verify(scope.signingKey,value,signature)},::syncOwnershipDirectory)
    tx{
     verifyReady()
-    "$message|${identity.sign(message)}"
+    val wire="$message|${identity.sign(message)}"
+    if(!guardedReceipt)wire else{
+     fun keyDigest(key:String)=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key))
+     val hold=OwnershipRecipientHold(scope.groupId,scope.userId,scope.transferId,scope.revision,databaseName,
+      retainedDigest,keyDigest(scope.ownerKey),keyDigest(scope.signingKey),proof.offerDigest,
+      scope.receiptDigest,fingerprintText(message))
+     OwnershipFreezeStore.persistRecipientHold(root,hold,identity::sign,
+      {value,signature->DeviceIdentity.verify(scope.signingKey,value,signature)},::syncOwnershipDirectory)
+     OwnershipSnapshotReceipt.sealGuarded(wire,scope.groupId,scope.userId,proof.offerDigest,identity::sign)
+    }
    }
   }
  }
