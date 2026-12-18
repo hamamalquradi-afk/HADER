@@ -113,7 +113,7 @@ class NativeUiAcceptanceTest {
   enter(0,name)
   waitNode{n->n.className=="android.widget.EditText"&&n.text?.toString()==name&&n.isVisibleToUser}
  }
- private fun pickerState(expectedScreen:String,expectedDetail:String):String{
+ private fun pickerState(expectedScreen:String,expectedDetail:String?):String{
   val root=automation.rootInActiveWindow
   val ui=nodes(root)
   val info=automation.serviceInfo
@@ -127,7 +127,7 @@ class NativeUiAcceptanceTest {
    "edit=${ui.any{it.isVisibleToUser&&it.className=="android.widget.EditText"}} "+
    "screen=${ui.any{it.text?.toString()==expectedScreen}} detail=${ui.any{it.text?.toString()==expectedDetail}}"
  }
- private fun dismissPdfPicker(expectedScreen:String="إدارة الطلاب",expectedDetail:String="عدد النتائج: 1"){
+ private fun dismissDocumentPicker(expectedScreen:String,expectedDetail:String?=null,ownershipActivity:MainActivity?=null){
   val service=automation.serviceInfo
   val oldFlags=service.flags
   service.flags=oldFlags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
@@ -140,7 +140,7 @@ class NativeUiAcceptanceTest {
     val root=automation.rootInActiveWindow
     val ui=nodes(root)
     if(root?.packageName?.toString()==inst.targetContext.packageName&&
-     ui.any{it.text?.toString()==expectedScreen}&&ui.any{it.text?.toString()==expectedDetail}){
+     ui.any{it.text?.toString()==expectedScreen}&&(expectedDetail==null||ui.any{it.text?.toString()==expectedDetail})){
      android.util.Log.i("HADER-QA-PICKER","cancel returned; back actions=$sent")
      return
     }
@@ -152,6 +152,20 @@ class NativeUiAcceptanceTest {
     // Input keyevent is synchronous; unlike global accessibility Back on API35
     // it follows the same system key path used by the other navigation tests.
     if(sent<4&&(picker||(ime&&root?.packageName?.toString()!=inst.targetContext.packageName))){
+     if(ownershipActivity!=null){
+      // Oreo can briefly return an old accessibility root after HADER has already resumed.
+      // Re-check the actual Activity before sending any further Back to the system.
+      var ownerResumed=false
+      inst.runOnMainSync{
+       ownerResumed=ownershipActivity.hasWindowFocus()||
+        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).any{it===ownershipActivity}
+      }
+      val currentPackage=automation.rootInActiveWindow?.packageName?.toString()
+      if(ownerResumed||currentPackage==inst.targetContext.packageName){
+       android.os.SystemClock.sleep(150)
+       continue
+      }
+     }
      val now=android.os.SystemClock.uptimeMillis()
      assertTrue("DocumentsUI Back down failed",automation.injectInputEvent(android.view.KeyEvent(now,now,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_BACK,0),true))
      assertTrue("DocumentsUI Back up failed",automation.injectInputEvent(android.view.KeyEvent(now,android.os.SystemClock.uptimeMillis(),android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_BACK,0),true))
@@ -162,12 +176,36 @@ class NativeUiAcceptanceTest {
     }
     android.os.SystemClock.sleep(200)
    }
-   throw AssertionError("PDF cancellation did not return to expected screen; back actions=$sent; "+pickerState(expectedScreen,expectedDetail))
+   throw AssertionError("DocumentsUI cancellation did not return to expected screen '$expectedScreen'; back actions=$sent; "+pickerState(expectedScreen,expectedDetail))
   }finally{
    val restored=automation.serviceInfo
    restored.flags=oldFlags
    automation.serviceInfo=restored
   }
+ }
+ private fun launchOwnershipFixture():MainActivity{
+  val c=inst.targetContext
+  // Keep fixture launches independent of a previous test's task or document picker.
+  // Observe the new Activity lifecycle rather than wait for the entire main queue to go idle.
+  val existing=mutableSetOf<MainActivity>()
+  inst.runOnMainSync{
+   val monitor=ActivityLifecycleMonitorRegistry.getInstance()
+   Stage.values().filter{it!=Stage.DESTROYED}.forEach{stage->
+    existing.addAll(monitor.getActivitiesInStage(stage).filterIsInstance<MainActivity>())
+   }
+  }
+  c.startActivity(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+  val deadline=android.os.SystemClock.elapsedRealtime()+15000
+  while(android.os.SystemClock.elapsedRealtime()<deadline){
+   var activity:MainActivity?=null
+   inst.runOnMainSync{
+    activity=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+     .filterIsInstance<MainActivity>().firstOrNull{it !in existing}
+   }
+   activity?.let{return it}
+   android.os.SystemClock.sleep(150)
+  }
+  throw AssertionError("Fresh HADER ownership fixture did not reach RESUMED")
  }
  private fun saveAndInspectPdf(name:String){
   assertTrue(readQaDownload(name).isEmpty())
@@ -253,13 +291,12 @@ class NativeUiAcceptanceTest {
    val acceptance=recipient.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
    owner.verifyTransferAcceptance(acceptance)
    assertTrue(prefs.edit().putString("active",ownerName).commit())
-   activity=inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+   activity=launchOwnershipFixture()
    click("إدارة المسؤولين")
    click("حفظ ملف تجهيز نقل المسؤولية")
    enter(0,acceptance);click("حفظ")
    waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
-   automation.executeShellCommand("input keyevent 4").use{android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use{input->input.readBytes()}}
-   text("حفظ ملف تجهيز نقل المسؤولية")
+   dismissDocumentPicker("حفظ ملف تجهيز نقل المسؤولية",ownershipActivity=activity)
    assertEquals("ACCEPTED_PENDING_HANDOVER",ownerDb.dao().transfer(offer.id)?.status)
    assertEquals(actor.id,owner.actor()?.id)
    val files=c.noBackupFilesDir
@@ -367,7 +404,7 @@ class NativeUiAcceptanceTest {
   val deputyDb=HaderDatabase.openNamed(deputyContext,deputyName)
   val prefs=c.getSharedPreferences("hader-database",android.content.Context.MODE_PRIVATE)
   val prior=prefs.getString("active",null)
-  var launched=false
+  var activity:MainActivity?=null
   val filename="hader-qa-commit.hader"
   fun removeTestDownload(){
    automation.executeShellCommand("rm -f /sdcard/Download/"+filename).use{
@@ -390,8 +427,7 @@ class NativeUiAcceptanceTest {
    val sealed=owner.prepareOwnershipSnapshot(c,acceptance,actor.id)
    val receipt=receiver.stageOwnershipSnapshot(deputyContext,sealed,acceptance,deputy.id,guardedReceipt=true)
    assertTrue(prefs.edit().putString("active",ownerName).commit())
-   inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-   launched=true
+   activity=launchOwnershipFixture()
    click("إدارة المسؤولين")
    fun open(){
     click("إتمام نقل المسؤولية وحفظ التأكيد")
@@ -400,10 +436,7 @@ class NativeUiAcceptanceTest {
     waitNode{it.packageName?.toString()?.contains("documentsui",true)==true}
    }
    open()
-   automation.executeShellCommand("input keyevent 4").use{
-    android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use{input->input.readBytes()}
-   }
-   text("إتمام نقل المسؤولية وحفظ التأكيد")
+   dismissDocumentPicker("إتمام نقل المسؤولية وحفظ التأكيد",ownershipActivity=activity)
    assertFalse(owner.isCommittedOwnershipSender())
    assertEquals(actor.id,owner.actor()?.id)
    assertEquals("00491",owner.students().single().universityId)
@@ -428,9 +461,7 @@ class NativeUiAcceptanceTest {
    assertArrayEquals(owner.reexportCommittedOwnershipFile(c,acceptance,receipt,actor.id),readQaDownload(filename))
    assertEquals(offer.id,receiver.stageCommittedOwnershipFile(deputyContext,acceptance,readQaDownload(filename).inputStream(),deputy.id))
   }finally{
-   if(launched){inst.runOnMainSync{
-    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().forEach{it.finish()}
-   };inst.waitForIdleSync()}
+   activity?.let{a->inst.runOnMainSync{a.finish()};inst.waitForIdleSync()}
    assertTrue(prefs.edit().apply{if(prior==null)remove("active")else putString("active",prior)}.commit())
    ownerDb.close();deputyDb.close()
    c.deleteDatabase(ownerName);c.deleteDatabase(deputyName);deputyRoot.deleteRecursively()
@@ -646,7 +677,7 @@ class NativeUiAcceptanceTest {
    saveAndInspectPdf("hader-qa-template-first.pdf")
    assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
    openPdfPicker("hader-qa-template-cancel.pdf")
-   dismissPdfPicker()
+   dismissDocumentPicker("إدارة الطلاب","عدد النتائج: 1")
    text("إدارة الطلاب");text("عدد النتائج: 1")
    waitNode{it.text?.toString()?.contains("طالب اصطناعي • 00007")==true}
    assertTrue(readQaDownload("hader-qa-template-cancel.pdf").isEmpty())
@@ -675,7 +706,7 @@ class NativeUiAcceptanceTest {
    saveAndInspectErrors("hader-qa-errors-first.csv")
    assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
    openPdfPicker("hader-qa-errors-cancel.csv","حفظ تقرير أخطاء الاستيراد المنقح")
-   dismissPdfPicker("معاينة الاستيراد","إجمالي الصفوف: 2 • محددة: 0 • تحتاج مراجعة: 1")
+   dismissDocumentPicker("معاينة الاستيراد","إجمالي الصفوف: 2 • محددة: 0 • تحتاج مراجعة: 1")
    assertTrue(readQaDownload("hader-qa-errors-cancel.csv").isEmpty())
    saveAndInspectErrors("hader-qa-errors-repeat.csv")
    click("بحث وتصفية المعاينة");click("بحث في المعاينة")
