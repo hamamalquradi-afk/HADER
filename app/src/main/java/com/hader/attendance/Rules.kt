@@ -23,12 +23,22 @@ object Rules {
  fun overlap(aStart:Int,aEnd:Int,bStart:Int,bEnd:Int)=aStart<bEnd&&bStart<aEnd
  fun name(value:String)=value.trim().also{require(it.isNotEmpty()&&it.length<=200){"الاسم مطلوب (200 حرف كحد أقصى)"}}
  fun universityId(value:String)=value.trim().also{require(it.isNotEmpty()&&it.length<=80&&it.none{c->c.isISOControl()}){"رقم جامعي غير صالح"}}
- fun normalized(value:String):String=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"),"").replace('ٱ','ا').replace("ـ","").lowercase(Locale.ROOT).trim()
- fun matches(name:String,id:String,query:String)=normalized(name).contains(normalized(query))||id.contains(query.trim(),true)
+ private val nameMarks=Regex("\\p{M}+")
+ fun normalized(value:String):String=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD).replace(nameMarks,"").replace('ٱ','ا').replace("ـ","").lowercase(Locale.ROOT).trim()
+ fun matches(name:String,id:String,query:String):Boolean{
+  val trimmed=query.trim()
+  if(trimmed.isEmpty()||id.contains(trimmed,true))return true
+  val search=normalized(trimmed)
+  return search.isEmpty()||normalized(name).contains(search)
+ }
  fun <T> sortedNames(items:List<T>,name:(T)->String,tie:(T)->String):List<T>{
   val collator=java.text.Collator.getInstance(Locale.forLanguageTag("ar")).apply{strength=java.text.Collator.PRIMARY}
-  return items.sortedWith(Comparator{a,b->val n=collator.compare(normalized(name(a)),normalized(name(b)));if(n!=0)n else tie(a).compareTo(tie(b))})
+  // Derive each Arabic collation key once rather than normalizing and collating on every comparison.
+  return items.map{item->NameOrder(item,collator.getCollationKey(normalized(name(item))),tie(item))}
+   .sortedWith(compareBy<NameOrder<T>>{it.key}.thenBy{it.tie})
+   .map{it.item}
  }
+ private data class NameOrder<T>(val item:T,val key:java.text.CollationKey,val tie:String)
  fun nextFriday(now:java.time.ZonedDateTime):java.time.ZonedDateTime{
   val day=now.toLocalDate().with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY));val at=day.atTime(9,0).atZone(now.zone)
   return if(at.isAfter(now))at else day.plusWeeks(1).atTime(9,0).atZone(now.zone)

@@ -63,24 +63,23 @@ class AttendanceRosterCapacityAndroidTest {
     measured("close"){svc.closeAttendance(sessionId)}
     svc.reviseAttendance(sessionId,students.getValue("00250").id,AttendanceRules.EXCUSED,"عذر تجريبي")
    }
-   measured("reopenAndReport"){
-    withDatabase{db->
+   withDatabase{db->
      val svc=Administration(db,key,clock)
-     val view=svc.attendanceView(lectureId)
+     val view=measured("reopenAndView"){svc.attendanceView(lectureId)}
      val session=requireNotNull(view.session)
      assertEquals(sessionId,session.id)
      assertEquals(AttendanceRules.CLOSED,session.status)
      assertEquals(500,view.rows.size)
      assertEquals(ids,view.rows.map{it.student.universityId}.toSet())
      assertEquals(500,view.rows.map{it.record.id}.toSet().size)
-     val report=svc.attendanceReport(lectureId,ownerId,null,"")
+     val report=measured("fullReport"){svc.attendanceReport(lectureId,ownerId,null,"")}
      assertEquals(500,report.rows.size)
      assertEquals(mapOf(AttendanceRules.PRESENT to 2,AttendanceRules.EXCUSED to 1,AttendanceRules.ABSENT to 497),
       report.rows.groupingBy{it.record.status}.eachCount())
-     assertEquals("00250",svc.attendanceReport(lectureId,ownerId,AttendanceRules.EXCUSED,"00250").rows.single().student.universityId)
-     db.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}
+     val filtered=measured("filteredReport"){svc.attendanceReport(lectureId,ownerId,AttendanceRules.EXCUSED,"00250")}
+     assertEquals("00250",filtered.rows.single().student.universityId)
+     measured("foreignKeyCheck"){db.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use{assertFalse(it.moveToFirst())}}
      report
-    }
    }.also{report->
     val csv=measured("csv"){AttendanceReportExport.csv(report).toString(Charsets.UTF_8)}
     val rows=csv.lineSequence().filter(String::isNotBlank).toList()
