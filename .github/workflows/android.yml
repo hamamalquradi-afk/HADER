@@ -341,7 +341,10 @@ jobs:
           "$bt/aapt" dump badging signing-input/candidate.apk > "$RUNNER_TEMP/hader-candidate-metadata.txt"
           grep -E "^package: name='com.hader.attendance' versionCode='2' versionName='0.2.0'" "$RUNNER_TEMP/hader-baseline-metadata.txt"
           grep -E "^package: name='com.hader.attendance' versionCode='4' versionName='1.0.0'" "$RUNNER_TEMP/hader-candidate-metadata.txt"
-          (cd signing-input && sha256sum baseline.apk intermediate.apk previous-stable.apk candidate.apk seed-test.apk update-test.apk > SHA256SUMS)
+          source_tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'source_commit=%s\nsource_tree=%s\nworkflow_run=%s\n' "$GITHUB_SHA" "$source_tree" "$GITHUB_RUN_ID" > signing-input/source-provenance.txt
+          (cd signing-input && sha256sum baseline.apk intermediate.apk previous-stable.apk candidate.apk seed-test.apk update-test.apk source-provenance.txt > SHA256SUMS)
       - name: Upload code-only signing inputs
         if: ${{ matrix.api == 26 && inputs.mode == 'STABLE-TEST' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -386,7 +389,18 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
           fi
           test -x "$bt/apksigner"
-          (cd signing-input && sha256sum -c SHA256SUMS)
+          (
+            cd signing-input
+            sha256sum -c SHA256SUMS
+            {
+              IFS= read -r source_commit
+              IFS= read -r source_tree
+              IFS= read -r workflow_run
+              test "$source_commit" = "source_commit=$GITHUB_SHA"
+              [[ "$source_tree" =~ ^source_tree=[0-9a-f]{40}$ ]]
+              test "$workflow_run" = "workflow_run=$GITHUB_RUN_ID"
+            } < source-provenance.txt
+          )
       - name: Sign APKs in isolated job (no checkout, Gradle, cache or app execution)
         shell: bash
         env:
@@ -444,6 +458,7 @@ jobs:
           grep -Fx "sdkVersion:'26'" signed/candidate-metadata.txt
           grep -Fx "targetSdkVersion:'35'" signed/candidate-metadata.txt
           grep -E "^launchable-activity: name='com.hader.attendance.MainActivity'" signed/candidate-metadata.txt
+          cp signing-input/source-provenance.txt signed/source-provenance.txt
           echo 'STABLE-TEST field candidate (synthetic data only)' > signed/signing-mode.txt
       - name: Encrypt signed instrumentation before public artifact handoff
         shell: bash
@@ -464,7 +479,7 @@ jobs:
             test ! -e "signed/$f.apk"
           done
           unset QA_TRANSPORT_KEY
-          (cd signed && sha256sum baseline.apk intermediate.apk previous-stable.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg > SHA256SUMS)
+          (cd signed && sha256sum baseline.apk intermediate.apk previous-stable.apk candidate.apk seed-test.apk.gpg update-test.apk.gpg source-provenance.txt > SHA256SUMS)
       - name: Hand off signed APKs only for update QA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -506,11 +521,24 @@ jobs:
       - name: Verify handoff and enable KVM
         run: |
           set -euo pipefail
-          (cd signed && sha256sum -c SHA256SUMS)
+          (
+            cd signed
+            sha256sum -c SHA256SUMS
+            {
+              IFS= read -r source_commit
+              IFS= read -r source_tree
+              IFS= read -r workflow_run
+              test "$source_commit" = "source_commit=$GITHUB_SHA"
+              [[ "$source_tree" =~ ^source_tree=[0-9a-f]{40}$ ]]
+              test "$workflow_run" = "workflow_run=$GITHUB_RUN_ID"
+            } < source-provenance.txt
+          )
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           mkdir -p update-report
+          cp signed/source-provenance.txt update-report/source-provenance.txt
+          sha256sum signed/candidate.apk > update-report/tested-candidate.sha256
       - name: Decrypt instrumentation with independent QA transport secret
         shell: bash
         env:
@@ -599,12 +627,23 @@ jobs:
       - name: Package verified stable-test delivery
         run: |
           set -euo pipefail
-          (cd signed && sha256sum -c SHA256SUMS)
+          (
+            cd signed
+            sha256sum -c SHA256SUMS
+            {
+              IFS= read -r source_commit
+              IFS= read -r source_tree
+              IFS= read -r workflow_run
+              test "$source_commit" = "source_commit=$GITHUB_SHA"
+              [[ "$source_tree" =~ ^source_tree=[0-9a-f]{40}$ ]]
+              test "$workflow_run" = "workflow_run=$GITHUB_RUN_ID"
+            } < source-provenance.txt
+          )
           mkdir -p delivery
           cp signed/candidate.apk delivery/HADER-V1.0.0-stable-test.apk
           cp signed/candidate-signature.txt delivery/apk-signature.txt
           cp signed/candidate-metadata.txt delivery/apk-metadata.txt
-          cp signed/signing-mode.txt delivery/
+          cp signed/signing-mode.txt signed/source-provenance.txt delivery/
           python3 - delivery/HADER-V1.0.0-stable-test.apk <<'PY' > delivery/apk-components.json
           import json, sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
@@ -618,7 +657,7 @@ jobs:
                   total["uncompressed_bytes"] += item.file_size
               print(json.dumps(categories, indent=2, sort_keys=True))
           PY
-          (cd delivery && sha256sum HADER-V1.0.0-stable-test.apk | tee SHA256SUMS)
+          (cd delivery && sha256sum HADER-V1.0.0-stable-test.apk source-provenance.txt | tee SHA256SUMS)
           apk_size=$(stat -c '%s' delivery/HADER-V1.0.0-stable-test.apk)
           printf 'APK size: %s bytes\n' "$apk_size" | tee delivery/apk-size.txt
           if (( apk_size < 1 )); then
