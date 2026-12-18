@@ -113,6 +113,14 @@ class PhaseTwoAndroidTest {
    assertEquals(session,owner.attendanceView(lecture.id).session)
    assertEquals(AttendanceRules.PENDING,owner.attendanceView(lecture.id).rows.single().record.status)
    assertEquals(hold,OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   val groupBlocked="تعديلات المجموعة معلّقة حتى إتمام أو إلغاء نقل المسؤولية"
+   val before=owner.students()
+   assertEquals(groupBlocked,assertThrows(IllegalArgumentException::class.java){owner.addStudent("طالب جديد","00062")}.message)
+   assertEquals(groupBlocked,assertThrows(IllegalArgumentException::class.java){owner.revokeDevice(student.userId)}.message)
+   assertEquals(groupBlocked,assertThrows(IllegalArgumentException::class.java){owner.reviseApproved(week.id)}.message)
+   assertEquals(before,owner.students())
+   assertTrue(owner.bindingStatus(student.userId))
+   assertEquals("APPROVED",owner.schedules(term.id).single().status)
    // Remove only the isolated test fixture; the production path requires a signed resolution.
    assertTrue(java.io.File(root,"ownership-recipient-hold").delete())
    owner.acceptAttendanceProof(session.id,queuedProof)

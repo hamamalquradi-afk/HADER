@@ -58,18 +58,21 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   db.requireCurrentSelection()
   db.runInTransaction(java.util.concurrent.Callable{block()})
  }
- // Keep report/recovery reads available; check the hold inside the same lock as attendance writes.
- private fun <T> attendanceWrite(block:()->T):T=tx{
+ // State mutations check the hold under the existing transition lock; read and recovery paths remain separate.
+ private fun <T> attendanceWrite(block:()->T):T=stateWrite(
+  "تعديلات الحضور معلّقة حتى إتمام أو إلغاء نقل المسؤولية",block)
+ private fun <T> stateWrite(reason:String="تعديلات المجموعة معلّقة حتى إتمام أو إلغاء نقل المسؤولية",
+  block:()->T):T=tx{
   val root=db.ownershipFreezeRoot
   if(root!=null){
    val hold=OwnershipFreezeStore.readRecipientHold(root,{message,signature->
     DeviceIdentity.verify(identity.publicKey,message,signature)
    },::syncOwnershipDirectory)
-   require(hold==null){"تعديلات الحضور معلّقة حتى إتمام أو إلغاء نقل المسؤولية"}
+   require(hold==null){reason}
   }
   block()
  }
- fun createGroup(name:String,ownerName:String)=tx {
+ fun createGroup(name:String,ownerName:String)=stateWrite {
   require(d.localUser(identity.publicKey)==null){"يوجد حساب مسجل"}
   val g=StudyGroup(id(),Rules.name(name),identity.publicKey,now())
   d.roles(Rules.roles.map(::Role));d.permissions(Rules.permissions.map(::Permission));d.group(g)
@@ -96,7 +99,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  fun canApproveSchedule():Boolean=scope(current(),"SCHEDULES")
  fun groupName():String=d.group(current().groupId)?.name.orEmpty()
  internal fun groupConfiguration():StudyGroup{val a=owner();return requireNotNull(d.group(a.groupId))}
- internal fun setGroupConfiguration(program:String,level:String)=tx{
+ internal fun setGroupConfiguration(program:String,level:String)=stateWrite{
   val a=owner();val g=requireNotNull(d.group(a.groupId))
   fun optional(v:String)=v.trim().takeIf{it.isNotEmpty()}?.let{Rules.name(it)}
   d.updateGroup(g.copy(program=optional(program),level=optional(level)));audit(a,"UPDATE_GROUP_CONFIGURATION",g.id)
@@ -426,8 +429,8 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val u=User(id(),a.groupId,n,Rules.STUDENT,null,true,now());d.user(u)
   return Student(id(),u.id,a.groupId,n,no,true).also{d.student(it);audit(a,"CREATE_STUDENT",it.id)}
  }
- fun addStudent(name:String,number:String)=tx{addStudent(requireAccess("STUDENTS"),name,number)}
- fun updateStudent(sid:String,name:String,number:String,active:Boolean)=tx{
+ fun addStudent(name:String,number:String)=stateWrite{addStudent(requireAccess("STUDENTS"),name,number)}
+ fun updateStudent(sid:String,name:String,number:String,active:Boolean)=stateWrite{
   val a=requireAccess("STUDENTS");val s=requireNotNull(d.student(sid));require(s.groupId==a.groupId)
   val n=Rules.name(name);val no=Rules.universityId(number)
   require(d.students(a.groupId).none{it.id!=sid&&StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}){"رقم جامعي مكرر"}
@@ -490,7 +493,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(target.subject==subject&&target.draft.scope==ImportScope(a.id,a.groupId)&&target.type in setOf("REGULAR","CARRYOVER")){"تغيرت المادة أو الحساب؛ أعد تعيين الأعمدة"}
   SubjectCandidateReview(subject,target.type,projectStudentMapping(target.draft,mapping))
  }
- internal fun saveSubjectCandidates(preview:SubjectCandidateReview,sourceRows:Set<Int>):Int=tx{
+ internal fun saveSubjectCandidates(preview:SubjectCandidateReview,sourceRows:Set<Int>):Int=stateWrite{
   val a=owner();val s=subjectCandidateTarget(a,preview.subject.id)
   require(s==preview.subject&&preview.review.scope==ImportScope(a.id,a.groupId)){"تغيرت المادة أو الحساب؛ أعد المعاينة"}
   val review=preview.review;val source=requireNotNull(review.source)
@@ -539,7 +542,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val no=requireNotNull(CandidateRules.proposedId(number)){"أدخل رقمًا جامعيًا متحققًا منه"}
   d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
  }
- internal fun promoteSubjectCandidate(expected:SubjectCandidate,name:String,number:String,confirmed:Boolean):Student=tx{
+ internal fun promoteSubjectCandidate(expected:SubjectCandidate,name:String,number:String,confirmed:Boolean):Student=stateWrite{
   val a=owner();val item=checkedSubjectCandidate(a,expected)
   require(confirmed){"يلزم تأكيد الهوية والعضوية"}
   val row=CandidateRules.verified(name,number)
@@ -551,7 +554,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   audit(a,"SUBJECT_CANDIDATE_PROMOTE",item.id)
   st
  }
- internal fun resolveSubjectCandidate(expected:SubjectCandidate,studentId:String,number:String,confirmed:Boolean)=tx{
+ internal fun resolveSubjectCandidate(expected:SubjectCandidate,studentId:String,number:String,confirmed:Boolean)=stateWrite{
   val a=owner();val item=checkedSubjectCandidate(a,expected)
   require(confirmed){"تأكيد الهوية والعضوية مطلوب"}
   val no=requireNotNull(CandidateRules.proposedId(number))
@@ -565,7 +568,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(d.updateCandidateItem(item.copy(resolution="LINKED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=st.id))==1)
   audit(a,"SUBJECT_CANDIDATE_LINK",item.id)
  }
- internal fun editSubjectCandidate(expected:SubjectCandidate,name:String,number:String)=tx{
+ internal fun editSubjectCandidate(expected:SubjectCandidate,name:String,number:String)=stateWrite{
   val a=owner();val item=checkedSubjectCandidate(a,expected)
   val n=requireNotNull(CandidateRules.nameOrNull(name))
   val no=CandidateRules.proposedId(number)
@@ -576,12 +579,12 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(d.updateCandidateItem(item.copy(candidateName=n,candidateNumber=no,reasonCode=CandidateRules.reason(number,d.students(a.groupId).map{it.universityId}.toSet())))==1)
   audit(a,"SUBJECT_CANDIDATE_EDIT",item.id)
  }
- internal fun rejectSubjectCandidate(expected:SubjectCandidate,confirmed:Boolean)=tx{
+ internal fun rejectSubjectCandidate(expected:SubjectCandidate,confirmed:Boolean)=stateWrite{
   val a=owner();val item=checkedSubjectCandidate(a,expected);require(confirmed)
   require(d.updateCandidateItem(item.copy(resolution="REJECTED",reasonCode=null,candidateName=null,candidateNumber=null))==1)
   audit(a,"SUBJECT_CANDIDATE_REJECT",item.id)
  }
- internal fun saveUnresolvedCandidates(review:StudentReview,sourceRows:Set<Int>,commitSelected:Boolean=false):CandidateSaveResult=tx{
+ internal fun saveUnresolvedCandidates(review:StudentReview,sourceRows:Set<Int>,commitSelected:Boolean=false):CandidateSaveResult=stateWrite{
   val a=requireAccess("STUDENTS")
   require(review.scope==ImportScope(a.id,a.groupId)){"تغير الحساب أو المجموعة؛ أعد المعاينة"}
   val source=requireNotNull(review.source)
@@ -625,7 +628,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(current==expected.item){"تغيرت المسودة؛ أعد فتحها"}
   return current
  }
- internal fun editUnresolvedCandidate(expected:UnresolvedCandidate,name:String,number:String)=tx{
+ internal fun editUnresolvedCandidate(expected:UnresolvedCandidate,name:String,number:String)=stateWrite{
   val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
   val n=requireNotNull(CandidateRules.nameOrNull(name)){"الاسم غير صالح"}
   val no=CandidateRules.proposedId(number)
@@ -635,7 +638,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(d.updateCandidateItem(item.copy(candidateName=n,candidateNumber=no,reasonCode=CandidateRules.reason(number,existing,duplicate)))==1)
   audit(a,"CANDIDATE_EDIT",item.id)
  }
- internal fun promoteUnresolvedCandidate(expected:UnresolvedCandidate,name:String,number:String,confirmed:Boolean):Student=tx{
+ internal fun promoteUnresolvedCandidate(expected:UnresolvedCandidate,name:String,number:String,confirmed:Boolean):Student=stateWrite{
   val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
   require(confirmed){"يلزم تأكيد الهوية صراحة"}
   val row=CandidateRules.verified(name,number)
@@ -649,7 +652,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val no=requireNotNull(CandidateRules.proposedId(number)){"أدخل الرقم الجامعي المتحقق منه"}
   d.students(a.groupId).filter{StudentReviewRules.idKey(it.universityId)==StudentReviewRules.idKey(no)}
  }
- internal fun linkUnresolvedCandidate(expected:UnresolvedCandidate,studentId:String,number:String,confirmed:Boolean)=tx{
+ internal fun linkUnresolvedCandidate(expected:UnresolvedCandidate,studentId:String,number:String,confirmed:Boolean)=stateWrite{
   val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
   require(confirmed){"يلزم تأكيد الربط صراحة"}
   val no=requireNotNull(CandidateRules.proposedId(number))
@@ -658,7 +661,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(d.updateCandidateItem(item.copy(resolution="LINKED",reasonCode=null,candidateName=null,candidateNumber=null,studentId=studentId))==1)
   audit(a,"CANDIDATE_LINK",item.id)
  }
- internal fun discardUnresolvedCandidate(expected:UnresolvedCandidate,confirmed:Boolean)=tx{
+ internal fun discardUnresolvedCandidate(expected:UnresolvedCandidate,confirmed:Boolean)=stateWrite{
   val a=requireAccess("STUDENTS");val item=currentCandidate(a,expected)
   require(confirmed){"يلزم تأكيد الرفض"}
   require(d.updateCandidateItem(item.copy(resolution="REJECTED",reasonCode=null,candidateName=null,candidateNumber=null))==1)
@@ -692,7 +695,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  private fun importedItem(row:Int,student:String?=null,teacher:String?=null,subject:String?=null,lecture:String?=null)=
   ImportItem(id(),"",null,row,null,"CREATED",null,null,null,student,teacher,subject,lecture,null,null,null)
- internal fun commitStudentReview(review:StudentReview)=tx{
+ internal fun commitStudentReview(review:StudentReview)=stateWrite{
   val a=requireAccess("STUDENTS");val source=requireNotNull(review.source)
   val chosen=review.rows.filter{it.selected};val plan=review.plan()
   val students=insertReviewedStudents(a,review.scope,plan)
@@ -700,7 +703,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val items=chosen.zip(students).map{(row,student)->importedItem(row.sourceRow,student=student.id)}
   recordBatch(a,"STUDENTS",source,"group",null,null,review.rows.size,plan.map{listOf(it.name,it.number)},items)
  }
- internal fun commitStudentReview(scope:ImportScope,rows:List<ImportRow>)=tx{
+ internal fun commitStudentReview(scope:ImportScope,rows:List<ImportRow>)=stateWrite{
   insertReviewedStudents(requireAccess("STUDENTS"),scope,rows).size
  }
  // Caller owns the enclosing transaction, including batch history and its audit if applicable.
@@ -725,7 +728,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   d.bulkStudentAudits(audits)
   return students
  }
- fun importStudents(rows:List<ImportRow>)=tx{
+ fun importStudents(rows:List<ImportRow>)=stateWrite{
   val a=requireAccess("STUDENTS");require(rows.size in 1..5000)
   val used=d.students(a.groupId).map{StudentReviewRules.idKey(it.universityId)}.toMutableSet()
   rows.forEach{Rules.name(it.name);require(used.add(StudentReviewRules.idKey(Rules.universityId(it.number)))){"رقم جامعي مكرر"}}
@@ -777,7 +780,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(catalogContext(DraftKind.TIMETABLE,context.termId,context.schedule?.id)==context){"تغير الحساب أو البيانات؛ أعد المعاينة"}
   TimetableCatalogReview.propose(review)
  }
- internal fun commitTimetableCatalog(review:CatalogReview,confirmed:TimetableCatalogProposal):Int=tx{
+ internal fun commitTimetableCatalog(review:CatalogReview,confirmed:TimetableCatalogProposal):Int=stateWrite{
   val a=owner();val context=review.draft.context
   val proposal=proposeTimetableCatalog(review)
   require(proposal==confirmed&&proposal.hasChanges){"راجع السجلات المقترحة قبل الحفظ"}
@@ -792,7 +795,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   commitCatalogReview(review.copy(draft=review.draft.copy(context=updated)),allowJoint=true)
  }
  internal fun commitCatalogReview(review:CatalogReview):Int=commitCatalogReview(review,allowJoint=false)
- private fun commitCatalogReview(review:CatalogReview,allowJoint:Boolean):Int=tx{
+ private fun commitCatalogReview(review:CatalogReview,allowJoint:Boolean):Int=stateWrite{
   val original=review.draft.context;val kind=review.draft.kind
   val current=catalogContext(kind,original.termId,original.schedule?.id)
   require(current==original){"تغير الحساب أو البيانات؛ أعد المعاينة"}
@@ -835,11 +838,11 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun teachers(q:String=""):List<Teacher>{val a=requireAccess("TEACHERS");return Rules.sortedNames(d.teachers(a.groupId).filter{Rules.matches(it.name,"",q)},{it.name},{it.id})}
  fun teacherChoices():List<Teacher>{val a=current();require(canManage("SUBJECTS")||canManage("TEACHERS")||canManage("SCHEDULES"));return d.teachers(a.groupId).filter{it.active}}
- fun addTeacher(name:String)=tx{
+ fun addTeacher(name:String)=stateWrite{
   val a=requireAccess("TEACHERS");val n=Rules.name(name);val u=User(id(),a.groupId,n,Rules.TEACHER,null,true,now());d.user(u)
   Teacher(id(),u.id,a.groupId,n,true).also{d.teacher(it);audit(a,"CREATE_TEACHER",it.id)}
  }
- fun updateTeacher(tid:String,name:String)=tx{
+ fun updateTeacher(tid:String,name:String)=stateWrite{
   val a=requireAccess("TEACHERS");val t=requireNotNull(d.teacher(tid));require(t.groupId==a.groupId)
   val n=Rules.name(name);d.updateTeacher(t.copy(name=n));d.updateUser(requireNotNull(d.user(t.userId)).copy(name=n));audit(a,"UPDATE_TEACHER",tid)
  }
@@ -854,19 +857,19 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  }
  fun terms():List<AcademicTerm>{val a=current();val st=scopedStudent(a);val time=now();return d.terms(a.groupId).filter{term->st==null||d.subjects(term.id).any{scopedEligible(a,st,it,term,time)}}}
  fun activeTerm()=terms().firstOrNull{it.status=="ACTIVE"}
- fun createTerm(name:String)=tx{
+ fun createTerm(name:String)=stateWrite{
   val a=owner();require(d.terms(a.groupId).none{it.status=="ACTIVE"}){"أغلق الفصل النشط أولًا"}
   AcademicTerm(id(),a.groupId,Rules.name(name),"ACTIVE",now()).also{d.term(it);audit(a,"CREATE_TERM",it.id)}
  }
- fun closeTerm(tid:String)=tx{
+ fun closeTerm(tid:String)=stateWrite{
   val a=owner();val t=requireNotNull(d.term(tid));require(t.groupId==a.groupId&&t.status=="ACTIVE")
   d.updateTerm(t.copy(status="CLOSED"));audit(a,"CLOSE_TERM",tid)
  }
- fun activateTerm(tid:String)=tx{
+ fun activateTerm(tid:String)=stateWrite{
   val a=owner();val t=requireNotNull(d.term(tid));require(t.groupId==a.groupId&&t.status=="CLOSED"&&d.terms(a.groupId).none{it.status=="ACTIVE"})
   d.updateTerm(t.copy(status="ACTIVE"));audit(a,"ACTIVATE_TERM",tid)
  }
- fun archiveTerm(tid:String)=tx{
+ fun archiveTerm(tid:String)=stateWrite{
   val a=owner();val t=requireNotNull(d.term(tid));require(t.groupId==a.groupId&&t.status!="ARCHIVED")
   d.updateTerm(t.copy(status="ARCHIVED"));audit(a,"ARCHIVE_TERM",tid)
  }
@@ -881,11 +884,11 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    else->d.subjects(tid)
   }
  }
- fun addSubject(tid:String,teacherId:String,name:String)=tx{
+ fun addSubject(tid:String,teacherId:String,name:String)=stateWrite{
   val a=requireAccess("SUBJECTS");termFor(a,tid,true);require(d.teacher(teacherId)?.groupId==a.groupId)
   Subject(id(),tid,teacherId,Rules.name(name),true).also{d.subject(it);audit(a,"CREATE_SUBJECT",it.id)}
  }
- fun updateSubject(sid:String,teacherId:String,name:String,active:Boolean)=tx{
+ fun updateSubject(sid:String,teacherId:String,name:String,active:Boolean)=stateWrite{
   val a=requireAccess("SUBJECTS",sid);val s=requireNotNull(d.subject(sid));termFor(a,s.termId,true);require(d.teacher(teacherId)?.groupId==a.groupId)
   require(teacherId==s.teacherId||d.subjectTeachers(sid).none{it.teacherId==teacherId&&it.validUntil==null}){"أنه التكليف الإضافي للدكتور أولًا قبل اختياره دكتورًا أساسيًا"}
   d.updateSubject(s.copy(teacherId=teacherId,name=Rules.name(name),active=active));audit(a,"UPDATE_SUBJECT",sid)
@@ -899,12 +902,12 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  private fun ownedStudent(a:User,id:String)=requireNotNull(d.student(id)).also{require(it.groupId==a.groupId){"الطالب خارج المجموعة"}}
  private fun nextBoundary(values:List<Long>):Long=maxOf(now(),(values.maxOrNull()?:0)+1)
  fun subgroups(tid:String):List<Subgroup>{val a=owner();termFor(a,tid);return d.subgroups(tid)}
- fun addSubgroup(tid:String,label:String)=tx{
+ fun addSubgroup(tid:String,label:String)=stateWrite{
   val a=owner();termFor(a,tid,true);val name=catalogLabel(label,200)
   require(d.subgroups(tid).none{it.labelKey==name}){"اسم المجموعة الفرعية موجود"}
   Subgroup(id(),tid,name,name,true,now()).also{d.subgroup(it);audit(a,"CREATE_SUBGROUP",it.id)}
  }
- fun archiveSubgroup(gid:String)=tx{
+ fun archiveSubgroup(gid:String)=stateWrite{
   val a=owner();val g=ownedSubgroup(a,gid,true);require(g.active)
   require(d.subgroupInUse(gid)==0){"المجموعة مرتبطة بجدول؛ لا يمكن أرشفتها الآن"}
   d.subgroupHistory(gid).filter{it.validUntil==null}.forEach{d.updateStudentSubgroup(it.copy(validUntil=nextBoundary(listOf(it.validFrom))))}
@@ -915,7 +918,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val ids=d.subgroupHistory(gid).filter{it.validUntil==null}.map{it.studentId}.toSet()
   return d.students(a.groupId).filter{it.id in ids}
  }
- fun setSubgroupMember(gid:String,sid:String,include:Boolean)=tx{
+ fun setSubgroupMember(gid:String,sid:String,include:Boolean)=stateWrite{
   val a=owner();val g=ownedSubgroup(a,gid,true);val s=ownedStudent(a,sid)
   require(g.active&&(!include||s.active&&s.enrollmentScope==StudentEligibility.GROUP_REGULAR)){"المجموعة الفرعية مخصصة للطلاب المنتظمين"}
   val history=d.subgroupHistory(gid).filter{it.studentId==sid}
@@ -929,7 +932,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val ids=d.subjectTeachers(sid).filter{it.validUntil==null}.map{it.teacherId}.toSet()
   return d.teachers(a.groupId).filter{it.id in ids}.map{it to (it.id==s.teacherId)}
  }
- fun setAdditionalTeacher(sid:String,teacherId:String,include:Boolean)=tx{
+ fun setAdditionalTeacher(sid:String,teacherId:String,include:Boolean)=stateWrite{
   val a=owner();val s=ownedSubject(a,sid,true);val teacher=requireNotNull(d.teacher(teacherId))
   require(s.active&&teacher.groupId==a.groupId&&(!include||teacher.active))
   require(s.teacherId!=teacherId){"الدكتور الأساسي يدار من تعديل المادة"}
@@ -944,11 +947,11 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val rows=d.membershipHistory(sid).filter{it.validUntil==null}.associateBy{it.studentId}
   return d.students(a.groupId).mapNotNull{s->rows[s.id]?.let{s to it.enrollmentType}}
  }
- fun setMembershipMode(sid:String,mode:String)=tx{
+ fun setMembershipMode(sid:String,mode:String)=stateWrite{
   val a=owner();val s=ownedSubject(a,sid,true);require(s.active&&mode in listOf("UNVERIFIED","ALL_GROUP","EXPLICIT"))
   d.updateSubject(s.copy(membershipMode=mode));audit(a,"SET_MEMBERSHIP_MODE",sid,mode)
  }
- fun setSubjectMember(sid:String,studentId:String,type:String?)=tx{
+ fun setSubjectMember(sid:String,studentId:String,type:String?)=stateWrite{
   val a=owner();val s=ownedSubject(a,sid,true);val st=ownedStudent(a,studentId)
   require(s.active&&(type==null||st.active));require(type==null||type in listOf("REGULAR","CARRYOVER"))
   val history=d.membershipHistory(sid).filter{it.studentId==studentId};val open=history.singleOrNull{it.validUntil==null}
@@ -962,24 +965,24 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   audit(a,if(type==null)"END_SUBJECT_MEMBER" else "SET_SUBJECT_MEMBER",sid,studentId)
  }
  fun rooms():List<RoomRecord>{val a=owner();return d.rooms(a.groupId)}
- fun addRoom(label:String)=tx{
+ fun addRoom(label:String)=stateWrite{
   val a=owner();val name=catalogLabel(label,100);require(d.rooms(a.groupId).none{it.labelKey==name}){"القاعة موجودة"}
   RoomRecord(id(),a.groupId,name,name,true,now()).also{d.room(it);audit(a,"CREATE_ROOM",it.id)}
  }
- fun setRoomActive(rid:String,active:Boolean)=tx{
+ fun setRoomActive(rid:String,active:Boolean)=stateWrite{
   val a=owner();val room=requireNotNull(d.room(rid));require(room.groupId==a.groupId)
   require(active||d.roomInUse(rid)==0){"القاعة مرتبطة بجدول قائم"}
   d.updateRoom(room.copy(active=active));audit(a,"SET_ROOM_ACTIVE",rid,active.toString())
  }
  fun admins():List<User>{val a=owner();return d.users(a.groupId).filter{it.role==Rules.DEPUTY}}
- fun createDeputy(name:String,permissions:Set<String>,subjectId:String?=null)=tx{
+ fun createDeputy(name:String,permissions:Set<String>,subjectId:String?=null)=stateWrite{
   val a=owner();require(permissions.isNotEmpty()&&permissions.all{it in Rules.permissions})
   if(subjectId!=null){val sub=requireNotNull(d.subject(subjectId));termFor(a,sub.termId,true);require(permissions.all{it in Rules.subjectPermissions})}
   d.permissions(permissions.map(::Permission))
   val u=User(id(),a.groupId,Rules.name(name),Rules.DEPUTY,null,true,now());d.user(u)
   permissions.forEach{d.delegation(Delegation(id(),u.id,it,subjectId,true,now()))};audit(a,"GRANT_DEPUTY",u.id);u
  }
- fun revokeDeputy(uid:String)=tx{
+ fun revokeDeputy(uid:String)=stateWrite{
   val a=owner();val u=requireNotNull(d.user(uid));require(u.groupId==a.groupId&&u.role==Rules.DEPUTY)
   d.delegations(uid).forEach{d.updateDelegation(it.copy(active=false))};d.updateUser(u.copy(active=false));invalidateBinding(a,uid,"DELEGATION_REVOKED");audit(a,"REVOKE_DEPUTY",uid)
  }
@@ -1005,7 +1008,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(assignment.subgroupLabelSnapshot==null&&
    (if(roomKey.isEmpty()) assignment.roomId==null else room!=null&&room.groupId==groupId&&room.labelKey==roomKey)){"تعيين المحاضرة غير مدعوم"}
  }
- fun newSchedule(tid:String,week:LocalDate,copyPrevious:Boolean)=tx{
+ fun newSchedule(tid:String,week:LocalDate,copyPrevious:Boolean)=stateWrite{
   val a=current();require(canManage("SCHEDULES"));termFor(a,tid,true);require(Rules.week(week)==week)
   val all=d.schedules(tid);val rev=(all.filter{it.weekStart==week.toString()}.maxOfOrNull{it.revision}?:0)+1
   require(d.approvedForGroup(a.groupId,week.toString()).isEmpty()){"يوجد جدول معتمد؛ انسخه للتعديل"}
@@ -1021,7 +1024,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }
   audit(a,"CREATE_SCHEDULE",s.id);s
  }
- fun reviseApproved(scheduleId:String)=tx{
+ fun reviseApproved(scheduleId:String)=stateWrite{
   val a=requireAccess("SCHEDULES");val old=requireNotNull(d.schedule(scheduleId));termFor(a,old.termId,true)
   require(old.status=="APPROVED"&&d.approvedForGroup(a.groupId,old.weekStart).singleOrNull()?.id==old.id){"الجدول ليس النسخة الحالية"}
   val copied=d.lectures(old.id)
@@ -1065,7 +1068,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val sub=requireNotNull(d.subject(subjectId));require(sub.termId==s.termId&&sub.active)
   lectureId?.let{val old=requireNotNull(d.lecture(it));require(old.scheduleId==s.id);requireAccess("SCHEDULES",old.subjectId);requireLegacyAssignment(old)}
  }
- fun putLecture(scheduleId:String,lectureId:String?,subjectId:String,date:LocalDate,start:Int,end:Int,room:String,status:String,teacherId:String?=null,expectedActor:String?=null)=tx{
+ fun putLecture(scheduleId:String,lectureId:String?,subjectId:String,date:LocalDate,start:Int,end:Int,room:String,status:String,teacherId:String?=null,expectedActor:String?=null)=stateWrite{
   val a=requireAccess("SCHEDULES",subjectId);require(expectedActor==null||a.id==expectedActor);val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
   val sub=requireNotNull(d.subject(subjectId));require(sub.termId==s.termId&&sub.active)
   require(Rules.validDay(LocalDate.parse(s.weekStart),date)&&start in 0..1439&&end in 1..1440&&end>start){"تاريخ أو وقت غير صالح"}
@@ -1088,7 +1091,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
  internal fun academicDisplayRows(scheduleId:String):Map<String,List<LectureAssignment>> =tx{
   owner();lectures(scheduleId).associate{it.id to d.lectureAssignments(it.id)}
  }
- internal fun configureAcademicAssignments(expectedActor:String,lectureId:String,choices:List<AcademicAssignmentChoice>,eventType:String,date:LocalDate?=null,start:Int?=null,end:Int?=null,status:String?=null)=tx{
+ internal fun configureAcademicAssignments(expectedActor:String,lectureId:String,choices:List<AcademicAssignmentChoice>,eventType:String,date:LocalDate?=null,start:Int?=null,end:Int?=null,status:String?=null)=stateWrite{
   val a=owner();require(a.id==expectedActor);val l=requireNotNull(d.lecture(lectureId));val s=requireNotNull(d.schedule(l.scheduleId))
   termFor(a,s.termId,true);require(s.status=="DRAFT"&&eventType in setOf("LECTURE","EXAM"))
   require(choices.size in 1..32&&choices.distinct().size==choices.size)
@@ -1115,7 +1118,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   rows.forEach{d.enrollmentAssignment(it)}
   d.updateSchedule(s.copy(actorId=a.id,updatedAt=now()));audit(a,"CONFIGURE_ACADEMIC_ASSIGNMENTS",l.id)
  }
- fun approve(scheduleId:String)=tx{
+ fun approve(scheduleId:String)=stateWrite{
   val a=requireAccess("SCHEDULES");val s=requireNotNull(d.schedule(scheduleId));termFor(a,s.termId,true);require(s.status=="DRAFT")
   val allLectures=d.lectures(s.id)
   require(allLectures.isNotEmpty()){"الجدول فارغ"}
@@ -1152,12 +1155,12 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   current.forEach{d.updateSchedule(it.copy(status="SUPERSEDED"))}
   d.updateSchedule(s.copy(status="APPROVED",actorId=a.id,updatedAt=approvedAt,approvedAt=approvedAt));audit(a,"APPROVE_SCHEDULE",s.id)
  }
- fun challenge(userId:String)=tx {
+ fun challenge(userId:String)=stateWrite {
   val a=owner();val u=requireNotNull(d.user(userId));require(u.groupId==a.groupId&&u.active&&u.role!=Rules.OWNER)
   EnrollmentChallenge(id(),userId,DeviceIdentity.nonce(),now()+600000,false).also{d.challenge(it);audit(a,"ISSUE_ENROLLMENT_CHALLENGE",userId)}
  }
  // Owner-side proof validation and encrypted one-time grant.
- fun approveDevice(challengeId:String,key:String,encryptionKey:String,proof:String,allowReplacement:Boolean,expectedUser:String?=null)=tx{
+ fun approveDevice(challengeId:String,key:String,encryptionKey:String,proof:String,allowReplacement:Boolean,expectedUser:String?=null)=stateWrite{
   val a=owner();val c=requireNotNull(d.challenge(challengeId));val u=requireNotNull(d.user(c.userId))
   require((expectedUser==null||expectedUser==u.id)&&u.groupId==a.groupId&&u.active&&u.role!=Rules.OWNER&&!c.consumed&&now()<c.expiresAt)
   val assignmentWire=proof.startsWith("v6:")
@@ -1209,14 +1212,14 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   grant+"|"+signed
  }
  fun ownerFingerprint():String {owner();return fingerprint(identity.publicKey)}
- fun challengeText(userId:String,advanced:Boolean=false,scoped:Boolean=false,historical:Boolean=false,assignmentWire:Boolean=false):String=tx{
+ fun challengeText(userId:String,advanced:Boolean=false,scoped:Boolean=false,historical:Boolean=false,assignmentWire:Boolean=false):String=stateWrite{
   val a=owner()
   if(scoped)require(d.studentForUser(userId)?.let{it.groupId==a.groupId&&it.active&&it.enrollmentScope==StudentEligibility.SUBJECT_ONLY}==true){"V4 مخصص للطالب المقيد بمادة"}
   val issued=challenge(userId)
   val c=if(assignmentWire||historical)issued.copy(nonce=(if(assignmentWire)"v6." else "v5.")+issued.nonce).also{d.updateChallenge(it)}else issued
   (listOf(a.groupId,c.userId,c.id,c.nonce)+when{assignmentWire->listOf("CATALOG-v6",c.expiresAt.toString());historical->listOf("CATALOG-v5",c.expiresAt.toString());scoped->listOf("CATALOG-v4",c.expiresAt.toString());advanced->listOf("CATALOG-v3");else->emptyList()}).joinToString("|")
  }
- internal fun issueDeviceLink(userId:String,replace:Boolean):String=tx{
+ internal fun issueDeviceLink(userId:String,replace:Boolean):String=stateWrite{
   val a=owner()
   val previous=d.binding(userId)
   require((previous!=null)==replace){"تحقق من حالة ارتباط الجهاز"}
@@ -1227,7 +1230,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   d.updateChallenge(c)
   listOf(a.groupId,c.userId,c.id,c.nonce,"CATALOG-v6",c.expiresAt).joinToString("|")
  }
- internal fun approveDeviceLink(userId:String,proofText:String,replace:Boolean):String=tx{
+ internal fun approveDeviceLink(userId:String,proofText:String,replace:Boolean):String=stateWrite{
   val p=proofText.trim().also{require(it.length in 1..4096)}.split("|")
   require(p.size==4){"نص إثبات الجهاز غير صالح"}
   val challenge=requireNotNull(d.challenge(p[0])){"التحدي غير معروف"}
@@ -1247,7 +1250,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val msg=when{assignmentWire->"HADER-ENROLL-v6|"+p.take(4).joinToString("|")+"|"+p[5];historical->"HADER-ENROLL-v5|"+p.take(4).joinToString("|")+"|"+p[5];scoped->"HADER-ENROLL-v4|"+p.take(4).joinToString("|")+"|"+p[5];advanced->"HADER-ENROLL-v3|"+p.take(4).joinToString("|");else->"HADER-ENROLL-v1|"+p.take(4).joinToString("|")}+"|"+identity.publicKey+"|"+identity.encryptionKey
   return p[2]+"|"+identity.publicKey+"|"+identity.encryptionKey+"|"+(when{assignmentWire->"v6:";historical->"v5:";scoped->"v4:";advanced->"v3:";else->""})+identity.sign(msg)
  }
- fun acceptGrant(token:String,expectedChallenge:String,expectedFingerprint:String,expectedContext:String?=null)=tx{
+ fun acceptGrant(token:String,expectedChallenge:String,expectedFingerprint:String,expectedContext:String?=null)=stateWrite{
   require(actor()==null&&token.length<2_000_000)
   val parts=token.trim().split("|");require(parts.size==6&&parts[0] in setOf("HADER-GRANT-v2","HADER-GRANT-v3","HADER-GRANT-v4","HADER-GRANT-v5","HADER-GRANT-v6")){"إصدار تسجيل غير مدعوم"}
   val assignmentWire=parts[0]=="HADER-GRANT-v6"
@@ -1312,13 +1315,13 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val binding=d.binding(uid)
   if(binding==null)"UNLINKED" else if(binding.active)"LINKED" else "REVOKED"
  }
- internal fun revokeDevice(uid:String):String=tx{
+ internal fun revokeDevice(uid:String):String=stateWrite{
   val a=owner();val u=requireNotNull(d.user(uid));require(u.groupId==a.groupId&&u.role!=Rules.OWNER)
   require(d.binding(uid)?.active==true){"الجهاز غير مرتبط"}
   invalidateBinding(a,uid,"DEVICE_REVOKED")
   d.revocations(uid).first().signedNotice
  }
- internal fun applyMyDeviceRevocation(token:String)=tx{
+ internal fun applyMyDeviceRevocation(token:String)=stateWrite{
   val a=current();require(a.role!=Rules.OWNER)
   val parts=token.trim().also{require(it.length in 1..4096)}.split("|")
   require(parts.size==8&&parts[0]=="HADER-REVOKE-v1"&&parts[1]==a.groupId&&parts[2]==a.id){"الإلغاء يخص حسابًا آخر"}
@@ -1337,7 +1340,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val a=owner()
   d.openOwnershipTransfers(a.groupId).map{it to requireNotNull(d.user(it.candidateId)).name}
  }
- internal fun cancelOwnershipTransfer(transferId:String)=tx{
+ internal fun cancelOwnershipTransfer(transferId:String)=stateWrite{
   val a=owner();val t=requireNotNull(d.transfer(transferId))
   require(t.groupId==a.groupId&&t.status in setOf("PENDING","ACCEPTED_PENDING_HANDOVER")){"عرض النقل غير قابل للإلغاء"}
   d.updateTransfer(t.copy(status="CANCELLED"));audit(a,"CANCEL_TRANSFER",t.id)
@@ -1377,7 +1380,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   OwnershipFreezeStore.persistCancellation(root,claim,identity::sign,
    {message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)},::syncOwnershipDirectory)
  }
- fun pendingTransfer(candidateId:String)=tx{
+ fun pendingTransfer(candidateId:String)=stateWrite{
   val a=owner()
   require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا قبل إصدار عرض آخر"}
   val candidate=requireNotNull(d.user(candidateId));require(candidate.groupId==a.groupId&&candidate.role==Rules.DEPUTY&&candidate.active)
@@ -1416,7 +1419,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   }
   return t to proof
  }
- fun verifyTransferAcceptance(acceptance:String)=tx{
+ fun verifyTransferAcceptance(acceptance:String)=stateWrite{
   val a=owner()
   val (t,proof)=validateOwnershipAcceptance(a,acceptance,"PENDING")
   require(!d.hasAcceptedOwnershipTransfer(a.groupId)){"يوجد قبول معلق؛ ألغِه أولًا"}
@@ -1659,7 +1662,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   */
  internal fun applyPeerOwnershipTrust(input:java.io.InputStream,expectedPeerId:String):String{
   val notice=OwnershipPeerTrust.read(input)
-  return tx{
+  return stateWrite{
    val peer=current()
    require(peer.id==expectedPeerId&&peer.role in setOf(Rules.DEPUTY,Rules.STUDENT,Rules.TEACHER)){
     "هذا الإشعار لأجهزة المجموعة المرتبطة فقط"
