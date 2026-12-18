@@ -68,6 +68,63 @@ class PhaseTwoAndroidTest {
   assertEquals(student,peerDao.student(ref.id))
  }
 
+ @Test fun ownershipHoldRejectsStaleAttendanceWritesButAllowsReads(){
+  val name="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val root=java.io.File(context.noBackupFilesDir,"qa-attendance-"+name).apply{check(mkdir())}
+  val isolated=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=root
+  }
+  val localDb=HaderDatabase.openNamed(isolated,name)
+  try{
+   val today=LocalDate.now()
+   val day=if(today.dayOfWeek==java.time.DayOfWeek.FRIDAY)today.minusDays(1)else today
+   val zone=java.time.ZoneId.systemDefault()
+   val clock=java.time.Clock.fixed(day.atTime(12,0).atZone(zone).toInstant(),zone)
+   val owner=Administration(localDb,key,clock)
+   val actor=owner.createGroup("Synthetic hold group","Synthetic owner")
+   val student=owner.addStudent("طالب تجريبي","00061")
+   val teacher=owner.addTeacher("محاضر تجريبي")
+   val term=owner.createTerm("فصل تجريبي")
+   val subject=owner.addSubject(term.id,teacher.id,"مادة تجريبية")
+   owner.setMembershipMode(subject.id,"ALL_GROUP")
+   val week=owner.newSchedule(term.id,Rules.week(day),false)
+   val lecture=owner.putLecture(week.id,null,subject.id,day,600,660,"قاعة","SCHEDULED")
+   owner.approve(week.id)
+   val (_,studentKey)=other()
+   val studentService=Administration(extraDbs.last(),studentKey,clock)
+   val request=owner.issueDeviceLink(student.userId,false)
+   val grant=owner.approveDeviceLink(student.userId,studentService.proof(request),false)
+   studentService.acceptGrant(grant,request.split("|")[2],owner.ownerFingerprint(),request)
+   val session=owner.openAttendance(lecture.id)
+   val queuedProof=studentService.respondToAttendance(owner.attendanceChallenge(session.id))
+   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val sync:(java.io.File)->Unit={folder->
+    val fd=android.system.Os.open(folder.path,android.system.OsConstants.O_RDONLY,0)
+    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+   }
+   val keyDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey))
+   val hold=OwnershipRecipientHold(actor.groupId,actor.id,"synthetic-transfer",1,name,"a".repeat(64),
+    keyDigest,keyDigest,"b".repeat(64),"c".repeat(64),"d".repeat(64))
+   OwnershipFreezeStore.persistRecipientHold(root,hold,key::sign,verify,sync)
+   val expected="تعديلات الحضور معلّقة حتى إتمام أو إلغاء نقل المسؤولية"
+   assertEquals(expected,assertThrows(IllegalArgumentException::class.java){owner.acceptAttendanceProof(session.id,queuedProof)}.message)
+   assertEquals(expected,assertThrows(IllegalArgumentException::class.java){owner.markManualAttendance(session.id,student.id)}.message)
+   assertEquals(expected,assertThrows(IllegalArgumentException::class.java){owner.closeAttendance(session.id)}.message)
+   assertEquals(session,owner.attendanceView(lecture.id).session)
+   assertEquals(AttendanceRules.PENDING,owner.attendanceView(lecture.id).rows.single().record.status)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   // Remove only the isolated test fixture; the production path requires a signed resolution.
+   assertTrue(java.io.File(root,"ownership-recipient-hold").delete())
+   owner.acceptAttendanceProof(session.id,queuedProof)
+   owner.closeAttendance(session.id)
+   assertEquals(AttendanceRules.PRESENT,owner.attendanceView(lecture.id).rows.single().record.status)
+  }finally{
+   localDb.close()
+   context.deleteDatabase(name)
+   root.deleteRecursively()
+  }
+ }
+
  @Test fun consolidatedAttendanceBoundProofAndAuditedReview(){
   val zone=java.time.ZoneId.systemDefault()
   val today=LocalDate.now()

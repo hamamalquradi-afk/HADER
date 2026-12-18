@@ -58,6 +58,17 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   db.requireCurrentSelection()
   db.runInTransaction(java.util.concurrent.Callable{block()})
  }
+ // Keep report/recovery reads available; check the hold inside the same lock as attendance writes.
+ private fun <T> attendanceWrite(block:()->T):T=tx{
+  val root=db.ownershipFreezeRoot
+  if(root!=null){
+   val hold=OwnershipFreezeStore.readRecipientHold(root,{message,signature->
+    DeviceIdentity.verify(identity.publicKey,message,signature)
+   },::syncOwnershipDirectory)
+   require(hold==null){"تعديلات الحضور معلّقة حتى إتمام أو إلغاء نقل المسؤولية"}
+  }
+  block()
+ }
  fun createGroup(name:String,ownerName:String)=tx {
   require(d.localUser(identity.publicKey)==null){"يوجد حساب مسجل"}
   val g=StudyGroup(id(),Rules.name(name),identity.publicKey,now())
@@ -153,7 +164,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val subject=lecture.subjectLabelSnapshot?:requireNotNull(d.subject(lecture.subjectId)).name
   AttendanceReport(subject,lecture.date,view.rows.filter{(status==null||it.record.status==status)&&Rules.matches(it.student.name,it.student.universityId,query)})
  }
- internal fun openAttendance(lectureId:String):AttendanceSession=tx{
+ internal fun openAttendance(lectureId:String):AttendanceSession=attendanceWrite{
   val a=current();val (l,term)=attendanceLecture(a,lectureId,true)
   require(l.date==LocalDate.now(clock).toString()){"يمكن فتح الحضور لمحاضرات اليوم فقط"}
   require(d.attendanceSessions(l.logicalId).isEmpty()){"سجل حضور المحاضرة موجود بالفعل"}
@@ -167,7 +178,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   audit(a,"OPEN_ATTENDANCE",session.id)
   session
  }
- internal fun markManualAttendance(sessionId:String,studentId:String)=tx{
+ internal fun markManualAttendance(sessionId:String,studentId:String)=attendanceWrite{
   val a=current();val session=requireNotNull(d.attendanceSession(sessionId))
   val (lecture,term)=attendanceLecture(a,session.lectureId)
   require(session.status==AttendanceRules.OPEN){"جلسة الحضور مغلقة"}
@@ -179,7 +190,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   d.updateAttendanceRecord(row.copy(status=AttendanceRules.status(session.createdAt,time),createdAt=time))
   audit(a,"MARK_MANUAL_ATTENDANCE",row.id)
  }
- internal fun closeAttendance(sessionId:String)=tx{
+ internal fun closeAttendance(sessionId:String)=attendanceWrite{
   val a=current();val session=requireNotNull(d.attendanceSession(sessionId))
   attendanceLecture(a,session.lectureId)
   require(session.status==AttendanceRules.OPEN){"جلسة الحضور مغلقة"}
@@ -226,7 +237,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val response=(listOf("HADER-ATTEND-PROOF-v1")+parts+listOf(student.id,binding.revision)).joinToString("|")
   response+"|"+identity.sign(response)
  }
- internal fun acceptAttendanceProof(sessionId:String,token:String)=tx{
+ internal fun acceptAttendanceProof(sessionId:String,token:String)=attendanceWrite{
   val a=owner()
   val p=token.trim().also{require(it.length in 1..QrInput.MAX_TEXT)}.split("|")
   require(p.size==12&&p[0]=="HADER-ATTEND-PROOF-v1"&&p[3]==sessionId){"الإثبات لا يخص هذه الجلسة"}
@@ -256,7 +267,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val message=listOf("HADER-ATTEND-RECEIPT-v1",a.groupId,st.id,binding.revision,sessionId,session.lectureId,row.status,now()).joinToString("|")
   message+"|"+identity.sign(message)
  }
- internal fun importAttendanceReceipt(value:String)=tx{
+ internal fun importAttendanceReceipt(value:String)=attendanceWrite{
   val a=current();require(a.role==Rules.STUDENT)
   val p=value.trim().also{require(it.length in 1..1400)}.split("|")
   val student=requireNotNull(d.studentForUser(a.id));val binding=requireNotNull(d.binding(a.id))
@@ -317,7 +328,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   require(encrypted.length<AttendanceSyncWire.MAX_BYTES){"ملف المزامنة كبير جدًا"}
   AttendanceSyncWire.complete(encrypted,identity.sign(encrypted))
  }
- internal fun importAttendanceSync(token:String,request:String):Int=tx{
+ internal fun importAttendanceSync(token:String,request:String):Int=attendanceWrite{
   val a=current();require(a.role in setOf(Rules.TEACHER,Rules.DEPUTY))
   val binding=requireNotNull(d.binding(a.id))
   val q=request.trim().also{require(it.length in 1..1800)}.split("|")
@@ -340,7 +351,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val previous=d.latestAttendanceSync(a.id,sessionId)
   val digest=fingerprint(java.util.Base64.getEncoder().encodeToString(j.toString().toByteArray(Charsets.UTF_8)))
   if(previous!=null){
-   if(previous.createdAt==issued&&previous.reason==digest)return@tx rows.length()
+   if(previous.createdAt==issued&&previous.reason==digest)return@attendanceWrite rows.length()
    require(issued>previous.createdAt){"ملف المزامنة قديم أو متعارض"}
   }
   if(session==null){
@@ -388,7 +399,7 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    }else if(canManageAttendance(lecture.id))AttendanceArchiveEntry(lecture,label,session)else null
   }
  }
- internal fun reviseAttendance(sessionId:String,studentId:String,status:String,reason:String)=tx{
+ internal fun reviseAttendance(sessionId:String,studentId:String,status:String,reason:String)=attendanceWrite{
   val a=current();val session=requireNotNull(d.attendanceSession(sessionId))
   attendanceLecture(a,session.lectureId)
   require(session.status==AttendanceRules.CLOSED){"أغلق جلسة الحضور قبل إعادة التحقق"}
