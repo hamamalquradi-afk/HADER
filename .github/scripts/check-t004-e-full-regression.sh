@@ -41,6 +41,8 @@ assert ("com.hader.attendance.ImportSourceGuardTest","zeroProgressStreamIsReject
 assert ("com.hader.attendance.AttendanceRulesTest","thirtyMinuteBoundaryAndRollback") in seen
 # Count alone cannot demonstrate that unrelated test growth retained these release checks.
 required_v3 = {
+    ("com.hader.attendance.StudentPdfSaveTest", "ownershipPayloadIsNeverCreatedWhenDestinationCannotOpen"),
+    ("com.hader.attendance.StudentPdfSaveTest", "committedOwnershipDocumentRejectsProviderThatSilentlyKeepsOnlyPrefix"),
     ("com.hader.attendance.QrExchangeTest", "realQrRoundTripKeepsExactCaseAndPunctuationAtMaximumLength"),
     ("com.hader.attendance.QrExchangeTest", "realQrDecoderRejectsTruncatedAndBlankFrames"),
     ("com.hader.attendance.ArabicRosterOrderTest", "mixedArabicRosterMatchesPreviousComparator"),

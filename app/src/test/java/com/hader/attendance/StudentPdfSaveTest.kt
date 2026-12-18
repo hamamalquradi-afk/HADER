@@ -27,4 +27,22 @@ class StudentPdfSaveTest{
   assertThrows(IllegalArgumentException::class.java){writeVerifiedStudentPdf(bytes,{null},{bytes.inputStream()})}
   assertThrows(IllegalArgumentException::class.java){writeVerifiedStudentPdf(bytes,{ByteArrayOutputStream()},{null})}
  }
+ @Test fun ownershipPayloadIsNeverCreatedWhenDestinationCannotOpen(){
+  var created=false
+  assertThrows(IllegalArgumentException::class.java){
+   writeVerifiedDocument({null},{null}){created=true;byteArrayOf(1)}
+  }
+  assertFalse(created)
+ }
+
+ @Test fun committedOwnershipDocumentRejectsProviderThatSilentlyKeepsOnlyPrefix(){
+  val signedFixture=byteArrayOf(1,2,3)
+  var committed=0
+  assertThrows(IllegalArgumentException::class.java){
+   writeVerifiedDocument({ByteArrayOutputStream()},{byteArrayOf(1,2).inputStream()}){
+    committed++;signedFixture
+   }
+  }
+  assertEquals(1,committed)
+ }
 }

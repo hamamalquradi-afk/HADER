@@ -675,7 +675,7 @@ class MainActivity:Activity(){
   val expected=request.scope.actorId?:return
   if(request.exporting)work({
    service.exportOwnershipSnapshot(this,request.acceptance,expected){sealed->
-    requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذر فتح وجهة الملف"}.use{it.write(sealed)}
+    writeVerifiedOwnershipDocument(uri){sealed}
    }
   }){
    if(request.scope==ImportPickerScope(navigation.current.route,actorId))
@@ -702,7 +702,7 @@ class MainActivity:Activity(){
       pendingOwnershipNotice==null&&pendingOwnershipSave==null&&pendingOwnershipCommit==null){
       pendingOwnershipCommit=OwnershipCommitRequest(scope,acceptance,receipt)
       try{startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
-       addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+       addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
        type="application/octet-stream";putExtra(Intent.EXTRA_TITLE,"hader-ownership-finalization.hader")
       },OWNERSHIP_FIRST_COMMIT)}catch(e:Exception){pendingOwnershipCommit=null;error(e)}
      }
@@ -721,8 +721,8 @@ class MainActivity:Activity(){
    val engine=service
    try{
     engine.authorizeOwner(expected)
-    requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذّر فتح وجهة الملف"}.use{output->
-     output.write(engine.finalizeOwnershipSenderFile(this,request.acceptance,request.receipt,expected))
+    writeVerifiedOwnershipDocument(uri){
+     engine.finalizeOwnershipSenderFile(this,request.acceptance,request.receipt,expected)
     }
     true
    }catch(e:Exception){
@@ -735,6 +735,11 @@ class MainActivity:Activity(){
     "ثُبّت النقل، لكن لم يُحفظ الملف. استخدم إعادة حفظ ملف تأكيد النقل.",Toast.LENGTH_LONG).show()
    recreate()
   }
+ }
+
+ private fun writeVerifiedOwnershipDocument(uri:android.net.Uri,payload:()->ByteArray){
+  writeVerifiedDocument({contentResolver.openOutputStream(uri,"wt")},
+   {contentResolver.openInputStream(uri)},payload)
  }
 
  private fun saveSettledOwnershipNotice(expected:String){
@@ -759,7 +764,7 @@ class MainActivity:Activity(){
   pendingOwnershipSave=OwnershipSave(scope,code,bytes)
   try{
    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
-    addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     type="application/octet-stream";putExtra(Intent.EXTRA_TITLE,name)
    },code)
   }catch(e:Exception){pendingOwnershipSave=null;error(e)}
@@ -778,7 +783,7 @@ class MainActivity:Activity(){
     service.authorizeOwner(requireNotNull(request.scope.actorId))
     require(service.hasPeerOwnershipNotice(this))
    }
-   requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذّر فتح وجهة الملف"}.use{it.write(request.bytes)}
+   writeVerifiedOwnershipDocument(uri){request.bytes}
   }){
    if(request.scope==ImportPickerScope(navigation.current.route,actorId))
     Toast.makeText(this,"تم حفظ الملف الموقّع",Toast.LENGTH_LONG).show()
