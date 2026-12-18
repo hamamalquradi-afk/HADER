@@ -70,13 +70,13 @@ class NativeUiAcceptanceTest {
  }
  private fun readQaDownload(name:String):ByteArray {
   require(name in setOf("hader-qa-template-first.pdf","hader-qa-template-repeat.pdf","hader-qa-template-cancel.pdf",
-   "hader-qa-errors-first.csv","hader-qa-errors-repeat.csv","hader-qa-errors-cancel.csv"))
+   "hader-qa-errors-first.csv","hader-qa-errors-repeat.csv","hader-qa-errors-cancel.csv","hader-qa-commit.hader"))
   return android.os.ParcelFileDescriptor.AutoCloseInputStream(
    automation.executeShellCommand("/system/bin/cat /sdcard/Download/"+name)
   ).use{it.readBytes()}
  }
- private fun openPdfPicker(name:String,action:String="حفظ قالب PDF للطلاب"){
-  click(action)
+ private fun openPdfPicker(name:String,action:String?="حفظ قالب PDF للطلاب"){
+  if(action!=null)click(action)
   waitNode{it.packageName?.toString()?.contains("documentsui",ignoreCase=true)==true}
   // Wait for the actual CREATE_DOCUMENT form, not an early window event.
   // Do not reopen the Downloads root if it is already selected (all API levels).
@@ -351,6 +351,92 @@ class NativeUiAcceptanceTest {
    c.deleteDatabase(ownerName);c.deleteDatabase(deputyName)
    val keys=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
    java.util.Collections.list(keys.aliases()).filter{it.startsWith(ownerAlias)}.forEach(keys::deleteEntry)
+  }
+ }
+
+ @Test fun firstOwnershipCommitRequiresRealDestinationAndExportsVerifiableFile(){
+  val c=inst.targetContext
+  val ownerName="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val deputyName="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val deputyRoot=java.io.File(c.noBackupFilesDir,"qa-commit-"+java.util.UUID.randomUUID()).apply{check(mkdir())}
+  val deputyContext=object:android.content.ContextWrapper(c){
+   override fun getNoBackupFilesDir()=deputyRoot
+  }
+  val alias="hader.qa.commit."+java.util.UUID.randomUUID()
+  val ownerDb=HaderDatabase.openNamed(c,ownerName)
+  val deputyDb=HaderDatabase.openNamed(deputyContext,deputyName)
+  val prefs=c.getSharedPreferences("hader-database",android.content.Context.MODE_PRIVATE)
+  val prior=prefs.getString("active",null)
+  var launched=false
+  val filename="hader-qa-commit.hader"
+  fun removeTestDownload(){
+   automation.executeShellCommand("rm -f /sdcard/Download/"+filename).use{
+    android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use{input->input.readBytes()}
+   }
+  }
+  try{
+   removeTestDownload()
+   val owner=Administration(ownerDb,DeviceIdentity())
+   val actor=owner.createGroup("QA Commit Group","QA Commit Owner")
+   owner.addStudent("QA Retained Student","00491")
+   val deputy=owner.createDeputy("QA Successor",setOf("STUDENTS"))
+   val receiver=Administration(deputyDb,DeviceIdentity(alias))
+   val request=owner.issueDeviceLink(deputy.id,false)
+   receiver.acceptGrant(owner.approveDeviceLink(deputy.id,receiver.proof(request),false),
+    request.split("|")[2],owner.ownerFingerprint(),request)
+   val offer=owner.pendingTransfer(deputy.id)
+   val acceptance=receiver.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
+   owner.verifyTransferAcceptance(acceptance)
+   val sealed=owner.prepareOwnershipSnapshot(c,acceptance,actor.id)
+   val receipt=receiver.stageOwnershipSnapshot(deputyContext,sealed,acceptance,deputy.id,guardedReceipt=true)
+   assertTrue(prefs.edit().putString("active",ownerName).commit())
+   inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+   launched=true
+   click("إدارة المسؤولين")
+   fun open(){
+    click("إتمام نقل المسؤولية وحفظ التأكيد")
+    enter(0,acceptance);enter(1,receipt);click("حفظ")
+    click("تأكيد")
+    waitNode{it.packageName?.toString()?.contains("documentsui",true)==true}
+   }
+   open()
+   automation.executeShellCommand("input keyevent 4").use{
+    android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use{input->input.readBytes()}
+   }
+   text("إتمام نقل المسؤولية وحفظ التأكيد")
+   assertFalse(owner.isCommittedOwnershipSender())
+   assertEquals(actor.id,owner.actor()?.id)
+   assertEquals("00491",owner.students().single().universityId)
+   open()
+   openPdfPicker(filename,action=null)
+   clickMatching("DocumentsUI Save"){it.text?.toString()?.equals("Save",true)==true&&
+    it.packageName?.toString()?.contains("documentsui",true)==true}
+   val deadline=android.os.SystemClock.elapsedRealtime()+35000
+   var recovered=false
+   var detail=""
+   while(!recovered&&android.os.SystemClock.elapsedRealtime()<deadline){
+    val screen=nodes(automation.rootInActiveWindow)
+    if(screen.any{it.text?.toString()=="تعذر التنفيذ"}){
+     detail=screen.mapNotNull{it.text?.toString()}.joinToString(" | ")
+     break
+    }
+    recovered=screen.any{it.text?.toString()=="إعادة حفظ ملف تأكيد النقل"}
+    if(!recovered)android.os.SystemClock.sleep(200)
+   }
+   assertTrue("Expected frozen-sender screen; marker="+owner.committedOwnershipSenderId()+"; "+detail,recovered)
+   assertEquals(actor.id,owner.committedOwnershipSenderId())
+   assertArrayEquals(owner.reexportCommittedOwnershipFile(c,acceptance,receipt,actor.id),readQaDownload(filename))
+   assertEquals(offer.id,receiver.stageCommittedOwnershipFile(deputyContext,acceptance,readQaDownload(filename).inputStream(),deputy.id))
+  }finally{
+   if(launched){inst.runOnMainSync{
+    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().forEach{it.finish()}
+   };inst.waitForIdleSync()}
+   assertTrue(prefs.edit().apply{if(prior==null)remove("active")else putString("active",prior)}.commit())
+   ownerDb.close();deputyDb.close()
+   c.deleteDatabase(ownerName);c.deleteDatabase(deputyName);deputyRoot.deleteRecursively()
+   val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+   java.util.Collections.list(store.aliases()).filter{it.startsWith(alias)}.forEach(store::deleteEntry)
+   removeTestDownload()
   }
  }
 

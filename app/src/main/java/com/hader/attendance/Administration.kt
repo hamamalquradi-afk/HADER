@@ -1534,8 +1534,10 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   expectedOwnerId:String):String=withVerifiedOwnershipReceipt(context,acceptance,receipt,expectedOwnerId){it.envelopeDigest}
 
  /** Stage restart evidence only; no export, freeze, role change, or database switch. */
- internal fun stageOwnershipActivation(context:android.content.Context,acceptance:String,receipt:String,expectedOwnerId:String){
+ internal fun stageOwnershipActivation(context:android.content.Context,acceptance:String,receipt:String,expectedOwnerId:String,
+  requireGuardedReceipt:Boolean=false){
   withVerifiedOwnershipReceipt(context,acceptance,receipt,expectedOwnerId){claim->
+   if(requireGuardedReceipt)requireGuardedOwnershipReceipt(requireNotNull(OwnershipSnapshotReceipt.parse(receipt)),claim)
    val root=requireNotNull(db.ownershipFreezeRoot){"تعذّر تحديد مساحة تجهيز نقل الملكية"}
    require(root.canonicalFile==context.noBackupFilesDir.canonicalFile){"مساحة النقل لا تطابق قاعدة البيانات الحالية"}
    val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)}
@@ -1589,15 +1591,20 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
     "أغلق جلسات الحضور المفتوحة قبل تأكيد نقل الملكية"
    }
    val transfer=requireNotNull(d.transfer(claim.transferId))
-   val binding=requireNotNull(d.binding(claim.successorId))
-   OwnershipSnapshotReceipt.requireGuarded(proof,claim.groupId,claim.successorId,fingerprintText(transfer.signedOffer)){
-    message,signature->DeviceIdentity.verify(binding.publicKey,message,signature)
-   }
+   requireGuardedOwnershipReceipt(proof,claim)
    val issuedAt=transfer.signedOffer.split("|")[5].toLong()
    val scope=OwnershipFreezeStore.preparedScope(root,claim,verify,::syncOwnershipDirectory)
    OwnershipFreezeStore.persistCommitted(root,scope,issuedAt,::now,identity::sign,verify,::syncOwnershipDirectory)
    // The signed, fsynced marker is the commit point. Never return the prepared token alone.
    OwnershipFreezeStore.resumeCommitted(root,scope,verify,::syncOwnershipDirectory)
+  }
+ }
+
+ private fun requireGuardedOwnershipReceipt(proof:OwnershipSnapshotReceipt.Proof,claim:OwnershipActivation.Claim){
+  val transfer=requireNotNull(d.transfer(claim.transferId))
+  val binding=requireNotNull(d.binding(claim.successorId))
+  OwnershipSnapshotReceipt.requireGuarded(proof,claim.groupId,claim.successorId,fingerprintText(transfer.signedOffer)){
+   message,signature->DeviceIdentity.verify(binding.publicKey,message,signature)
   }
  }
 

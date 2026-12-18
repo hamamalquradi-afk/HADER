@@ -24,6 +24,7 @@ private const val OWNERSHIP_FINALIZATION_IMPORT=83
 private const val OWNERSHIP_PEER_TRUST_IMPORT=84
 private const val OWNERSHIP_SETTLED_EXPORT=85
 private const val OWNERSHIP_FROZEN_RETRY=86
+private const val OWNERSHIP_FIRST_COMMIT=87
 
 class MainActivity:Activity(){
  private val worker=Executors.newSingleThreadExecutor()
@@ -46,6 +47,8 @@ class MainActivity:Activity(){
  private var pendingOwnershipNotice:OwnershipNoticeRequest?=null
  private data class OwnershipSave(val scope:ImportPickerScope,val code:Int,val bytes:ByteArray)
  private var pendingOwnershipSave:OwnershipSave?=null
+ private data class OwnershipCommitRequest(val scope:ImportPickerScope,val acceptance:String,val receipt:String)
+ private var pendingOwnershipCommit:OwnershipCommitRequest?=null
  private var frozenOwnershipSender:String?=null
  private data class CatalogTarget(val kind:DraftKind,val scope:ImportPickerScope,val termId:String?,val scheduleId:String?)
  private var pendingCatalog:CatalogTarget?=null
@@ -625,7 +628,7 @@ class MainActivity:Activity(){
  }
  private fun ownershipFile(exporting:Boolean){
   val scope=ImportPickerScope(navigation.current.route,actorId)
-  if(scope.actorId==null||scope.route.page!=(if(exporting)Page.ADMINS else Page.HOME)||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  if(scope.actorId==null||scope.route.page!=(if(exporting)Page.ADMINS else Page.HOME)||pendingOwnershipFile!=null||pendingOwnershipNotice!=null||pendingOwnershipCommit!=null)return
   form(if(exporting)"حفظ ملف النقل المشفّر" else "استلام ملف النقل المشفّر",
    listOf("نص إثبات القبول" to "")){v->
    val acceptance=v[0].trim()
@@ -634,7 +637,7 @@ class MainActivity:Activity(){
     if(exporting)service.authorizeOwnershipPreparation(acceptance)
     Unit
    }){
-    if(ImportPickerScope(navigation.current.route,actorId)!=scope||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return@work
+    if(ImportPickerScope(navigation.current.route,actorId)!=scope||pendingOwnershipFile!=null||pendingOwnershipNotice!=null||pendingOwnershipCommit!=null)return@work
     pendingOwnershipFile=OwnershipFileRequest(scope,acceptance,exporting)
     val picker=Intent(if(exporting)Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply{
      addCategory(Intent.CATEGORY_OPENABLE); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -644,8 +647,21 @@ class MainActivity:Activity(){
       putExtra(Intent.EXTRA_TITLE,"hader-ownership-prepared.hader")
      }
     }
-    try{startActivityForResult(picker,if(exporting)OWNERSHIP_PREPARE_EXPORT else OWNERSHIP_PREPARE_IMPORT)}
-    catch(e:Exception){pendingOwnershipFile=null;error(e)}
+    val openPicker={
+     try{startActivityForResult(picker,if(exporting)OWNERSHIP_PREPARE_EXPORT else OWNERSHIP_PREPARE_IMPORT)}
+     catch(e:Exception){pendingOwnershipFile=null;error(e)}
+    }
+    if(exporting)openPicker()
+    else{
+     pendingOwnershipFile=null
+     confirm("بعد استلام الملف المطابق، ستظل البيانات قابلة للعرض، لكن تعديلها سيتوقف حتى إتمام النقل أو تسجيل إلغائه الموقّع."){
+      if(!busy&&scope==ImportPickerScope(navigation.current.route,actorId)&&pendingOwnershipFile==null&&
+       pendingOwnershipNotice==null&&pendingOwnershipSave==null&&pendingOwnershipCommit==null){
+       pendingOwnershipFile=OwnershipFileRequest(scope,acceptance,false)
+       openPicker()
+      }
+     }
+    }
    }
   }
  }
@@ -666,12 +682,61 @@ class MainActivity:Activity(){
     showText("تم حفظ ملف التجهيز المشفّر","سلّم الملف للنائب المقصود، واطلب إقرار الاستلام. لم تُنقل الصلاحيات.")
   }else work({
    val bytes=requireNotNull(contentResolver.openInputStream(uri)){"تعذّر فتح الملف"}.use(OwnershipSnapshotWire::read)
-   service.stageOwnershipSnapshot(this,bytes,request.acceptance,expected)
+   service.stageOwnershipSnapshot(this,bytes,request.acceptance,expected,guardedReceipt=true)
   }){receipt->
    if(request.scope==ImportPickerScope(navigation.current.route,actorId))
-    showText("إقرار الاستلام — أرسله للمندوب",receipt)
+    showText("إقرار الاستلام المحمي — أرسله للمندوب",receipt)
   }
  }
+ private fun commitOwnershipFile(expected:String){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId!=expected||scope.route.page!=Page.ADMINS)return
+  form("إتمام نقل المسؤولية",listOf("نص إثبات القبول" to "","إقرار الاستلام المحمي" to "")){v->
+   val acceptance=v[0].trim()
+   val receipt=v[1].trim()
+   require(scope==ImportPickerScope(navigation.current.route,actorId)){"تغيّر الحساب؛ أعد فتح طلب النقل"}
+   work({service.stageOwnershipActivation(this,acceptance,receipt,expected,requireGuardedReceipt=true)}){
+    if(scope!=ImportPickerScope(navigation.current.route,actorId))return@work
+    confirm("اختيار وجهة الملف وحفظه يثبّتان قرار النقل ويوقفان صلاحيات المندوب الحالي. سلّم الملف الموقّع للنائب لإتمام النقل. لا يمكن التراجع بعد التثبيت."){
+     if(!busy&&scope==ImportPickerScope(navigation.current.route,actorId)&&pendingOwnershipFile==null&&
+      pendingOwnershipNotice==null&&pendingOwnershipSave==null&&pendingOwnershipCommit==null){
+      pendingOwnershipCommit=OwnershipCommitRequest(scope,acceptance,receipt)
+      try{startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+       addCategory(Intent.CATEGORY_OPENABLE);addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+       type="application/octet-stream";putExtra(Intent.EXTRA_TITLE,"hader-ownership-finalization.hader")
+      },OWNERSHIP_FIRST_COMMIT)}catch(e:Exception){pendingOwnershipCommit=null;error(e)}
+     }
+    }
+   }
+  }
+ }
+
+ private fun handleFirstOwnershipCommit(result:Int,uri:android.net.Uri?){
+  val request=pendingOwnershipCommit
+  pendingOwnershipCommit=null
+  if(request==null||result!=RESULT_OK||busy||request.scope!=ImportPickerScope(navigation.current.route,actorId)||
+   uri?.scheme!=android.content.ContentResolver.SCHEME_CONTENT)return
+  val expected=request.scope.actorId?:return
+  work({
+   val engine=service
+   try{
+    engine.authorizeOwner(expected)
+    requireNotNull(contentResolver.openOutputStream(uri,"wt")){"تعذّر فتح وجهة الملف"}.use{output->
+     output.write(engine.finalizeOwnershipSenderFile(this,request.acceptance,request.receipt,expected))
+    }
+    true
+   }catch(e:Exception){
+    if(engine.committedOwnershipSenderId()!=expected)throw e
+    false
+   }
+  }){saved->
+   actorId=null
+   Toast.makeText(this,if(saved)"حُفظ تأكيد النقل الموقّع" else
+    "ثُبّت النقل، لكن لم يُحفظ الملف. استخدم إعادة حفظ ملف تأكيد النقل.",Toast.LENGTH_LONG).show()
+   recreate()
+  }
+ }
+
  private fun saveSettledOwnershipNotice(expected:String){
   val scope=ImportPickerScope(navigation.current.route,actorId)
   if(scope.actorId!=expected||scope.route.page!=Page.HOME||pendingOwnershipSave!=null)return
@@ -690,7 +755,7 @@ class MainActivity:Activity(){
  }
  private fun chooseOwnershipSave(scope:ImportPickerScope,code:Int,name:String,bytes:ByteArray){
   if(busy||scope!=ImportPickerScope(navigation.current.route,actorId)||
-   pendingOwnershipSave!=null||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+   pendingOwnershipSave!=null||pendingOwnershipFile!=null||pendingOwnershipNotice!=null||pendingOwnershipCommit!=null)return
   pendingOwnershipSave=OwnershipSave(scope,code,bytes)
   try{
    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
@@ -745,7 +810,7 @@ class MainActivity:Activity(){
  }
  private fun receiveOwnershipFinalization(){
   val scope=ImportPickerScope(navigation.current.route,actorId)
-  if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null||pendingOwnershipCommit!=null)return
   form("استلام تأكيد نقل المسؤولية",listOf("نص إثبات القبول" to "")){values->
    val acceptance=values[0].trim()
    work({
@@ -757,14 +822,14 @@ class MainActivity:Activity(){
  }
  private fun receivePeerTrust(){
   val scope=ImportPickerScope(navigation.current.route,actorId)
-  if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+  if(scope.actorId==null||scope.route.page!=Page.HOME||pendingOwnershipFile!=null||pendingOwnershipNotice!=null||pendingOwnershipCommit!=null)return
   confirm("اختر الإشعار الموقّع الذي استلمته من المندوب الجديد. إذا صحّ التوقيع، ستُحدَّث هوية المندوب فقط."){
    chooseOwnershipNotice(scope,null)
   }
  }
  private fun chooseOwnershipNotice(scope:ImportPickerScope,acceptance:String?){
   if(busy||scope!=ImportPickerScope(navigation.current.route,actorId)||
-   pendingOwnershipFile!=null||pendingOwnershipNotice!=null)return
+   pendingOwnershipFile!=null||pendingOwnershipNotice!=null||pendingOwnershipCommit!=null)return
   pendingOwnershipNotice=OwnershipNoticeRequest(scope,acceptance)
   try{
    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
@@ -802,6 +867,10 @@ class MainActivity:Activity(){
  @Deprecated("Android activity result API")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode==OWNERSHIP_FIRST_COMMIT){
+   handleFirstOwnershipCommit(resultCode,data?.data)
+   return
+  }
   if(requestCode==OWNERSHIP_SETTLED_EXPORT||requestCode==OWNERSHIP_FROZEN_RETRY){
    handleOwnershipSave(requestCode,resultCode,data?.data)
    return
@@ -1434,6 +1503,7 @@ class MainActivity:Activity(){
     }
    }
   }
+  button("إتمام نقل المسؤولية وحفظ التأكيد"){actorId?.let{commitOwnershipFile(it)}}
   button("عرض إثبات إلغاء نقل المسؤولية"){actorId?.let{showOwnershipCancellation(it)}}
   button("إدارة عروض نقل المسؤولية"){
    work({service.openOwnershipTransfers()}){offers->
