@@ -77,6 +77,7 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
    }?:throw IllegalStateException()
    val c=Camera.open(index)
    camera=c
+   c.setErrorCallback{_,source->if(camera===source&&!isFinishing)cameraUnavailable()}
    val info=Camera.CameraInfo()
    Camera.getCameraInfo(index,info)
    c.setDisplayOrientation(info.orientation)
@@ -88,34 +89,39 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
    c.setPreviewDisplay(surface.holder)
    c.startPreview()
    scan(c)
-  }catch(_:Exception){
-   stopCamera()
-   Toast.makeText(this,"تعذر تشغيل الكاميرا؛ استخدم لصق النص",Toast.LENGTH_LONG).show()
-   finish()
-  }
+  }catch(_:Exception){cameraUnavailable()}
+ }
+
+ private fun cameraUnavailable(){
+  stopCamera()
+  if(isFinishing)return
+  Toast.makeText(this,"تعذر تشغيل الكاميرا؛ استخدم لصق النص",Toast.LENGTH_LONG).show()
+  finish()
  }
 
  private fun scan(c:Camera){
   if(camera!==c||!resumed)return
-  val size=c.parameters.previewSize
-  c.setOneShotPreviewCallback{bytes,source->
-   if(camera!==source||!resumed||isFinishing)return@setOneShotPreviewCallback
-   if(bytes==null||!QrInput.hasUsableFrame(size.width,size.height,bytes.size)){
-    // A rejected frame must not consume the only registered callback.
-    scan(c)
-    return@setOneShotPreviewCallback
-   }
-   decoder.execute{
-    val text=try{
-     val yuv=PlanarYUVLuminanceSource(bytes,size.width,size.height,0,0,size.width,size.height,false)
-     QRCodeReader().decode(BinaryBitmap(HybridBinarizer(yuv))).text
-    }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
-    runOnUiThread{
-     if(!isFinishing&&camera===c&&resumed){
-      if(text!=null&&QrInput.accepts(text)){
-       setResult(RESULT_OK,Intent().putExtra(QrExchange.RESULT,text))
-       finish()
-      }else scan(c)
+  QrCameraCalls.rearm(::cameraUnavailable){
+   val size=c.parameters.previewSize
+   c.setOneShotPreviewCallback{bytes,source->
+    if(camera!==source||!resumed||isFinishing)return@setOneShotPreviewCallback
+    if(bytes==null||!QrInput.hasUsableFrame(size.width,size.height,bytes.size)){
+     // A rejected frame must not consume the only registered callback.
+     scan(c)
+     return@setOneShotPreviewCallback
+    }
+    decoder.execute{
+     val text=try{
+      val yuv=PlanarYUVLuminanceSource(bytes,size.width,size.height,0,0,size.width,size.height,false)
+      QRCodeReader().decode(BinaryBitmap(HybridBinarizer(yuv))).text
+     }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
+     runOnUiThread{
+      if(!isFinishing&&camera===c&&resumed){
+       if(text!=null&&QrInput.accepts(text)){
+        setResult(RESULT_OK,Intent().putExtra(QrExchange.RESULT,text))
+        finish()
+       }else scan(c)
+      }
      }
     }
    }
@@ -125,6 +131,6 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
  private fun stopCamera(){
   val c=camera?:return
   camera=null
-  try{c.setPreviewCallback(null);c.stopPreview()}finally{c.release()}
+  QrCameraCalls.close({c.setPreviewCallback(null);c.setErrorCallback(null)},c::stopPreview,c::release)
  }
 }

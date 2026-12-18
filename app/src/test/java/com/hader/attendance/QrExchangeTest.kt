@@ -23,4 +23,21 @@ class QrExchangeTest {
   assertFalse(QrInput.hasUsableFrame(-2,-2,4))
   assertFalse(QrInput.hasUsableFrame(Int.MAX_VALUE,Int.MAX_VALUE,Int.MAX_VALUE))
  }
+ @Test fun cameraLossWhileRearmingUsesFallbackOnce(){
+  var unavailable=0
+  QrCameraCalls.rearm({unavailable++}){throw SecurityException()}
+  QrCameraCalls.rearm({unavailable++}){throw RuntimeException("camera service lost")}
+  QrCameraCalls.rearm({unavailable++}){}
+  org.junit.Assert.assertEquals(2,unavailable)
+ }
+
+ @Test fun cameraCleanupAttemptsReleaseEvenIfCallbacksAndPreviewAreUnavailable(){
+  val calls=mutableListOf<String>()
+  QrCameraCalls.close(
+   {calls.add("detach");throw RuntimeException("callback unavailable")},
+   {calls.add("stop");throw RuntimeException("preview unavailable")},
+   {calls.add("release");throw RuntimeException("already disconnected")}
+  )
+  org.junit.Assert.assertEquals(listOf("detach","stop","release"),calls)
+ }
 }
