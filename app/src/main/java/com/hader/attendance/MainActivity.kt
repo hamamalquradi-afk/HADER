@@ -359,6 +359,7 @@ class MainActivity:Activity(){
     }}
     button("استلام ملف تجهيز نقل المسؤولية"){ownershipFile(false)}
     button("استلام تأكيد نقل المسؤولية"){receiveOwnershipFinalization()}
+    button("تسجيل إلغاء نقل المسؤولية"){receiveOwnershipCancellation(u.id)}
    }
    if(u.role!=Rules.OWNER)button("تحديث هوية المندوب من ملف موقّع"){receivePeerTrust()}
    if(u.role==Rules.OWNER){
@@ -716,6 +717,30 @@ class MainActivity:Activity(){
   }){
    if(request.scope==ImportPickerScope(navigation.current.route,actorId))
     Toast.makeText(this,"تم حفظ الملف الموقّع",Toast.LENGTH_LONG).show()
+  }
+ }
+ private fun receiveOwnershipCancellation(expected:String){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId!=expected||scope.route.page!=Page.HOME)return
+  form("إلغاء النقل على جهاز النائب",listOf("نص إثبات القبول" to "","إقرار استلام النائب" to "",
+   "إثبات الإلغاء الموقّع من المندوب" to "")){values->
+   require(scope==ImportPickerScope(navigation.current.route,actorId)){"تغيّر الحساب؛ أعد فتح نموذج الإلغاء"}
+   work({service.recordOwnershipCancellation(this,values[0].trim(),values[1].trim(),values[2].trim(),expected)}){
+    if(scope==ImportPickerScope(navigation.current.route,actorId))
+     AlertDialog.Builder(this).setTitle("حُفظ إلغاء النقل").setMessage(
+      "لا يمكن تفعيل هذا العرض مرة أخرى. لم تتغيّر بيانات الحضور أو صلاحيات الحساب.").setPositiveButton("حسنًا",null).show()
+   }
+  }
+ }
+ private fun showOwnershipCancellation(expected:String){
+  val scope=ImportPickerScope(navigation.current.route,actorId)
+  if(scope.actorId!=expected||scope.route.page!=Page.ADMINS)return
+  form("إثبات إلغاء عرض سابق",listOf("نص إثبات القبول" to "","إقرار استلام النائب" to "")){values->
+   require(scope==ImportPickerScope(navigation.current.route,actorId)){"تغيّر الحساب؛ أعد فتح نموذج الإلغاء"}
+   work({service.exportOwnershipCancellation(this,values[0].trim(),values[1].trim(),expected)}){wire->
+    if(scope==ImportPickerScope(navigation.current.route,actorId))
+     showText("إثبات الإلغاء الموقّع — سلّمه للنائب المعني",wire)
+   }
   }
  }
  private fun receiveOwnershipFinalization(){
@@ -1409,6 +1434,7 @@ class MainActivity:Activity(){
     }
    }
   }
+  button("عرض إثبات إلغاء نقل المسؤولية"){actorId?.let{showOwnershipCancellation(it)}}
   button("إدارة عروض نقل المسؤولية"){
    work({service.openOwnershipTransfers()}){offers->
     if(offers.isEmpty())Toast.makeText(this,"لا توجد عروض نقل مفتوحة",Toast.LENGTH_SHORT).show()
