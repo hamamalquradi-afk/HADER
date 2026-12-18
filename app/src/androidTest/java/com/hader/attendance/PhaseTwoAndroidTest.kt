@@ -521,6 +521,11 @@ class PhaseTwoAndroidTest {
    }
    assertEquals(0,file.size())
    owner.exportOwnershipSnapshot(outgoingContext,acceptance,actor.id){file.write(it)}
+   assertNull(OwnershipSnapshotStaging.readOutgoing(ownerRoot,actor.groupId,actor.id,cancelledOffer.id,sync))
+   assertEquals(cancellation,owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt.replaceAfterLast('|',"bad"),actor.id)
+   }
    val envelope=OwnershipSnapshotWire.read(file.toByteArray().inputStream())
    assertThrows(IllegalArgumentException::class.java){
     receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,actor.id)

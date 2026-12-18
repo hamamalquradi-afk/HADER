@@ -180,6 +180,50 @@ class OwnershipSnapshotStagingTest{
   assertArrayEquals(other,sealedFiles().single().readBytes())
  }
 
+ @Test fun outgoingCancellationReclaimsSlotsAndKeepsExactSignedReceiptBinding(){
+  val key=java.security.KeyPairGenerator.getInstance("EC").apply{initialize(256)}.generateKeyPair()
+  val pub=java.util.Base64.getEncoder().encodeToString(key.public.encoded)
+  fun sign(v:String)=java.util.Base64.getEncoder().encodeToString(java.security.Signature.getInstance("SHA256withECDSA").run{
+   initSign(key.private);update(v.toByteArray(Charsets.US_ASCII));sign()
+  })
+  fun verify(m:String,s:String)=DeviceIdentity.verify(pub,m,s)
+  val acceptance="a".repeat(64)
+  val record=OwnershipOutgoingRecord.seal(initial,"b".repeat(64),acceptance,::sign)
+  fun saveOutgoing(id:String)=OwnershipSnapshotStaging.persist(folder.root,"group","owner",id,record,
+   OwnershipSnapshotReceipt.digest(record),outgoing=true){}
+  fun reclaim(id:String,sync:(File)->Unit={})=OwnershipSnapshotStaging.reclaimCancelledOutgoing(
+   folder.root,"group","owner",id,acceptance,::sign,::verify,sync)
+  fun proof(id:String,digest:String=acceptance)=OwnershipSnapshotStaging.cancelledOutgoingDigest(
+   folder.root,"group","owner",id,digest,::verify){}
+  saveOutgoing("active")
+  for(i in 1..3)saveOutgoing("cancelled$i")
+  assertThrows(IllegalArgumentException::class.java){saveOutgoing("cancelled4")}
+  assertThrows(IOException::class.java){
+   reclaim("cancelled1"){dir->
+    if(dir.listFiles()?.any{it.name.endsWith(".cancelled")}==true)throw IOException("synthetic fsync interruption")
+   }
+  }
+  assertNotNull(OwnershipSnapshotStaging.readOutgoing(folder.root,"group","owner","cancelled1"){})
+  for(i in 1..3)reclaim("cancelled$i")
+  for(i in 4..7){saveOutgoing("cancelled$i");reclaim("cancelled$i")}
+  reclaim("cancelled1")
+  assertEquals(1,sealedFiles().size)
+  assertArrayEquals(record,OwnershipSnapshotStaging.readOutgoing(folder.root,"group","owner","active"){})
+  assertNull(proof("active"))
+  assertNull(OwnershipSnapshotStaging.cancelledOutgoingDigest(folder.root,"group","other","cancelled1",acceptance,::verify){})
+  for(i in 1..7)assertEquals(OwnershipSnapshotReceipt.digest(initial),proof("cancelled$i"))
+  assertThrows(IllegalArgumentException::class.java){proof("cancelled1","c".repeat(64))}
+  val archives=folder.root.walkTopDown().filter{it.name.endsWith(".cancelled")}.toList()
+  assertEquals(7,archives.size)
+  // Swapping compact proofs for two transfers must fail even with the same ciphertext and acceptance digest.
+  val first=archives[0].readBytes()
+  val second=archives[1].readBytes()
+  archives[0].writeBytes(second);archives[1].writeBytes(first)
+  var rejected=0
+  for(i in 1..7)try{proof("cancelled$i")}catch(_:IllegalArgumentException){rejected++}
+  assertEquals(2,rejected)
+ }
+
  private fun sealedFiles()=folder.root.walkTopDown().filter{it.name.endsWith(".sealed")}.toList()
  private fun save(id:String,bytes:ByteArray,sync:(File)->Unit={}){
   OwnershipSnapshotStaging.persist(folder.root,"group","deputy",id,bytes,OwnershipSnapshotReceipt.digest(bytes),syncDirectory=sync)

@@ -17,6 +17,9 @@ internal object OwnershipSnapshotStaging {
  private const val maxReadiness=4096
  private const val suffix=".sealed"
  private const val MAX_FILES=4
+ private const val cancelledSuffix=".cancelled"
+ private const val maxCancellationProof=1024
+ private val hexDigest=Regex("[0-9a-f]{64}")
 
  @Synchronized fun persist(root:File,groupId:String,userId:String,transferId:String,envelope:ByteArray,
   expectedDigest:String,outgoing:Boolean=false,syncDirectory:(File)->Unit){
@@ -69,18 +72,18 @@ internal object OwnershipSnapshotStaging {
  }
 
  private fun persistRecord(root:File,folder:String,groupId:String,userId:String,transferId:String,envelope:ByteArray,
-  expectedDigest:String,syncDirectory:(File)->Unit){
+  expectedDigest:String,syncDirectory:(File)->Unit,recordSuffix:String=suffix){
   val space=File(root,folder)
   require((space.isDirectory||space.mkdir())&&space.isDirectory){"تعذّر تجهيز مساحة نقل الملكية"}
   // A restored database cannot redirect or roll back this app-private, no-backup directory.
   syncDirectory(root)
-  val target=target(space,groupId,userId,transferId)
+  val target=target(space,groupId,userId,transferId,recordSuffix)
   val scratch=File(space,"pending.tmp")
   if(target.exists()){
    require(matches(target,envelope.size,expectedDigest)){"حُفظ ملف آخر لهذا النقل بالفعل"}
   }else{
    val files=requireNotNull(space.listFiles())
-   require(files.count{it.name.endsWith(suffix)}<MAX_FILES){"لا توجد مساحة لنقل ملكية جديد"}
+   require(recordSuffix!=suffix||files.count{it.name.endsWith(suffix)}<MAX_FILES){"لا توجد مساحة لنقل ملكية جديد"}
    try{
     FileOutputStream(scratch).use{stream->stream.write(envelope);stream.fd.sync()}
     Files.move(scratch.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE)
@@ -93,6 +96,50 @@ internal object OwnershipSnapshotStaging {
  @Synchronized fun readOutgoing(root:File,groupId:String,userId:String,transferId:String,
   syncDirectory:(File)->Unit):ByteArray?=
   read(root,outgoingFolder,groupId,userId,transferId,OwnershipOutgoingRecord.maxSize,syncDirectory)
+
+ /** The caller holds the DB transition guard and has proved this outgoing transfer is CANCELLED. */
+ @Synchronized fun reclaimCancelledOutgoing(root:File,groupId:String,ownerId:String,transferId:String,
+  acceptanceDigest:String,sign:(String)->String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val record=readOutgoing(root,groupId,ownerId,transferId,syncDirectory)?:return
+  val digest=OwnershipOutgoingRecord.open(record,acceptanceDigest,verify).envelopeDigest
+  if(cancelledOutgoingDigest(root,groupId,ownerId,transferId,acceptanceDigest,verify,syncDirectory)==null){
+   val message=cancellationProofMessage(groupId,ownerId,transferId,acceptanceDigest,digest)
+   val signature=sign(message)
+   require(signature.length in 1..512&&'|' !in signature&&verify(message,signature))
+   val bytes="$message|$signature".toByteArray(Charsets.US_ASCII)
+   require(bytes.size<=maxCancellationProof)
+   persistRecord(root,outgoingFolder,groupId,ownerId,transferId,bytes,OwnershipSnapshotReceipt.digest(bytes),
+    syncDirectory,cancelledSuffix)
+  }
+  // Read and sync the authenticated proof before unlinking ciphertext. A retry cannot overwrite it.
+  require(cancelledOutgoingDigest(root,groupId,ownerId,transferId,acceptanceDigest,verify,syncDirectory)==digest)
+  val space=File(root,outgoingFolder)
+  val file=target(space,groupId,ownerId,transferId)
+  require(matches(file,record.size,OwnershipSnapshotReceipt.digest(record)))
+  Files.delete(file.toPath())
+  syncDirectory(space)
+ }
+
+ @Synchronized fun cancelledOutgoingDigest(root:File,groupId:String,ownerId:String,transferId:String,
+  acceptanceDigest:String,verify:(String,String)->Boolean,syncDirectory:(File)->Unit):String?{
+  val bytes=read(root,outgoingFolder,groupId,ownerId,transferId,maxCancellationProof,syncDirectory,cancelledSuffix)
+   ?:return null
+  val fields=String(bytes,Charsets.US_ASCII).split('|')
+  require(fields.size==4&&fields[3].length in 1..512)
+  val message=cancellationProofMessage(groupId,ownerId,transferId,acceptanceDigest,fields[2])
+  require(message==fields.take(3).joinToString("|")&&verify(message,fields[3])){
+   "تعذّر التحقق من سجل النقل الصادر الملغى"
+  }
+  return fields[2]
+ }
+
+ private fun cancellationProofMessage(groupId:String,ownerId:String,transferId:String,
+  acceptance:String,envelope:String):String{
+  require(hexDigest.matches(acceptance)&&hexDigest.matches(envelope))
+  val scope=listOf(groupId,ownerId,transferId,acceptance).joinToString(""){"${it.length}:$it"}
+  val binding=OwnershipSnapshotReceipt.digest(scope.toByteArray(Charsets.UTF_8))
+  return "HADER-CANCELLED-OUTGOING-v1|$binding|$envelope"
+ }
 
  @Synchronized fun readIncoming(root:File,groupId:String,userId:String,transferId:String,expectedDigest:String,
   syncDirectory:(File)->Unit):ByteArray?=
@@ -134,11 +181,11 @@ internal object OwnershipSnapshotStaging {
  }
 
  private fun read(root:File,folder:String,groupId:String,userId:String,transferId:String,limit:Int,
-  syncDirectory:(File)->Unit):ByteArray?{
+  syncDirectory:(File)->Unit,recordSuffix:String=suffix):ByteArray?{
   val space=File(root,folder)
   val directory=metadata(space)?:return null
   require(directory.isDirectory){"مساحة النقل المحفوظة غير صالحة"}
-  val file=target(space,groupId,userId,transferId)
+  val file=target(space,groupId,userId,transferId,recordSuffix)
   val info=metadata(file)?:return null
   val length=info.size()
   require(info.isRegularFile&&length in 1..limit.toLong()){"ملف النقل المحفوظ غير صالح"}
@@ -156,10 +203,10 @@ internal object OwnershipSnapshotStaging {
   Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
  }catch(_:NoSuchFileException){null}
 
- private fun target(space:File,groupId:String,userId:String,transferId:String):File{
+ private fun target(space:File,groupId:String,userId:String,transferId:String,recordSuffix:String=suffix):File{
   val slot=OwnershipSnapshotReceipt.digest(
    listOf(groupId,userId,transferId).joinToString(""){"${it.length}:$it"}.toByteArray(Charsets.UTF_8))
-  return File(space,slot+suffix)
+  return File(space,slot+recordSuffix)
  }
 
  private fun matches(file:File,length:Int,digest:String):Boolean{

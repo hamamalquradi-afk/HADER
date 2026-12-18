@@ -92,6 +92,8 @@ interface HaderDao {
  @Insert fun audit(v:AuditLog)
  @Query("SELECT EXISTS(SELECT 1 FROM AuditLogs WHERE actorId=:actor AND operation='BIND_TRANSFER_PREPARE' AND targetId=:transfer AND reason=:digest)")
  fun hasOwnershipPreparationReceipt(actor:String,transfer:String,digest:String):Boolean
+ @Query("SELECT AuditLogs.* FROM AuditLogs JOIN OwnershipTransfers ON OwnershipTransfers.id=AuditLogs.targetId WHERE AuditLogs.actorId=:actor AND AuditLogs.operation='BIND_TRANSFER_PREPARE' AND OwnershipTransfers.groupId=:groupId AND OwnershipTransfers.status='CANCELLED'")
+ fun cancelledOwnershipPreparations(actor:String,groupId:String):List<AuditLog>
  @Insert fun bulkStudentAudits(v:List<AuditLog>)
  @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC, AuditLogs.id DESC LIMIT 100 OFFSET :offset") fun audit(g:String,offset:Int):List<AuditLog>
  @Insert fun challenge(v:EnrollmentChallenge)

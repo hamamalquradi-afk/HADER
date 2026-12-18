@@ -1368,10 +1368,14 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    proof.matches(offerDigest,revision)&&DeviceIdentity.verify(deputyKey,proof.signedMessage,proof.signature)&&
    d.hasOwnershipPreparationReceipt(a.id,transfer.id,acceptanceDigest)){"إثبات التجهيز لا يطابق العرض الملغى"}
   val source=OutgoingOwnership(a.id,a.groupId,transfer.id,transfer.candidateId,deputyKey,revision)
-  val prepared=requireNotNull(readOutgoingOwnership(context,source,acceptance)){"لا توجد نسخة صادرة لهذا العرض"}
+  val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)}
+  val snapshotDigest=requireNotNull(
+   OwnershipSnapshotStaging.cancelledOutgoingDigest(root,a.groupId,a.id,transfer.id,acceptanceDigest,
+    verify,::syncOwnershipDirectory)?:readOutgoingOwnership(context,source,acceptance)?.envelopeDigest
+  ){"لا توجد نسخة صادرة لهذا العرض"}
   val saved=requireNotNull(OwnershipSnapshotReceipt.parse(receipt))
   require(saved.transferId==transfer.id&&saved.revision==revision&&saved.acceptanceDigest==acceptanceDigest&&
-   saved.snapshotDigest==prepared.envelopeDigest&&DeviceIdentity.verify(deputyKey,saved.message,saved.signature)){
+   saved.snapshotDigest==snapshotDigest&&DeviceIdentity.verify(deputyKey,saved.message,saved.signature)){
    "إقرار الاستلام لا يطابق العرض الملغى"
   }
   val claim=OwnershipCancellation.Claim(a.groupId,a.id,transfer.candidateId,transfer.id,revision,
@@ -1481,10 +1485,18 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
    val state=OwnershipSnapshotSanitizer.snapshotStateDigest(context,compact,source.groupId,identity.publicKey)
    val sealed=OwnershipSnapshotWire.seal(compact,acceptance,identity::sign)
    val record=OwnershipOutgoingRecord.seal(sealed,state,fingerprintText(acceptance.trim()),identity::sign)
-   tx{verifySource()}
-   OwnershipSnapshotStaging.persist(context.noBackupFilesDir,source.groupId,source.ownerId,source.transferId,
-    record,OwnershipSnapshotReceipt.digest(record),outgoing=true,syncDirectory=::syncOwnershipDirectory)
-   tx{verifySource()}
+   tx{
+    verifySource()
+    val root=context.noBackupFilesDir
+    require(root.canonicalFile==requireNotNull(db.ownershipFreezeRoot).canonicalFile)
+    val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)}
+    d.cancelledOwnershipPreparations(source.ownerId,source.groupId).forEach{entry->
+     OwnershipSnapshotStaging.reclaimCancelledOutgoing(root,source.groupId,source.ownerId,entry.targetId,
+      entry.reason,identity::sign,verify,::syncOwnershipDirectory)
+    }
+    OwnershipSnapshotStaging.persist(root,source.groupId,source.ownerId,source.transferId,
+     record,OwnershipSnapshotReceipt.digest(record),outgoing=true,syncDirectory=::syncOwnershipDirectory)
+   }
    return sealed
   }finally{compact.fill(0)}
  }
