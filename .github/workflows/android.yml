@@ -171,7 +171,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash .github/scripts/phase02-offline-regression.sh ${{ matrix.api }}
-      - name: Require complete Phase02 regression
+      - name: Require retained and ownership-handover regressions
         shell: bash
         run: |
           set -euo pipefail
@@ -184,6 +184,7 @@ jobs:
           result = data["verify"](target)
           p2 = "com.hader.attendance.PhaseTwoAndroidTest"
           schedule = "com.hader.attendance.ScheduleApprovalPersistenceAndroidTest"
+          ui = "com.hader.attendance.NativeUiAcceptanceTest"
           roster = "com.hader.attendance.MappedRosterDiskTimingAndroidTest"
           required = {
               (roster, "mappedRoster500First"),
@@ -212,6 +213,12 @@ jobs:
               (p2, "consolidatedTimetableJointAssignmentsRequireExplicitConfirmation"),
               (p2, "consolidatedBackupAuthenticatesAndRestoresOnSameIdentity"),
               (schedule, "approvedLabelsAndFirstApprovalSurviveTwoDatabaseReopens"),
+              (p2, "peerTrustChangesOnlyPinnedOwnerAndRejectsRollbackAfterReturn"),
+              (p2, "ownershipHoldRejectsStaleAttendanceWritesButAllowsReads"),
+              (p2, "committedOwnershipMovesToRecipientOnStartupAndRetainsRecords"),
+              (ui, "cancellingIncomingOwnershipNoticeDoesNotChangeRoleOrTrust"),
+              (ui, "firstOwnershipCommitRequiresRealDestinationAndExportsVerifiableFile"),
+              (ui, "recipientOpensGuardedFilesAndAdoptsOwnershipThroughDocumentsUi"),
           }
           observed = {
               (case.get("classname"), case.get("name"))
@@ -219,7 +226,7 @@ jobs:
               for case in ET.parse(path).iter("testcase")
           }
           missing = required - observed
-          if missing or result["tests"] < 94:
+          if missing or result["tests"] < 100:
               raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
           print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
           PY
