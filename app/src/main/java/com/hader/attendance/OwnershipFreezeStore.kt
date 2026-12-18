@@ -323,6 +323,53 @@ internal object OwnershipFreezeStore {
   require(attributes(cancellationFile(directory,groupId,transferId))==null){"أُلغي عرض نقل الملكية"}
  }
 
+ /**
+  * Signed local hold; one per installation. Its absence does not retroactively impose holds on
+  * existing receipts. Callers must establish it before publishing a newly guarded receipt.
+  */
+ @Synchronized fun persistRecipientHold(root:File,claim:OwnershipRecipientHold,sign:(String)->String,
+  verify:(String,String)->Boolean,syncDirectory:(File)->Unit){
+  val message=claim.canonical()
+  val destination=recipientHold(root)
+  if(attributes(destination)==null){
+   val signature=sign(message)
+   require(signatureValid(signature)&&verify(message,signature))
+   install(destination,"$message|$signature".toByteArray(Charsets.US_ASCII))
+  }
+  require(readRecipientHold(root,verify,syncDirectory)==claim){"يوجد إقرار نقل آخر قيد الانتظار"}
+ }
+
+ @Synchronized fun readRecipientHold(root:File,verify:(String,String)->Boolean,
+  syncDirectory:(File)->Unit):OwnershipRecipientHold?{
+  val file=recipientHold(root)
+  if(attributes(file)==null)return null
+  syncDirectory(root)
+  return OwnershipRecipientHold.parse(readVerified(file,verify))
+ }
+
+ /**
+  * Remove only the hold proven cancelled by the currently pinned owner. The terminal notice is
+  * retained permanently so a retry or an older Room copy cannot restage the transfer.
+  */
+ @Synchronized fun releaseRecipientHoldAfterCancellation(root:File,claim:OwnershipCancellation.Claim,
+  ownerKeyDigest:String,verifyOwner:(String,String)->Boolean,verifyDeputy:(String,String)->Boolean,
+  syncDirectory:(File)->Unit){
+  require(recipientCancellationMatches(root,claim,verifyOwner,syncDirectory))
+  val hold=readRecipientHold(root,verifyDeputy,syncDirectory)
+  if(hold!=null){
+   require(hold.ownerKeyDigest==ownerKeyDigest&&hold.matchesCancellation(claim)){
+    "إثبات الإلغاء لا يطابق إقرار النقل قيد الانتظار"
+   }
+   Files.delete(recipientHold(root).toPath())
+  }
+  syncDirectory(root)
+ }
+
+ private fun recipientHold(root:File):File{
+  require(attributes(root)?.isDirectory==true){"مساحة نقل الملكية غير صالحة"}
+  return File(root,"ownership-recipient-hold")
+ }
+
  private fun cancellationFile(directory:File,groupId:String,transferId:String):File{
   require(id.matches(groupId)&&id.matches(transferId))
   val slot=OwnershipSnapshotReceipt.digest("$groupId|$transferId".toByteArray(Charsets.US_ASCII))
