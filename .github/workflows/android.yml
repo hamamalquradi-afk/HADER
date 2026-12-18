@@ -219,6 +219,7 @@ jobs:
               (ui, "cancellingIncomingOwnershipNoticeDoesNotChangeRoleOrTrust"),
               (ui, "firstOwnershipCommitRequiresRealDestinationAndExportsVerifiableFile"),
               (ui, "recipientOpensGuardedFilesAndAdoptsOwnershipThroughDocumentsUi"),
+              ("com.hader.attendance.AttendanceRosterCapacityAndroidTest", "closedSessionAndReportsRetainFiveHundredStudentsAfterReopen"),
           }
           observed = {
               (case.get("classname"), case.get("name"))
@@ -226,7 +227,7 @@ jobs:
               for case in ET.parse(path).iter("testcase")
           }
           missing = required - observed
-          if missing or result["tests"] < 100:
+          if missing or result["tests"] < 101:
               raise SystemExit(f"Incomplete combined regression: missing={sorted(missing)}, tests={result['tests']}")
           print(json.dumps({"android_tests": result["tests"], "required_integration_cases": sorted(required)}, indent=2))
           PY
