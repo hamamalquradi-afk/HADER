@@ -40,4 +40,20 @@ class QrExchangeTest {
   )
   org.junit.Assert.assertEquals(listOf("detach","stop","release"),calls)
  }
+ @Test fun realQrRoundTripKeepsExactCaseAndPunctuationAtMaximumLength(){
+  val prefix="HADER-ATTEND-v1|Synthetic_aBc-+/_=|"
+  for(value in listOf(prefix,prefix+"q".repeat(QrInput.MAX_TEXT-prefix.length))){
+   val matrix=requireNotNull(QrExchange.matrix(value))
+   val luma=ByteArray(matrix.width*matrix.height){i->
+    if(matrix[i%matrix.width,i/matrix.width]) 0 else 0xff.toByte()
+   }
+   org.junit.Assert.assertEquals(value,QrExchange.decodeFrame(luma,matrix.width,matrix.height))
+  }
+ }
+
+ @Test fun realQrDecoderRejectsTruncatedAndBlankFrames(){
+  org.junit.Assert.assertNull(QrExchange.decodeFrame(ByteArray(255),16,16))
+  org.junit.Assert.assertNull(QrExchange.decodeFrame(ByteArray(256){0xff.toByte()},16,16))
+  org.junit.Assert.assertNull(QrExchange.matrix("x".repeat(QrInput.MAX_TEXT+1)))
+ }
 }

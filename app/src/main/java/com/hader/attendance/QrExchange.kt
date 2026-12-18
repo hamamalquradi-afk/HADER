@@ -25,13 +25,23 @@ import java.util.concurrent.Executors
 
 internal object QrExchange {
  const val RESULT="com.hader.attendance.QR_TEXT"
- fun bitmap(value:String):Bitmap? {
+ fun matrix(value:String):com.google.zxing.common.BitMatrix? {
   if(!QrInput.accepts(value))return null
-  val size=768
-  val matrix=try{QRCodeWriter().encode(value,BarcodeFormat.QR_CODE,size,size)}catch(_:WriterException){return null}
-   catch(_:IllegalArgumentException){return null}
+  return try{QRCodeWriter().encode(value,BarcodeFormat.QR_CODE,768,768)}catch(_:WriterException){null}
+   catch(_:IllegalArgumentException){null}
+ }
+ fun bitmap(value:String):Bitmap? {
+  val matrix=matrix(value)?:return null
+  val size=matrix.width
   val pixels=IntArray(size*size){i->if(matrix[i%size,i/size])Color.BLACK else Color.WHITE}
   return Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888)
+ }
+ fun decodeFrame(bytes:ByteArray,width:Int,height:Int):String? {
+  if(!QrInput.hasUsableFrame(width,height,bytes.size))return null
+  return try{
+   val yuv=PlanarYUVLuminanceSource(bytes,width,height,0,0,width,height,false)
+   QRCodeReader().decode(BinaryBitmap(HybridBinarizer(yuv))).text?.takeIf(QrInput::accepts)
+  }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
  }
 }
 
@@ -111,13 +121,10 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
      return@setOneShotPreviewCallback
     }
     decoder.execute{
-     val text=try{
-      val yuv=PlanarYUVLuminanceSource(bytes,size.width,size.height,0,0,size.width,size.height,false)
-      QRCodeReader().decode(BinaryBitmap(HybridBinarizer(yuv))).text
-     }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
+     val text=QrExchange.decodeFrame(bytes,size.width,size.height)
      runOnUiThread{
       if(!isFinishing&&camera===c&&resumed){
-       if(text!=null&&QrInput.accepts(text)){
+       if(text!=null){
         setResult(RESULT_OK,Intent().putExtra(QrExchange.RESULT,text))
         finish()
        }else scan(c)
