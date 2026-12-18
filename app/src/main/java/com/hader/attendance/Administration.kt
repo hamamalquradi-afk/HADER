@@ -1975,8 +1975,16 @@ class Administration(private val db:HaderDatabase, private val identity:DeviceId
   val root=requireNotNull(db.ownershipFreezeRoot)
   val verifyOwner:(String,String)->Boolean={message,signature->DeviceIdentity.verify(verified.ownerKey,message,signature)}
   val verifyDeputy:(String,String)->Boolean={message,signature->DeviceIdentity.verify(identity.publicKey,message,signature)}
+  val ownerKeyDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(verified.ownerKey))
+  OwnershipFreezeStore.readRecipientHold(root,verifyDeputy,::syncOwnershipDirectory)?.let{hold->
+   require(hold.databaseName==verified.databaseName&&hold.ownerKeyDigest==ownerKeyDigest&&
+    hold.matchesCancellation(verified.claim)){"إثبات الإلغاء لا يطابق إقرار النقل قيد الانتظار"}
+  }
   OwnershipFreezeStore.persistRecipientCancellation(root,verified.claim,wire,verifyOwner,::syncOwnershipDirectory)
   OwnershipSnapshotStaging.cleanCancelledIncoming(root,verified.claim,verified.receipt,verified.databaseName,
+   verifyOwner,verifyDeputy,::syncOwnershipDirectory)
+  // Do not reopen writes until both the terminal notice and exact staged-file cleanup are durable.
+  OwnershipFreezeStore.releaseRecipientHoldAfterCancellation(root,verified.claim,ownerKeyDigest,
    verifyOwner,verifyDeputy,::syncOwnershipDirectory)
   verified.claim.transferId
  }

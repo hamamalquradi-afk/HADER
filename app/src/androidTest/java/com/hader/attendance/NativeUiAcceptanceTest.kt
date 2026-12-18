@@ -315,12 +315,28 @@ class NativeUiAcceptanceTest {
    val receipt=recipient.stageOwnershipSnapshot(c,sealed,acceptance,deputy.id)
    owner.cancelOwnershipTransfer(offer.id)
    val notice=owner.exportOwnershipCancellation(c,acceptance,receipt,actor.id)
+   val localKey=DeviceIdentity()
+   val verifyDeputy:(String,String)->Boolean={message,signature->DeviceIdentity.verify(localKey.publicKey,message,signature)}
+   val cancelled=OwnershipCancellation.parse(notice){message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val parsedReceipt=requireNotNull(OwnershipSnapshotReceipt.parse(receipt))
+   val syncRoot:(java.io.File)->Unit={folder->
+    val fd=android.system.Os.open(folder.absolutePath,android.system.OsConstants.O_RDONLY,0)
+    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+   }
+   val state=OwnershipSnapshotStaging.verifiedReadinessDigest(c.noBackupFilesDir,actor.groupId,deputy.id,offer.id,
+    parsedReceipt.message,deputyName,verifyDeputy,syncRoot)
+   val hold=OwnershipRecipientHold(actor.groupId,deputy.id,offer.id,cancelled.revision,deputyName,state,
+    OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey)),cancelled.successorKeyDigest,
+    cancelled.offerDigest,cancelled.acceptanceDigest,cancelled.receiptDigest)
+   OwnershipFreezeStore.persistRecipientHold(c.noBackupFilesDir,hold,localKey::sign,verifyDeputy,syncRoot)
    click("تسجيل إلغاء نقل المسؤولية")
    enter(0,acceptance);enter(1,receipt);enter(2,notice+"|extra");click("حفظ")
    text("تعذر التنفيذ");click("حسنًا")
    OwnershipFreezeStore.requireRecipientNotCancelled(c.noBackupFilesDir,actor.groupId,offer.id)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(c.noBackupFilesDir,verifyDeputy,syncRoot))
    enter(2,notice);click("حفظ")
    text("حُفظ إلغاء النقل");click("حسنًا")
+   assertNull(OwnershipFreezeStore.readRecipientHold(c.noBackupFilesDir,verifyDeputy,syncRoot))
    assertThrows(IllegalArgumentException::class.java){
     OwnershipFreezeStore.requireRecipientNotCancelled(c.noBackupFilesDir,actor.groupId,offer.id)
    }
