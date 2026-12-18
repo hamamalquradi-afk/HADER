@@ -440,6 +440,153 @@ class NativeUiAcceptanceTest {
   }
  }
 
+ @Test fun recipientOpensGuardedFilesAndAdoptsOwnershipThroughDocumentsUi(){
+  val c=inst.targetContext
+  val token=java.util.UUID.randomUUID().toString()
+  val ownerName="qa-guarded-owner-$token.db"
+  val deputyName="hader-restored-$token.db"
+  val ownerRoot=java.io.File(c.noBackupFilesDir,"qa-guarded-owner-$token").apply{check(mkdir())}
+  val ownerContext=object:android.content.ContextWrapper(c){
+   override fun getNoBackupFilesDir()=ownerRoot
+  }
+  val alias="hader.qa.guarded.$token"
+  val ownerDb=HaderDatabase.openNamed(ownerContext,ownerName)
+  val deputyDb=HaderDatabase.openNamed(c,deputyName)
+  val prefs=c.getSharedPreferences("hader-database",android.content.Context.MODE_PRIVATE)
+  val prior=prefs.getString("active",null)
+  val prepared="hader-qa-prepared-$token.hader"
+  val finalized="hader-qa-finalized-$token.hader"
+  fun shell(command:String):String=android.os.ParcelFileDescriptor.AutoCloseInputStream(
+   automation.executeShellCommand(command)).use{it.readBytes().toString(Charsets.UTF_8)}
+  // Seed synthetic files for the real OPEN_DOCUMENT picker. No activity results are injected.
+  fun seedDownload(name:String,bytes:ByteArray){
+   val path="/sdcard/Download/"+name
+   val privateFile=java.io.File(requireNotNull(c.getExternalFilesDir(null)),name)
+   try{
+    privateFile.writeBytes(bytes)
+    shell("mkdir -p /sdcard/Download")
+    shell("cp "+privateFile.absolutePath+" "+path)
+   }finally{privateFile.delete()}
+   assertArrayEquals(bytes,android.os.ParcelFileDescriptor.AutoCloseInputStream(
+    automation.executeShellCommand("cat "+path)).use{it.readBytes()})
+  }
+  fun activateDocumentLabel(label:AccessibilityNodeInfo){
+   val row=generateSequence(label){it.parent}.take(5)
+    .firstOrNull{it.isClickable&&it.isEnabled&&it.isVisibleToUser}
+   if(row?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true)return
+   // Older DocumentsUI exposes the label without an accessible click action.
+   val bounds=android.graphics.Rect()
+   label.getBoundsInScreen(bounds)
+   assertFalse("Empty bounds for "+label.text,bounds.isEmpty)
+   shell("input tap "+bounds.centerX()+" "+bounds.centerY())
+  }
+  fun openDownload(name:String){
+   waitNode{it.packageName?.toString()?.contains("documentsui",true)==true}
+   val visible=nodes(automation.rootInActiveWindow)
+   if(visible.none{it.text?.toString()==name&&it.isVisibleToUser}){
+    val atDownloads=visible.any{n->n.isVisibleToUser&&n.text?.toString()?.equals("Downloads",true)==true&&
+     generateSequence(n){it.parent}.take(7).any{it.className=="android.widget.Toolbar"||
+      it.viewIdResourceName?.endsWith(":id/toolbar")==true}}
+    if(!atDownloads){
+     clickMatching("DocumentsUI roots"){n->
+      val d=n.contentDescription?.toString().orEmpty()
+      d.contains("Show roots",true)||d.contains("Open navigation drawer",true)||d.contains("Open drawer",true)
+     }
+     val label=waitNode{n->n.text?.toString()?.equals("Downloads",true)==true&&n.isVisibleToUser&&
+      generateSequence(n){it.parent}.take(9).any{it.viewIdResourceName?.endsWith(":id/roots_list")==true}}
+     activateDocumentLabel(label)
+    }
+   }
+   val label=waitNode{it.text?.toString()==name&&it.isVisibleToUser&&
+    it.packageName?.toString()?.contains("documentsui",true)==true}
+   activateDocumentLabel(label)
+  }
+  val localKey=DeviceIdentity()
+  val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(localKey.publicKey,message,signature)}
+  val sync:(java.io.File)->Unit={folder->
+   val fd=android.system.Os.open(folder.absolutePath,android.system.OsConstants.O_RDONLY,0)
+   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+  }
+  val root=c.noBackupFilesDir
+  val newFiles=setOf("ownership-recipient-pending","ownership-recipient-settled","ownership-recipient-hold",
+   "ownership-recipient-candidate.db","ownership-recipient-proof.sealed")
+  assertTrue("The test must not replace an existing ownership journal",newFiles.none{java.io.File(root,it).exists()})
+  val beforeDatabases=c.databaseList().toSet()
+  try{
+   val owner=Administration(ownerDb,DeviceIdentity(alias))
+   val actor=owner.createGroup("QA Guarded Group","QA Current Owner")
+   owner.addStudent("QA Retained Student","00493")
+   val deputy=owner.createDeputy("QA New Owner",setOf("STUDENTS"))
+   val recipient=Administration(deputyDb,localKey)
+   val request=owner.issueDeviceLink(deputy.id,false)
+   recipient.acceptGrant(owner.approveDeviceLink(deputy.id,recipient.proof(request),false),
+    request.split("|")[2],owner.ownerFingerprint(),request)
+   val offer=owner.pendingTransfer(deputy.id)
+   val acceptance=recipient.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
+   owner.verifyTransferAcceptance(acceptance)
+   seedDownload(prepared,owner.prepareOwnershipSnapshot(ownerContext,acceptance,actor.id))
+   assertTrue(prefs.edit().putString("active",deputyName).commit())
+   inst.startActivitySync(Intent(c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+   fun prepare(){
+    click("استلام ملف تجهيز نقل المسؤولية")
+    enter(0,acceptance);click("حفظ")
+   }
+   prepare();click("إلغاء")
+   assertNull(OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   prepare();click("تأكيد")
+   waitNode{it.packageName?.toString()?.contains("documentsui",true)==true}
+   shell("input keyevent 4")
+   text("استلام ملف تجهيز نقل المسؤولية")
+   assertNull(OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   prepare();click("تأكيد");openDownload(prepared)
+   text("إقرار الاستلام المحمي — أرسله للمندوب")
+   val receipt=waitNode{n->n.viewIdResourceName=="android:id/message"&&
+    OwnershipSnapshotReceipt.parse(n.text?.toString().orEmpty())!=null}.text.toString()
+   click("إغلاق")
+   assertNotNull(OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   assertEquals(Rules.DEPUTY,recipient.actor()?.role)
+   assertEquals(deputyName,HaderDatabase.selectedName(c))
+   owner.stageOwnershipActivation(ownerContext,acceptance,receipt,actor.id,requireGuardedReceipt=true)
+   seedDownload(finalized,owner.finalizeOwnershipSenderFile(ownerContext,acceptance,receipt,actor.id))
+   click("استلام تأكيد نقل المسؤولية")
+   enter(0,acceptance);click("حفظ");openDownload(finalized)
+   val deadline=android.os.SystemClock.elapsedRealtime()+35000
+   var adopted=false
+   var detail=""
+   while(!adopted&&android.os.SystemClock.elapsedRealtime()<deadline){
+    val all=nodes(automation.rootInActiveWindow)
+    adopted=all.any{it.text?.toString()?.contains("الحساب: QA New Owner\nالمندوب الرئيسي")==true}
+    if(all.any{it.text?.toString()=="تعذر التنفيذ"}){
+     detail=all.mapNotNull{it.text?.toString()}.joinToString(" | ");break
+    }
+    if(!adopted)android.os.SystemClock.sleep(200)
+   }
+   assertTrue("The restarted app did not adopt the received group: "+detail,adopted)
+   assertNotEquals(deputyName,HaderDatabase.selectedName(c))
+   val opened=HaderDatabase.openNamed(c,HaderDatabase.selectedName(c))
+   try{
+    val newOwner=Administration(opened,localKey)
+    assertEquals(deputy.id,newOwner.actor()?.id)
+    assertEquals(Rules.OWNER,newOwner.actor()?.role)
+    assertEquals("00493",newOwner.students().single().universityId)
+   }finally{opened.close()}
+   assertNull(OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+  }finally{
+   inst.runOnMainSync{
+    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+     .filterIsInstance<MainActivity>().forEach{it.finish()}
+   };inst.waitForIdleSync()
+   newFiles.forEach{java.io.File(root,it).delete()}
+   assertTrue(prefs.edit().apply{if(prior==null)remove("active")else putString("active",prior)}.commit())
+   ownerDb.close();deputyDb.close()
+   (c.databaseList().toSet()-beforeDatabases).filter{it.startsWith("hader-restored-")}.forEach{c.deleteDatabase(it)}
+   c.deleteDatabase(ownerName);c.deleteDatabase(deputyName);ownerRoot.deleteRecursively()
+   val keys=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+   java.util.Collections.list(keys.aliases()).filter{it.startsWith(alias)}.forEach(keys::deleteEntry)
+   shell("rm -f /sdcard/Download/"+prepared+" /sdcard/Download/"+finalized)
+  }
+ }
+
  @Test fun firstLaunchCreateGroupAndStudent(){
   val c=inst.targetContext
   // Fresh emulator installation; only synthetic records, no clear-data on a user device.
