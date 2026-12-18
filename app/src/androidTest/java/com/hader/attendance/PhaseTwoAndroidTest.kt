@@ -19,6 +19,120 @@ class PhaseTwoAndroidTest {
  private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
  @Before fun setup(){db=Room.inMemoryDatabaseBuilder(context,HaderDatabase::class.java).addCallback(SchemaFour.CALLBACK).build();key=DeviceIdentity();svc=Administration(db,key);svc.createGroup("Synthetic group","Synthetic owner")}
  @After fun close(){extraDbs.forEach{it.close()};db.close();val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)};testAliases.forEach{store.deleteEntry(it);store.deleteEntry(it+".encryption")}}
+ @Test fun peerTrustChangesOnlyPinnedOwnerAndRejectsRollbackAfterReturn(){
+  val (peer,peerKey)=other()
+  val (_,nextKey)=other()
+  val (_,thirdKey)=other()
+  val peerDao=extraDbs[0].dao()
+  val owner=svc.actor()!!
+  val ref=svc.addStudent("طالب تجريبي","00571")
+  val challenge=svc.issueDeviceLink(ref.userId,false)
+  val grant=svc.approveDeviceLink(ref.userId,peer.proof(challenge),false)
+  val peerUser=peer.acceptGrant(grant,challenge.split("|")[2],svc.ownerFingerprint(),challenge)
+  val binding=peerDao.binding(peerUser.id)
+  val student=peerDao.student(ref.id)
+  val currentGroup=peerDao.group(owner.groupId)!!
+  val now=System.currentTimeMillis()
+  fun notice(previous:DeviceIdentity,successor:DeviceIdentity,transfer:String,at:Long,
+   previousId:String,successorId:String):ByteArray{
+   val msg="HADER-TRANSFER-v1|${owner.groupId}|$successorId|${successor.publicKey}|$transfer|${at-10}"
+   val offer="$msg|${previous.sign(msg)}"
+   val digest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(successor.publicKey))
+   val claim=OwnershipActivation.Claim(owner.groupId,previousId,successorId,transfer,1,
+    "a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),digest)
+   val wire=OwnershipActivation.sign(claim,previous::sign)
+   val commit=OwnershipCommit.sign(wire,at,previous::sign)
+   return OwnershipPeerTrust.encode(OwnershipPeerTrust.sign(offer,wire,commit,owner.groupId,previous.publicKey,
+    successor.publicKey,now,successor::sign))
+  }
+  fun apply(bytes:ByteArray,id:String=peerUser.id)=peer.applyPeerOwnershipTrust(bytes.inputStream(),id)
+  val forward=notice(key,nextKey,"forward",now-3000,owner.id,"next")
+  val back=notice(nextKey,key,"back",now-2000,"next",owner.id)
+  val older=notice(key,thirdKey,"older",now-5000,owner.id,"third")
+  val changed=notice(key,thirdKey,"forward",now-1000,owner.id,"third")
+  val local=notice(key,peerKey,"local",now-1000,owner.id,peerUser.id)
+  assertThrows(IllegalArgumentException::class.java){svc.applyPeerOwnershipTrust(forward.inputStream(),owner.id)}
+  assertThrows(IllegalArgumentException::class.java){apply(forward,"wrong-peer")}
+  assertThrows(IllegalArgumentException::class.java){apply(local)}
+  assertEquals(currentGroup,peerDao.group(owner.groupId))
+  assertEquals("forward",apply(forward))
+  assertEquals(currentGroup.copy(ownerKey=nextKey.publicKey),peerDao.group(owner.groupId))
+  assertThrows(IllegalArgumentException::class.java){apply(forward)}
+  assertEquals("back",apply(back))
+  assertEquals(currentGroup,peerDao.group(owner.groupId))
+  assertThrows(IllegalArgumentException::class.java){apply(forward)}
+  assertThrows(IllegalArgumentException::class.java){apply(older)}
+  assertThrows(IllegalArgumentException::class.java){apply(changed)}
+  assertEquals(now-2000,peerDao.lastPeerOwnershipCommit(owner.groupId))
+  assertEquals(peerUser,peer.actor());assertEquals(binding,peerDao.binding(peerUser.id))
+  assertEquals(student,peerDao.student(ref.id))
+ }
+
+ @Test fun ownershipHoldRejectsStaleAttendanceWritesButAllowsReads(){
+  val name="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val root=java.io.File(context.noBackupFilesDir,"qa-attendance-"+name).apply{check(mkdir())}
+  val isolated=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=root
+  }
+  val localDb=HaderDatabase.openNamed(isolated,name)
+  try{
+   val today=LocalDate.now()
+   val day=if(today.dayOfWeek==java.time.DayOfWeek.FRIDAY)today.minusDays(1)else today
+   val zone=java.time.ZoneId.systemDefault()
+   val clock=java.time.Clock.fixed(day.atTime(12,0).atZone(zone).toInstant(),zone)
+   val owner=Administration(localDb,key,clock)
+   val actor=owner.createGroup("Synthetic hold group","Synthetic owner")
+   val student=owner.addStudent("طالب تجريبي","00061")
+   val teacher=owner.addTeacher("محاضر تجريبي")
+   val term=owner.createTerm("فصل تجريبي")
+   val subject=owner.addSubject(term.id,teacher.id,"مادة تجريبية")
+   owner.setMembershipMode(subject.id,"ALL_GROUP")
+   val week=owner.newSchedule(term.id,Rules.week(day),false)
+   val lecture=owner.putLecture(week.id,null,subject.id,day,600,660,"قاعة","SCHEDULED")
+   owner.approve(week.id)
+   val (_,studentKey)=other()
+   val studentService=Administration(extraDbs.last(),studentKey,clock)
+   val request=owner.issueDeviceLink(student.userId,false)
+   val grant=owner.approveDeviceLink(student.userId,studentService.proof(request),false)
+   studentService.acceptGrant(grant,request.split("|")[2],owner.ownerFingerprint(),request)
+   val session=owner.openAttendance(lecture.id)
+   val queuedProof=studentService.respondToAttendance(owner.attendanceChallenge(session.id))
+   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val sync:(java.io.File)->Unit={folder->
+    val fd=android.system.Os.open(folder.path,android.system.OsConstants.O_RDONLY,0)
+    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+   }
+   val keyDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey))
+   val hold=OwnershipRecipientHold(actor.groupId,actor.id,"synthetic-transfer",1,name,"a".repeat(64),
+    keyDigest,keyDigest,"b".repeat(64),"c".repeat(64),"d".repeat(64))
+   OwnershipFreezeStore.persistRecipientHold(root,hold,key::sign,verify,sync)
+   val expected="تعديلات الحضور معلّقة حتى إتمام أو إلغاء نقل المسؤولية"
+   assertEquals(expected,assertThrows(IllegalArgumentException::class.java){owner.acceptAttendanceProof(session.id,queuedProof)}.message)
+   assertEquals(expected,assertThrows(IllegalArgumentException::class.java){owner.markManualAttendance(session.id,student.id)}.message)
+   assertEquals(expected,assertThrows(IllegalArgumentException::class.java){owner.closeAttendance(session.id)}.message)
+   assertEquals(session,owner.attendanceView(lecture.id).session)
+   assertEquals(AttendanceRules.PENDING,owner.attendanceView(lecture.id).rows.single().record.status)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   val groupBlocked="تعديلات المجموعة معلّقة حتى إتمام أو إلغاء نقل المسؤولية"
+   val before=owner.students()
+   assertEquals(groupBlocked,assertThrows(IllegalArgumentException::class.java){owner.addStudent("طالب جديد","00062")}.message)
+   assertEquals(groupBlocked,assertThrows(IllegalArgumentException::class.java){owner.revokeDevice(student.userId)}.message)
+   assertEquals(groupBlocked,assertThrows(IllegalArgumentException::class.java){owner.reviseApproved(week.id)}.message)
+   assertEquals(before,owner.students())
+   assertTrue(owner.bindingStatus(student.userId))
+   assertEquals("APPROVED",owner.schedules(term.id).single().status)
+   // Remove only the isolated test fixture; the production path requires a signed resolution.
+   assertTrue(java.io.File(root,"ownership-recipient-hold").delete())
+   owner.acceptAttendanceProof(session.id,queuedProof)
+   owner.closeAttendance(session.id)
+   assertEquals(AttendanceRules.PRESENT,owner.attendanceView(lecture.id).rows.single().record.status)
+  }finally{
+   localDb.close()
+   context.deleteDatabase(name)
+   root.deleteRecursively()
+  }
+ }
+
  @Test fun consolidatedAttendanceBoundProofAndAuditedReview(){
   val zone=java.time.ZoneId.systemDefault()
   val today=LocalDate.now()
@@ -122,18 +236,28 @@ class PhaseTwoAndroidTest {
  @Test fun consolidatedBackupAuthenticatesAndRestoresOnSameIdentity(){
   val testName="qa-backup-"+java.util.UUID.randomUUID()+".db"
   val prefName=testName+"-prefs"
+  val root=java.io.File(context.noBackupFilesDir,testName).apply{check(mkdir())}
   val testContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=root
    override fun getSharedPreferences(name:String,mode:Int)=super.getSharedPreferences(prefName,mode)
   }
   val (_,foreignKey)=other()
   val source=HaderDatabase.openNamed(testContext,testName)
   var restored:HaderDatabase?=null
+  var secondRestoreName:String?=null
   val pass="synthetic test passphrase".toCharArray()
   try{
    val original=Administration(source,key)
    val actor=original.createGroup("Synthetic backup group","Owner")
    original.addStudent("طالب نسخ تجريبي","00050")
    val data=DatabaseBackup.snapshot(testContext,source){original.authorizeOwner(actor.id)}
+   val compact=OwnershipSnapshotSanitizer.compact(testContext,data,actor.groupId,key.publicKey)
+   try{
+    assertTrue(SqliteSnapshotHeader.isComplete(compact))
+    assertThrows(IllegalArgumentException::class.java){
+     OwnershipSnapshotSanitizer.compact(testContext,data,"wrong-synthetic-group",key.publicKey)
+    }
+   }finally{compact.fill(0)}
    val encrypted=DatabaseBackup.encrypt(data,pass,key)
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),pass,foreignKey)}
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(encrypted.inputStream(),"wrong passphrase value".toCharArray(),key)}
@@ -142,15 +266,641 @@ class PhaseTwoAndroidTest {
    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.decrypt(corrupted.inputStream(),pass,key)}
    val verified=DatabaseBackup.decrypt(encrypted.inputStream(),pass,key)
    assertArrayEquals(data,verified)
+   val prefs=testContext.getSharedPreferences("hader-database",0)
+   val before=prefs.getString("active",null)
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified.copyOf(verified.size-1),key,actor.id)
+   }
+   assertEquals(before,prefs.getString("active",null))
+   assertEquals("00050",original.students().single().universityId)
+   val databasesBefore=context.databaseList().toSet()
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,"synthetic-other-owner")
+   }
+   assertEquals(before,prefs.getString("active",null))
+   assertEquals(databasesBefore,context.databaseList().toSet())
    restored=DatabaseBackup.stage(testContext,verified,key,actor.id)
    assertEquals("00050",Administration(restored,key).students().single().universityId)
+   val reopened=HaderDatabase.open(testContext)
+   try{
+    assertEquals("00050",Administration(reopened,key).students().single().universityId)
+   }finally{reopened.close()}
+   val missing="hader-restored-"+java.util.UUID.randomUUID()+".db"
+   val live=prefs.getString("active",null)
+   assertTrue(prefs.edit().putString("active",missing).commit())
+   try{
+    assertThrows(IllegalStateException::class.java){HaderDatabase.open(testContext)}
+    assertFalse(testContext.getDatabasePath(missing).exists())
+   }finally{assertTrue(prefs.edit().putString("active",live).commit())}
    assertEquals("00050",original.students().single().universityId)
+   // Isolate a settled handover checkpoint; a separate test covers incoming handover verification.
+   val digest=OwnershipSnapshotSanitizer.namedRecoveryDigest(testContext,requireNotNull(live),actor.groupId,key.publicKey)
+   val keyDigest=OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey))
+   val pending=OwnershipRecipientJournal.Pending(actor.groupId,"previous-synthetic",actor.id,"synthetic-transfer",
+    "hader.db","1".repeat(64),live,digest,"2".repeat(64),"3".repeat(64),keyDigest)
+   val verify:(String,String)->Boolean={message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val sync:(java.io.File)->Unit={folder->
+    val fd=android.system.Os.open(folder.path,android.system.OsConstants.O_RDONLY,0)
+    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+   }
+   OwnershipRecipientJournal.persist(root,pending,key::sign,verify,sync)
+   OwnershipRecipientJournal.settle(root,pending,live,digest,digest,key::sign,verify,sync)
+   val current=Administration(restored,key)
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,null){current.authorizeOwner(actor.id)}
+   }
+   val hold=OwnershipRecipientHold(actor.groupId,actor.id,"synthetic-pending-hold",1,live,digest,
+    "a".repeat(64),keyDigest,"b".repeat(64),"c".repeat(64),"d".repeat(64))
+   val knownDatabases=context.databaseList().toSet()
+   val restoreHead=OwnershipRecipientJournal.readRestoreHead(root,pending,verify,sync)
+   var authorizations=0
+   val blocked=assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,actor.id){
+     current.authorizeOwner(actor.id)
+     if(++authorizations==2)OwnershipFreezeStore.persistRecipientHold(root,hold,key::sign,verify,sync)
+    }
+   }
+   assertEquals("لا يمكن استعادة نسخة احتياطية أثناء انتظار إتمام أو إلغاء نقل المسؤولية",blocked.message)
+   assertEquals(2,authorizations)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(root,verify,sync))
+   assertThrows(IllegalArgumentException::class.java){
+    DatabaseBackup.stage(testContext,verified,key,actor.id){error("Held restore reached authorization")}
+   }
+   assertEquals(restoreHead,OwnershipRecipientJournal.readRestoreHead(root,pending,verify,sync))
+   assertEquals(knownDatabases,context.databaseList().toSet())
+   assertEquals(live,prefs.getString("active",null))
+   assertEquals("00050",current.students().single().universityId)
+   // Remove only the synthetic fixture in this test's isolated storage, not an app hold.
+   assertTrue(java.io.File(root,"ownership-recipient-hold").delete())
+   val successor=DatabaseBackup.stage(testContext,verified,key,actor.id){current.authorizeOwner(actor.id)}
+   secondRestoreName=successor.openHelper.databaseName
+   try{
+    assertNotEquals(live,secondRestoreName)
+    assertEquals(live,prefs.getString("active",null))
+    assertEquals("00050",Administration(successor,key).students().single().universityId)
+    assertThrows(IllegalStateException::class.java){current.students()}
+   }finally{successor.close()}
+   val restarted=HaderDatabase.open(testContext)
+   try{
+    assertEquals(secondRestoreName,restarted.openHelper.databaseName)
+    assertEquals("00050",Administration(restarted,key).students().single().universityId)
+   }finally{restarted.close()}
   }finally{
    restored?.let{val name=it.openHelper.databaseName;it.close();if(name!=null)context.deleteDatabase(name)}
+   secondRestoreName?.let{context.deleteDatabase(it)}
    source.close()
    context.deleteDatabase(testName)
    context.deleteSharedPreferences(prefName)
+   root.deleteRecursively()
    pass.fill('\u0000')
+  }
+ }
+ @Test fun frozenOwnerCannotUseCurrentOrOlderDatabaseSnapshot(){
+  val suffix=java.util.UUID.randomUUID().toString()
+  val name="qa-freeze-$suffix.db"
+  val root=java.io.File(context.noBackupFilesDir,"qa-freeze-$suffix")
+  val prefName="qa-freeze-selector-$suffix"
+  val prefs=context.getSharedPreferences(prefName,android.content.Context.MODE_PRIVATE)
+  assertTrue(root.mkdir())
+  val testContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=root
+   override fun getSharedPreferences(name:String,mode:Int)=
+    if(name=="hader-database")prefs else super.getSharedPreferences(name,mode)
+  }
+  val source=HaderDatabase.openNamed(testContext,name)
+  var historical:HaderDatabase?=null
+  try{
+   val owner=Administration(source,key)
+   val actor=owner.createGroup("Synthetic frozen group","Synthetic owner")
+   owner.addStudent("طالب تجريبي قديم","00042")
+   val bytes=DatabaseBackup.snapshot(testContext,source){owner.authorizeOwner(actor.id)}
+   try{
+    val prior=DatabaseBackup.stage(testContext,bytes,key,actor.id)
+    val older=try{
+     DatabaseBackup.stage(testContext,bytes,key,actor.id).also{
+      assertThrows(IllegalStateException::class.java){Administration(prior,key).actor()}
+      assertThrows(IllegalStateException::class.java){Administration(prior,key).addStudent("طالب مرفوض","00040")}
+     }
+    }finally{
+     val previous=prior.openHelper.databaseName
+     prior.close()
+     if(previous!=null)context.deleteDatabase(previous)
+    }
+    historical=older
+    assertEquals(actor.id,Administration(older,key).actor()?.id)
+    val active=prefs.getString("active",null)
+    val claim=OwnershipActivation.Claim(actor.groupId,actor.id,"synthetic-deputy","synthetic-transfer",1,
+     "1".repeat(64),"2".repeat(64),"3".repeat(64),"4".repeat(64),"5".repeat(64))
+    val verify:(String,String)->Boolean={m,sig->DeviceIdentity.verify(key.publicKey,m,sig)}
+    OwnershipFreezeStore.prepareActivation(root,claim,key::sign,verify){}
+    val scope=OwnershipFreezeStore.preparedScope(root,claim,verify){}
+    OwnershipFreezeStore.persist(root,scope,key::sign,verify){}
+    assertThrows(IllegalArgumentException::class.java){owner.actor()}
+    assertThrows(IllegalArgumentException::class.java){owner.addStudent("طالب مرفوض","00043")}
+    assertThrows(IllegalArgumentException::class.java){Administration(older,key).actor()}
+    assertThrows(IllegalArgumentException::class.java){DatabaseBackup.stage(testContext,bytes,key,actor.id)}
+    assertEquals(active,prefs.getString("active",null))
+    assertEquals(1,source.dao().studentCount(actor.groupId))
+   }finally{bytes.fill(0)}
+  }finally{
+   historical?.let{val old=it.openHelper.databaseName;it.close();if(old!=null)context.deleteDatabase(old)}
+   source.close()
+   context.deleteDatabase(name)
+   context.deleteSharedPreferences(prefName)
+   root.deleteRecursively()
+  }
+ }
+
+ @Test fun committedOwnershipMovesToRecipientOnStartupAndRetainsRecords(){
+  val unique=java.util.UUID.randomUUID().toString()
+  val outgoingName="qa-handover-owner-$unique.db"
+  val priorName="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val ownerRoot=java.io.File(context.noBackupFilesDir,"qa-out-$unique").apply{check(mkdir())}
+  val recipientRoot=java.io.File(context.noBackupFilesDir,"qa-in-$unique").apply{check(mkdir())}
+  val prefsName="qa-handover-success-$unique"
+  val prefs=context.getSharedPreferences(prefsName,android.content.Context.MODE_PRIVATE)
+  val outgoingContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=ownerRoot
+  }
+  val incomingContext=object:android.content.ContextWrapper(context){
+   override fun getNoBackupFilesDir()=recipientRoot
+   override fun getSharedPreferences(name:String,mode:Int)=if(name=="hader-database")prefs else super.getSharedPreferences(name,mode)
+  }
+  val alias="hader.qa."+unique
+  testAliases.add(alias)
+  val recipient=DeviceIdentity(alias)
+  val source=HaderDatabase.openNamed(outgoingContext,outgoingName)
+  val before=HaderDatabase.openNamed(incomingContext,priorName)
+  var publishedName:String?=null
+  val sync:(java.io.File)->Unit={folder->
+   val fd=android.system.Os.open(folder.path,android.system.OsConstants.O_RDONLY,0)
+   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+  }
+  try{
+   val owner=Administration(source,key)
+   val actor=owner.createGroup("Synthetic source group","Synthetic owner")
+   val transferredStudent=owner.addStudent("طالب اختبار النقل","01488")
+   val (testPeer,_)=other()
+   val testPeerDao=extraDbs.last().dao()
+   val peerChallenge=owner.issueDeviceLink(transferredStudent.userId,false)
+   val peerGrant=owner.approveDeviceLink(transferredStudent.userId,testPeer.proof(peerChallenge),false)
+   val peerUser=testPeer.acceptGrant(peerGrant,peerChallenge.split("|")[2],owner.ownerFingerprint(),peerChallenge)
+   val deputy=owner.createDeputy("Synthetic successor",setOf("STUDENTS"))
+   val receiver=Administration(before,recipient)
+   val request=receiver.proof(owner.challengeText(deputy.id)).split("|")
+   receiver.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),
+    request[0],owner.ownerFingerprint())
+   // Cancel an already-staged signed attempt. Only a valid new receipt may reclaim its slot.
+   val cancelledOffer=owner.pendingTransfer(deputy.id)
+   val cancelledAcceptance=receiver.signTransferAcceptance(cancelledOffer.signedOffer,prepareRecipient=true)
+   owner.verifyTransferAcceptance(cancelledAcceptance)
+   val cancelledEnvelope=owner.prepareOwnershipSnapshot(outgoingContext,cancelledAcceptance,actor.id)
+   val cancelledReceipt=receiver.stageOwnershipSnapshot(incomingContext,cancelledEnvelope,cancelledAcceptance,guardedReceipt=true)
+   owner.stageOwnershipActivation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   val activationFile=ownerRoot.walkTopDown().single{it.name.endsWith(".activation")}
+   val cancelledWire=activationFile.readText()
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   }
+   owner.cancelOwnershipTransfer(cancelledOffer.id)
+   val cancellation=owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   val cancelledClaim=OwnershipCancellation.parse(cancellation){msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}
+   assertEquals(cancelledOffer.id,cancelledClaim.transferId)
+   assertEquals(cancellation,owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id))
+   val afterOfferExpiry=java.time.Clock.fixed(java.time.Instant.ofEpochMilli(
+    cancelledOffer.signedOffer.split("|")[5].toLong()+86_400_001L),java.time.ZoneOffset.UTC)
+   val lateReceiver=Administration(before,recipient,afterOfferExpiry)
+   assertEquals(cancelledOffer.id,lateReceiver.inspectOwnershipCancellation(
+    incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipCancellation(incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,actor.id)
+   }
+   val wrongSignature=recipient.sign(cancelledClaim.canonical())
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipCancellation(incomingContext,cancelledAcceptance,cancelledReceipt,
+     "${cancelledClaim.canonical()}|$wrongSignature",deputy.id)
+   }
+   assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   assertEquals(cancelledOffer.id,lateReceiver.recordOwnershipCancellation(
+    incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertNull(OwnershipFreezeStore.readRecipientHold(recipientRoot,{msg,sig->DeviceIdentity.verify(recipient.publicKey,msg,sig)},sync))
+   assertTrue(java.io.File(recipientRoot,"ownership-prepared").listFiles()!!.isEmpty())
+   assertTrue(java.io.File(recipientRoot,"ownership-recipient-readiness").listFiles()!!.isEmpty())
+   assertEquals(1,java.io.File(recipientRoot,"ownership-recipient-cancellations").listFiles()!!.size)
+   val reopenedRecipient=Administration(before,recipient,afterOfferExpiry)
+   assertEquals(cancelledOffer.id,reopenedRecipient.recordOwnershipCancellation(
+    incomingContext,cancelledAcceptance,cancelledReceipt,cancellation,deputy.id))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(incomingContext,cancelledEnvelope,cancelledAcceptance,deputy.id)
+   }
+   val blocked=assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipActivation(incomingContext,cancelledAcceptance,cancelledWire)
+   }
+   assertTrue(blocked.message.orEmpty().contains("أُلغي"))
+   assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   source.dao().updateTransfer(cancelledOffer.copy(status="ACCEPTED_PENDING_HANDOVER"))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   }
+   source.dao().updateTransfer(cancelledOffer.copy(status="CANCELLED"))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+   }
+   assertEquals(cancelledWire,activationFile.readText())
+   val offer=owner.pendingTransfer(deputy.id)
+   val acceptance=receiver.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
+   owner.verifyTransferAcceptance(acceptance)
+   val file=java.io.ByteArrayOutputStream()
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipSnapshot(outgoingContext,cancelledAcceptance,actor.id){file.write(it)}
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipSnapshot(outgoingContext,acceptance,deputy.id){file.write(it)}
+   }
+   assertEquals(0,file.size())
+   owner.exportOwnershipSnapshot(outgoingContext,acceptance,actor.id){file.write(it)}
+   assertNull(OwnershipSnapshotStaging.readOutgoing(ownerRoot,actor.groupId,actor.id,cancelledOffer.id,sync))
+   assertEquals(cancellation,owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.exportOwnershipCancellation(outgoingContext,cancelledAcceptance,cancelledReceipt.replaceAfterLast('|',"bad"),actor.id)
+   }
+   val envelope=OwnershipSnapshotWire.read(file.toByteArray().inputStream())
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,actor.id)
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(outgoingContext,envelope,acceptance,deputy.id)
+   }
+   val beforeReceiptPeer=before.dao().user(peerUser.id)!!
+   before.dao().updateUser(beforeReceiptPeer.copy(name="اسم محلي قبل الإقرار"))
+   val refusedReceipt=assertThrows(IllegalArgumentException::class.java){
+    receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id)
+   }
+   assertTrue(refusedReceipt.message.orEmpty().contains("Users"))
+   assertNull(OwnershipSnapshotStaging.readIncoming(recipientRoot,actor.groupId,deputy.id,offer.id,
+    OwnershipSnapshotReceipt.digest(envelope),sync))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   assertFalse(owner.isCommittedOwnershipSender())
+   before.dao().updateUser(beforeReceiptPeer)
+   val receipt=receiver.stageOwnershipSnapshot(incomingContext,envelope,acceptance,deputy.id,guardedReceipt=true)
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.inspectOwnershipCancellation(incomingContext,acceptance,receipt,cancellation,deputy.id)
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    owner.stageOwnershipActivation(outgoingContext,acceptance,cancelledReceipt,actor.id)
+   }
+   assertEquals(cancelledWire,activationFile.readText())
+   owner.stageOwnershipActivation(outgoingContext,acceptance,receipt,actor.id)
+   assertNotEquals(cancelledWire,activationFile.readText())
+   assertEquals("CANCELLED",source.dao().transfer(cancelledOffer.id)?.status)
+   OwnershipFreezeStore.requireNotFrozen(ownerRoot,actor.groupId)
+   val issuedAt=offer.signedOffer.split("|")[5].toLong()
+   assertTrue(prefs.edit().putString("active",priorName).commit())
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   assertNull(before.dao().binding(actor.id))
+   assertEquals(Rules.OWNER,owner.actor()?.role)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,receipt,deputy.id)
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(incomingContext,acceptance,receipt,actor.id)
+   }
+   val parsed=requireNotNull(OwnershipSnapshotReceipt.parse(receipt))
+   val different=OwnershipSnapshotReceipt.message(parsed.transferId,parsed.revision,parsed.acceptanceDigest,"0".repeat(64))
+   val wrongReceipt=different+"|"+recipient.sign(different)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
+   }
+   assertEquals(Rules.OWNER,owner.actor()?.role)
+   assertFalse(owner.isCommittedOwnershipSender())
+   assertFalse(owner.hasPeerOwnershipNotice(outgoingContext))
+   assertThrows(IllegalArgumentException::class.java){
+    owner.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,actor.id)
+   }
+   assertFalse(owner.isCommittedOwnershipSender())
+   val legacyOnly=parsed.message+"|"+parsed.signature
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,legacyOnly,actor.id)
+   }
+   assertFalse(owner.isCommittedOwnershipSender())
+   val wrongGuard=parsed.message+"|"+parsed.signature+"|HADER-OWNERSHIP-GUARDED-RECEIPT-v1|"+key.sign(parsed.message)
+   assertThrows(IllegalArgumentException::class.java){
+    owner.finalizeOwnershipSender(outgoingContext,acceptance,wrongGuard,actor.id)
+   }
+   assertFalse(owner.isCommittedOwnershipSender())
+   val finalization=owner.finalizeOwnershipSenderFile(outgoingContext,acceptance,receipt,actor.id)
+   val committed=OwnershipFinalizationFile.read(finalization.inputStream())
+   val wire=committed.activationWire
+   val late=java.time.Clock.fixed(java.time.Instant.ofEpochMilli(issuedAt+86_400_001L),java.time.ZoneOffset.UTC)
+   val reopenedSenderDb=HaderDatabase.openNamed(outgoingContext,outgoingName)
+   try{
+    assertTrue(Administration(reopenedSenderDb,key,late).isCommittedOwnershipSender())
+    assertThrows(IllegalArgumentException::class.java){
+     Administration(reopenedSenderDb,key,late).exportOwnershipCancellation(
+      outgoingContext,cancelledAcceptance,cancelledReceipt,actor.id)
+    }
+    val restartedSender=Administration(reopenedSenderDb,key,late)
+    assertEquals(actor.id,restartedSender.committedOwnershipSenderId())
+    assertArrayEquals(finalization,restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,actor.id))
+    assertThrows(IllegalArgumentException::class.java){
+     restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,receipt,deputy.id)
+    }
+    assertThrows(IllegalArgumentException::class.java){
+     restartedSender.reexportCommittedOwnershipFile(outgoingContext,acceptance,wrongReceipt,actor.id)
+    }
+    assertThrows(IllegalArgumentException::class.java){restartedSender.actor()}
+    assertThrows(IllegalArgumentException::class.java){
+     restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,wrongReceipt,actor.id)
+    }
+    assertEquals(committed,restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,receipt,actor.id))
+    val reSigned=parsed.message+"|"+recipient.sign(parsed.message)
+    assertEquals(committed,restartedSender.finalizeOwnershipSender(outgoingContext,acceptance,reSigned,actor.id))
+   }finally{reopenedSenderDb.close()}
+   assertThrows(IllegalArgumentException::class.java){owner.students()}
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipRecipient(incomingContext,acceptance,wire,committed.commitWire+"x")
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),actor.id)
+   }
+   val changed=OwnershipFinalizationFile.encode(committed.copy(commitWire=committed.commitWire+"x"))
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,changed.inputStream(),deputy.id)
+   }
+   val projectedPeer=before.dao().user(peerUser.id)!!
+   assertNull(projectedPeer.publicKey)
+   assertNull(before.dao().binding(peerUser.id))
+   assertNotNull(source.dao().user(peerUser.id)?.publicKey)
+   before.dao().updateUser(projectedPeer.copy(publicKey=key.publicKey))
+   val conflictingKey=assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)
+   }
+   assertTrue(conflictingKey.message.orEmpty().contains("Users"))
+   before.dao().updateUser(projectedPeer.copy(name="طالب باسم مختلف"))
+   val conflictingName=assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)
+   }
+   assertTrue(conflictingName.message.orEmpty().contains("Users"))
+   before.dao().updateUser(projectedPeer)
+   val pinnedReadiness=java.io.File(recipientRoot,"ownership-recipient-readiness")
+   assertEquals(1,pinnedReadiness.listFiles()!!.size)
+   pinnedReadiness.listFiles()!!.forEach{it.appendText("x")}
+   assertThrows(IllegalArgumentException::class.java){
+    receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id)
+   }
+   assertFalse(OwnershipRecipientJournal.hasState(recipientRoot))
+   assertEquals(Rules.DEPUTY,receiver.actor()?.role)
+   pinnedReadiness.listFiles()!!.forEach{it.writeText(it.readText().dropLast(1))}
+   assertEquals(offer.id,receiver.stageCommittedOwnershipFile(incomingContext,acceptance,finalization.inputStream(),deputy.id))
+   val verifyNew:(String,String)->Boolean={msg,sig->DeviceIdentity.verify(recipient.publicKey,msg,sig)}
+   val pending=OwnershipRecipientJournal.read(recipientRoot,verifyNew,sync)
+   publishedName=pending.candidateName
+   assertEquals(priorName,HaderDatabase.selectedName(incomingContext))
+   assertThrows(IllegalArgumentException::class.java){receiver.exportPeerOwnershipTrust(incomingContext,deputy.id)}
+   val accepted=requireNotNull(OwnershipAcceptance.parse(acceptance))
+   val claim=OwnershipActivation.parse(wire){message,signature->DeviceIdentity.verify(key.publicKey,message,signature)}
+   val hold=OwnershipRecipientHold(actor.groupId,deputy.id,offer.id,claim.revision,priorName,pending.priorState,
+    OwnershipSnapshotReceipt.digest(java.util.Base64.getDecoder().decode(key.publicKey)),
+    pending.recipientKeyDigest,accepted.offerDigest,claim.acceptanceDigest,claim.receiptDigest)
+   assertEquals(hold,OwnershipFreezeStore.readRecipientHold(recipientRoot,verifyNew,sync))
+   assertTrue(java.io.File(recipientRoot,"ownership-recipient-hold").delete())
+   val mismatch=hold.copy(receiptDigest="0".repeat(64))
+   OwnershipFreezeStore.persistRecipientHold(recipientRoot,mismatch,recipient::sign,verifyNew,sync)
+   assertThrows(IllegalArgumentException::class.java){HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}}
+   assertEquals(priorName,HaderDatabase.selectedName(incomingContext))
+   assertEquals(mismatch,OwnershipFreezeStore.readRecipientHold(recipientRoot,verifyNew,sync))
+   assertTrue(java.io.File(recipientRoot,"ownership-recipient-hold").delete())
+   before.close()
+   repeat(3){pass->
+    // First pass settles with a hold. Second reproduces a crash after settlement but before release.
+    if(pass<2)OwnershipFreezeStore.persistRecipientHold(recipientRoot,hold,recipient::sign,verifyNew,sync)
+    val reopened=HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}
+    try{
+     assertNull(OwnershipFreezeStore.readRecipientHold(recipientRoot,verifyNew,sync))
+     assertEquals(pending.candidateName,reopened.openHelper.databaseName)
+     val adopted=Administration(reopened,recipient)
+     assertEquals(deputy.id,adopted.actor()?.id)
+     assertEquals(Rules.OWNER,adopted.actor()?.role)
+     assertTrue(adopted.hasPeerOwnershipNotice(incomingContext))
+     assertTrue(adopted.students().any{it.universityId=="01488"})
+     assertEquals("COMPLETED",reopened.dao().transfer(offer.id)?.status)
+     assertThrows(IllegalArgumentException::class.java){adopted.exportPeerOwnershipTrust(incomingContext,actor.id)}
+     val localOffer=reopened.dao().transfer(offer.id)!!
+     reopened.dao().updateTransfer(localOffer.copy(signedOffer=localOffer.signedOffer+"x"))
+     assertThrows(IllegalArgumentException::class.java){adopted.exportPeerOwnershipTrust(incomingContext,deputy.id)}
+     reopened.dao().updateTransfer(localOffer)
+     if(pass==1)adopted.addStudent("طالب بعد النقل","01489")
+     if(pass==2)assertTrue(adopted.students().any{it.universityId=="01489"})
+     val trust=adopted.exportPeerOwnershipTrust(incomingContext,deputy.id)
+     val verifiedTrust=OwnershipPeerTrust.verify(OwnershipPeerTrust.read(trust.inputStream()),actor.groupId,
+      key.publicKey,System.currentTimeMillis())
+     assertEquals(offer.id,verifiedTrust.transferId)
+     if(pass==0)assertEquals(offer.id,testPeer.applyPeerOwnershipTrust(trust.inputStream(),peerUser.id))
+     else assertThrows(IllegalArgumentException::class.java){testPeer.applyPeerOwnershipTrust(trust.inputStream(),peerUser.id)}
+     assertEquals(recipient.publicKey,testPeerDao.group(actor.groupId)?.ownerKey)
+     assertEquals(peerUser,testPeer.actor())
+     assertFalse(reopened.dao().user(actor.id)!!.active)
+     assertFalse(reopened.dao().binding(actor.id)!!.active)
+     assertTrue(reopened.openHelper.writableDatabase.query(
+      "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='hader_student_scope_immutable'").use{it.moveToFirst()})
+    }finally{reopened.close()}
+   }
+   assertThrows(IllegalArgumentException::class.java){owner.students()}
+   assertTrue(prefs.edit().putString("active",priorName).commit())
+   assertThrows(IllegalStateException::class.java){HaderDatabase.openWithOwnershipIdentity(incomingContext){recipient}.close()}
+  }finally{
+   before.close();source.close()
+   publishedName?.let{context.deleteDatabase(it)}
+   context.deleteDatabase(priorName)
+   context.deleteDatabase(outgoingName)
+   context.deleteSharedPreferences(prefsName)
+   ownerRoot.deleteRecursively()
+   recipientRoot.deleteRecursively()
+  }
+ }
+
+ @Test fun preparesEncryptedSnapshotOnlyForAcceptedActiveRecipient(){
+  val name="qa-ownership-prepare-"+java.util.UUID.randomUUID()+".db"
+  val storage=java.io.File(context.noBackupFilesDir,name)
+  assertTrue(storage.mkdir())
+  val selectorPrefs="qa-ownership-selection-"+java.util.UUID.randomUUID()
+  val stagingContext=object:android.content.ContextWrapper(context){
+   override fun getSharedPreferences(name:String,mode:Int)=super.getSharedPreferences(if(name=="hader-database")selectorPrefs else name,mode)
+   override fun getNoBackupFilesDir()=storage
+  }
+  val source=HaderDatabase.openNamed(stagingContext,name)
+  val recipientName="hader-restored-"+java.util.UUID.randomUUID()+".db"
+  val recipientDb=HaderDatabase.openNamed(stagingContext,recipientName)
+  val alias="hader.qa."+java.util.UUID.randomUUID()
+  testAliases.add(alias)
+  var namedCandidate:String?=null
+  try{
+   val owner=Administration(source,key)
+   val actor=owner.createGroup("Synthetic group","Synthetic owner")
+   owner.addStudent("طالب نقل تجريبي","00072")
+   val deputy=owner.createDeputy("Synthetic deputy",setOf("STUDENTS"))
+   val recipient=DeviceIdentity(alias)
+   val remote=Administration(recipientDb,recipient)
+   val request=remote.proof(owner.challengeText(deputy.id)).split("|")
+   remote.acceptGrant(owner.approveDevice(request[0],request[1],request[2],request[3],false),request[0],owner.ownerFingerprint())
+   val offer=owner.pendingTransfer(deputy.id)
+   val receipt=remote.signTransferAcceptance(offer.signedOffer,prepareRecipient=true)
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
+   owner.verifyTransferAcceptance(receipt)
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,"wrong-owner")}
+   val envelope=owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)
+   val digest=remote.inspectOwnershipSnapshot(context,envelope,receipt)
+   assertTrue(digest.matches(Regex("[0-9a-f]{64}")))
+   assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipSnapshot(context,envelope,receipt)}
+   val damaged=envelope.copyOf().also{it[it.lastIndex]=(it.last().toInt() xor 1).toByte()}
+   assertThrows(IllegalArgumentException::class.java){remote.inspectOwnershipSnapshot(context,damaged,receipt)}
+   val signed=remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)
+   val saved=requireNotNull(OwnershipSnapshotReceipt.parse(signed))
+   assertEquals(offer.id,saved.transferId)
+   assertEquals(digest,saved.snapshotDigest)
+   assertTrue(DeviceIdentity.verify(recipient.publicKey,saved.message,saved.signature))
+   val retriedReceipt=remote.stageOwnershipSnapshot(stagingContext,envelope,receipt)
+   val retry=requireNotNull(OwnershipSnapshotReceipt.parse(retriedReceipt))
+   assertEquals(saved.message,retry.message)
+   assertThrows(IllegalArgumentException::class.java){remote.stageOwnershipSnapshot(stagingContext,damaged,receipt)}
+   assertArrayEquals(envelope,owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id))
+   assertEquals(digest,owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id))
+   val altered=signed.replace(digest,OwnershipSnapshotReceipt.digest(damaged))
+   assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,altered,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,altered,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,"wrong-owner")}
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(context,receipt,signed,actor.id)}
+   owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)
+   val local=storage.walkTopDown().single{it.name.endsWith(".activation")}
+   val originalAuthorization=local.readText()
+   owner.stageOwnershipActivation(stagingContext,receipt,retriedReceipt,actor.id)
+   assertEquals(originalAuthorization,local.readText())
+   OwnershipFreezeStore.requireNotFrozen(storage,actor.groupId)
+   assertThrows(IllegalArgumentException::class.java){
+    OwnershipFreezeStore.resumeActivation(storage,actor.groupId,{msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}){}
+   }
+   assertEquals(offer.id,remote.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization))
+   val storedSnapshot=storage.walkTopDown().single{it.name.endsWith(".sealed")&&it.parentFile?.name=="ownership-prepared"}
+   val beforeDryRun=OwnershipSnapshotReceipt.digest(storedSnapshot.readBytes())
+   assertEquals(offer.id,remote.rehearseOwnershipActivation(stagingContext,receipt,originalAuthorization))
+   assertEquals(beforeDryRun,OwnershipSnapshotReceipt.digest(storedSnapshot.readBytes()))
+   assertEquals(Rules.DEPUTY,remote.actor()!!.role)
+   assertEquals(Rules.OWNER,owner.actor()!!.role)
+   assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
+   assertThrows(IllegalArgumentException::class.java){remote.inspectOwnershipActivation(context,receipt,originalAuthorization)}
+   assertThrows(IllegalArgumentException::class.java){owner.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization)}
+   val claim=OwnershipActivation.parse(originalAuthorization){msg,sig->DeviceIdentity.verify(key.publicKey,msg,sig)}
+   for(wrong in listOf(claim.copy(ownerId="wrong-owner"),claim.copy(successorId="wrong-deputy"),
+    claim.copy(revision=claim.revision+1),claim.copy(receiptDigest="a".repeat(64)),
+    claim.copy(stateDigest="b".repeat(64)),claim.copy(envelopeDigest="c".repeat(64)))){
+    assertThrows(IllegalArgumentException::class.java){
+     remote.inspectOwnershipActivation(stagingContext,receipt,OwnershipActivation.sign(wrong,key::sign))
+    }
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    remote.inspectOwnershipActivation(stagingContext,receipt,OwnershipActivation.sign(claim,recipient::sign))
+   }
+   // Synthetic finalization attestation; production issuance is not enabled by this fixture.
+   val issuedAt=offer.signedOffer.split("|")[5].toLong()
+   val recovered=Administration(recipientDb,recipient,java.time.Clock.fixed(
+    java.time.Instant.ofEpochMilli(issuedAt+2*86_400_000),java.time.ZoneOffset.UTC))
+   val committed=OwnershipCommit.sign(originalAuthorization,issuedAt+1000,key::sign)
+   assertThrows(IllegalArgumentException::class.java){recovered.inspectOwnershipActivation(stagingContext,receipt,originalAuthorization)}
+   assertEquals(offer.id,recovered.inspectCommittedOwnershipActivation(stagingContext,receipt,originalAuthorization,committed))
+   val preflight=recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,committed)
+   assertEquals(offer.id,preflight.transferId)
+   assertTrue(preflight.retainedStateDigest.matches(Regex("[0-9a-f]{64}")))
+   assertFalse(preflight.differingTables.contains("AuditLogs"))
+   assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+   assertTrue(context.getSharedPreferences(selectorPrefs,android.content.Context.MODE_PRIVATE).edit()
+    .putString("active",recipientName).commit())
+   assertEquals(offer.id,recovered.stageCommittedOwnershipRecipient(stagingContext,receipt,originalAuthorization,committed))
+   assertEquals(OwnershipRecipientJournal.SelectorState.STILL_PRIOR,
+    recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed))
+   val candidateName=recovered.materializePendingOwnershipDatabase(stagingContext,receipt,originalAuthorization,committed)
+   namedCandidate=candidateName
+   assertEquals(candidateName,recovered.materializePendingOwnershipDatabase(stagingContext,receipt,originalAuthorization,committed))
+   assertTrue(context.getDatabasePath(candidateName).isFile)
+   assertEquals(recipientName,HaderDatabase.selectedName(stagingContext))
+   assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+   recipientDb.dao().audit(AuditLog("synthetic-recipient-only",deputy.id,"LOCAL_SYNTHETIC_REVIEW",deputy.id,"",issuedAt))
+   assertThrows(IllegalArgumentException::class.java){
+    recovered.inspectPendingOwnershipRecovery(stagingContext,receipt,originalAuthorization,committed)
+   }
+   assertThrows(IllegalArgumentException::class.java){
+    HaderDatabase.openWithOwnershipIdentity(stagingContext){recipient}.close()
+   }
+   assertEquals(recipientName,HaderDatabase.selectedName(stagingContext))
+   val withUnsynced=recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,committed)
+   assertTrue("AuditLogs" in withUnsynced.differingTables)
+   assertNotEquals(preflight.retainedStateDigest,withUnsynced.retainedStateDigest)
+   assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+   assertThrows(IllegalArgumentException::class.java){
+    recovered.rehearseCommittedOwnershipRetention(stagingContext,receipt,originalAuthorization,
+     OwnershipCommit.sign(originalAuthorization,issuedAt+86_400_001,key::sign))
+   }
+   for(at in listOf(issuedAt-1,issuedAt+86_400_001,issuedAt+3*86_400_000)){
+    assertThrows(IllegalArgumentException::class.java){
+     recovered.inspectCommittedOwnershipActivation(stagingContext,receipt,originalAuthorization,
+      OwnershipCommit.sign(originalAuthorization,at,key::sign))
+    }
+   }
+   val prepared=recipient.openOwnershipSnapshot(envelope,receipt,key.publicKey)
+   try{
+    assertTrue(SqliteSnapshotHeader.isComplete(prepared))
+    val sealedState=OwnershipSnapshotSanitizer.snapshotStateDigest(stagingContext,prepared,actor.groupId,key.publicKey)
+    fun liveDigest()=source.runInTransaction(java.util.concurrent.Callable{
+     OwnershipSnapshotSanitizer.liveStateDigest(source.openHelper.writableDatabase,actor.groupId,key.publicKey)
+    })
+    assertEquals(sealedState,liveDigest())
+    assertTrue(OwnershipSnapshotSanitizer.retentionDifferences(stagingContext,prepared,prepared,
+     actor.groupId,key.publicKey).isEmpty())
+    val candidateScope=OwnershipSnapshotSanitizer.Recipient(actor.groupId,key.publicKey,deputy.id,
+     recipient.publicKey,claim.revision,offer.id,claim.acceptanceDigest)
+    val candidate=OwnershipSnapshotSanitizer.prepareRecipientCandidate(stagingContext,prepared,prepared,candidateScope,claim)
+    try{
+     assertNotEquals(sealedState,candidate.stateDigest)
+     assertEquals(candidate.stateDigest,OwnershipSnapshotSanitizer.snapshotStateDigest(stagingContext,candidate.bytes,
+      actor.groupId,recipient.publicKey))
+     assertEquals(sealedState,OwnershipSnapshotSanitizer.snapshotStateDigest(stagingContext,prepared,actor.groupId,key.publicKey))
+     assertEquals(Rules.DEPUTY,recovered.actor()?.role)
+     assertEquals(Rules.OWNER,owner.actor()?.role)
+    }finally{candidate.bytes.fill(0)}
+    val retainedWithConflict=DatabaseBackup.snapshot(stagingContext,recipientDb){}
+    try{
+     assertThrows(IllegalArgumentException::class.java){
+      OwnershipSnapshotSanitizer.prepareRecipientCandidate(stagingContext,prepared,retainedWithConflict,candidateScope,claim)
+     }
+    }finally{retainedWithConflict.fill(0)}
+    val originalStudent=owner.students().single()
+    // Change the data without adding an audit row: count/audit shortcuts would miss this.
+    source.dao().updateStudent(originalStudent.copy(name="طالب تغير اسمه بعد التجهيز"))
+    assertNotEquals(sealedState,liveDigest())
+    val modified=DatabaseBackup.snapshot(stagingContext,source){owner.authorizeOwner(actor.id)}
+    try{
+     assertTrue("Students" in OwnershipSnapshotSanitizer.retentionDifferences(stagingContext,prepared,modified,
+      actor.groupId,key.publicKey))
+    }finally{modified.fill(0)}
+    assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
+    assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)}
+    assertEquals(originalAuthorization,local.readText())
+    source.dao().updateStudent(originalStudent)
+    assertEquals(sealedState,liveDigest())
+    assertEquals(digest,owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id))
+   }finally{prepared.fill(0)}
+   assertEquals("00072",owner.students().single().universityId)
+   assertEquals(Rules.OWNER,owner.actor()!!.role)
+   assertEquals(Rules.DEPUTY,remote.actor()!!.role)
+   assertEquals("ACCEPTED_PENDING_HANDOVER",source.dao().transfer(offer.id)!!.status)
+   owner.cancelOwnershipTransfer(offer.id)
+   assertThrows(IllegalArgumentException::class.java){owner.stageOwnershipActivation(stagingContext,receipt,signed,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.prepareOwnershipSnapshot(stagingContext,receipt,actor.id)}
+   assertThrows(IllegalArgumentException::class.java){owner.verifyOwnershipSnapshotReceipt(stagingContext,receipt,signed,actor.id)}
+  }finally{
+   namedCandidate?.let{context.deleteDatabase(it)}
+   recipientDb.close();source.close();context.deleteDatabase(recipientName);context.deleteDatabase(name);context.deleteSharedPreferences(selectorPrefs);storage.deleteRecursively()
   }
  }
  @Test fun keystoreSignAndReject(){val m=DeviceIdentity.nonce();val s=key.sign(m);assertTrue(DeviceIdentity.verify(key.publicKey,m,s));assertFalse(DeviceIdentity.verify(key.publicKey,m+"x",s));assertEquals(key.publicKey,DeviceIdentity().publicKey)}
@@ -1263,6 +2013,67 @@ class PhaseTwoAndroidTest {
   val offer=svc.pendingTransfer(deputy.id);val proof=remote.signTransferAcceptance(offer.signedOffer);svc.verifyTransferAcceptance(proof)
   assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(offer.id)!!.status);assertEquals(Rules.OWNER,svc.actor()!!.role);assertEquals(Rules.DEPUTY,remote.actor()!!.role)
   assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(proof)}
+ }
+ @Test fun ownershipOfferMustBeRenewedAfterDeputyDeviceReplacement(){
+  val deputy=svc.createDeputy("Synthetic deputy",setOf("STUDENTS"))
+  val (first,_)=other()
+  val challenge=svc.challengeText(deputy.id)
+  val proof=first.proof(challenge).split("|")
+  first.acceptGrant(svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false),proof[0],svc.ownerFingerprint())
+  val oldOffer=svc.pendingTransfer(deputy.id)
+  val oldAcceptance=first.signTransferAcceptance(oldOffer.signedOffer)
+  val (replacement,replacementKey)=other()
+  val replacementChallenge=svc.challengeText(deputy.id)
+  val replacementProof=replacement.proof(replacementChallenge).split("|")
+  replacement.acceptGrant(svc.approveDevice(replacementProof[0],replacementProof[1],replacementProof[2],replacementProof[3],true),replacementProof[0],svc.ownerFingerprint())
+  assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(oldAcceptance)}
+  assertEquals("PENDING",db.dao().transfer(oldOffer.id)!!.status)
+  assertEquals(Rules.OWNER,svc.actor()!!.role)
+  val currentOffer=svc.pendingTransfer(deputy.id)
+  val prepared=replacement.signTransferAcceptance(currentOffer.signedOffer,prepareRecipient=true)
+  assertNotNull(OwnershipAcceptance.parse(prepared)?.recipientKey)
+  val anotherProof=replacement.signTransferAcceptance(currentOffer.signedOffer,prepareRecipient=true)
+  assertThrows(IllegalArgumentException::class.java){svc.authorizeOwnershipPreparation(prepared)}
+  svc.verifyTransferAcceptance(prepared)
+  assertEquals(currentOffer.id,svc.authorizeOwnershipPreparation(prepared))
+  assertThrows(IllegalArgumentException::class.java){svc.authorizeOwnershipPreparation(anotherProof)}
+  val synthetic=byteArrayOf(1,2,3,4)
+  val envelope=OwnershipSnapshotWire.seal(synthetic,prepared,key::sign)
+  assertArrayEquals(synthetic,replacementKey.openOwnershipSnapshot(envelope,prepared,key.publicKey))
+  assertThrows(IllegalArgumentException::class.java){
+   replacementKey.openOwnershipSnapshot(envelope,prepared,replacementKey.publicKey)
+  }
+  assertEquals("ACCEPTED_PENDING_HANDOVER",db.dao().transfer(currentOffer.id)!!.status)
+  assertEquals(Rules.DEPUTY,replacement.actor()!!.role)
+  svc.cancelOwnershipTransfer(currentOffer.id)
+  assertThrows(IllegalArgumentException::class.java){svc.authorizeOwnershipPreparation(prepared)}
+ }
+ @Test fun acceptedOwnershipOfferSerializesHandoverAndCanBeCancelledByOwner(){
+  fun deputy(name:String):Pair<User,Administration>{
+   val u=svc.createDeputy(name,setOf("STUDENTS"))
+   val (remote,_)=other()
+   val challenge=svc.challengeText(u.id)
+   val proof=remote.proof(challenge).split("|")
+   remote.acceptGrant(svc.approveDevice(proof[0],proof[1],proof[2],proof[3],false),proof[0],svc.ownerFingerprint())
+   return u to remote
+  }
+  val (first,firstDevice)=deputy("First synthetic deputy")
+  val (second,secondDevice)=deputy("Second synthetic deputy")
+  val offer1=svc.pendingTransfer(first.id)
+  val offer2=svc.pendingTransfer(second.id)
+  val acceptance1=firstDevice.signTransferAcceptance(offer1.signedOffer)
+  val acceptance2=secondDevice.signTransferAcceptance(offer2.signedOffer)
+  svc.verifyTransferAcceptance(acceptance1)
+  assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(acceptance2)}
+  assertThrows(IllegalArgumentException::class.java){svc.pendingTransfer(second.id)}
+  assertThrows(IllegalArgumentException::class.java){firstDevice.cancelOwnershipTransfer(offer1.id)}
+  svc.cancelOwnershipTransfer(offer1.id)
+  assertEquals("CANCELLED",db.dao().transfer(offer1.id)!!.status)
+  assertThrows(IllegalArgumentException::class.java){svc.verifyTransferAcceptance(acceptance1)}
+  svc.verifyTransferAcceptance(acceptance2)
+  assertEquals(listOf(offer2.id),svc.openOwnershipTransfers().map{it.first.id})
+  assertEquals(Rules.OWNER,svc.actor()!!.role)
+  assertEquals(Rules.DEPUTY,secondDevice.actor()!!.role)
  }
  @Test fun closedTermAndReactivation(){val t=svc.createTerm("Term");svc.closeTerm(t.id);assertNull(svc.activeTerm());svc.activateTerm(t.id);assertEquals(t.id,svc.activeTerm()!!.id);svc.archiveTerm(t.id);assertNull(svc.activeTerm())}
  @Test fun migrationPreservesVersionOne(){

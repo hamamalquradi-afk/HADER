@@ -25,15 +25,23 @@ import java.util.concurrent.Executors
 
 internal object QrExchange {
  const val RESULT="com.hader.attendance.QR_TEXT"
- const val MAX_TEXT=2300
-
+ fun matrix(value:String):com.google.zxing.common.BitMatrix? {
+  if(!QrInput.accepts(value))return null
+  return try{QRCodeWriter().encode(value,BarcodeFormat.QR_CODE,768,768)}catch(_:WriterException){null}
+   catch(_:IllegalArgumentException){null}
+ }
  fun bitmap(value:String):Bitmap? {
-  if(value.length !in 1..MAX_TEXT||value.any{it.code !in 32..126})return null
-  val size=768
-  val matrix=try{QRCodeWriter().encode(value,BarcodeFormat.QR_CODE,size,size)}catch(_:WriterException){return null}
-   catch(_:IllegalArgumentException){return null}
+  val matrix=matrix(value)?:return null
+  val size=matrix.width
   val pixels=IntArray(size*size){i->if(matrix[i%size,i/size])Color.BLACK else Color.WHITE}
   return Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888)
+ }
+ fun decodeFrame(bytes:ByteArray,width:Int,height:Int):String? {
+  if(!QrInput.hasUsableFrame(width,height,bytes.size))return null
+  return try{
+   val yuv=PlanarYUVLuminanceSource(bytes,width,height,0,0,width,height,false)
+   QRCodeReader().decode(BinaryBitmap(HybridBinarizer(yuv))).text?.takeIf(QrInput::accepts)
+  }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
  }
 }
 
@@ -79,6 +87,7 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
    }?:throw IllegalStateException()
    val c=Camera.open(index)
    camera=c
+   c.setErrorCallback{_,source->if(camera===source&&!isFinishing)cameraUnavailable()}
    val info=Camera.CameraInfo()
    Camera.getCameraInfo(index,info)
    c.setDisplayOrientation(info.orientation)
@@ -90,29 +99,36 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
    c.setPreviewDisplay(surface.holder)
    c.startPreview()
    scan(c)
-  }catch(_:Exception){
-   stopCamera()
-   Toast.makeText(this,"تعذر تشغيل الكاميرا؛ استخدم لصق النص",Toast.LENGTH_LONG).show()
-   finish()
-  }
+  }catch(_:Exception){cameraUnavailable()}
+ }
+
+ private fun cameraUnavailable(){
+  stopCamera()
+  if(isFinishing)return
+  Toast.makeText(this,"تعذر تشغيل الكاميرا؛ استخدم لصق النص",Toast.LENGTH_LONG).show()
+  finish()
  }
 
  private fun scan(c:Camera){
   if(camera!==c||!resumed)return
-  val size=c.parameters.previewSize
-  c.setOneShotPreviewCallback{bytes,source->
-   if(camera!==source||!resumed||isFinishing||bytes==null)return@setOneShotPreviewCallback
-   decoder.execute{
-    val text=try{
-     val yuv=PlanarYUVLuminanceSource(bytes,size.width,size.height,0,0,size.width,size.height,false)
-     QRCodeReader().decode(BinaryBitmap(HybridBinarizer(yuv))).text
-    }catch(_:ReaderException){null}catch(_:IllegalArgumentException){null}
-    runOnUiThread{
-     if(!isFinishing&&camera===c&&resumed){
-      if(text!=null&&text.length in 1..QrExchange.MAX_TEXT){
-       setResult(RESULT_OK,Intent().putExtra(QrExchange.RESULT,text))
-       finish()
-      }else scan(c)
+  QrCameraCalls.rearm(::cameraUnavailable){
+   val size=c.parameters.previewSize
+   c.setOneShotPreviewCallback{bytes,source->
+    if(camera!==source||!resumed||isFinishing)return@setOneShotPreviewCallback
+    if(bytes==null||!QrInput.hasUsableFrame(size.width,size.height,bytes.size)){
+     // A rejected frame must not consume the only registered callback.
+     scan(c)
+     return@setOneShotPreviewCallback
+    }
+    decoder.execute{
+     val text=QrExchange.decodeFrame(bytes,size.width,size.height)
+     runOnUiThread{
+      if(!isFinishing&&camera===c&&resumed){
+       if(text!=null){
+        setResult(RESULT_OK,Intent().putExtra(QrExchange.RESULT,text))
+        finish()
+       }else scan(c)
+      }
      }
     }
    }
@@ -122,6 +138,6 @@ class QrScannerActivity:Activity(),SurfaceHolder.Callback {
  private fun stopCamera(){
   val c=camera?:return
   camera=null
-  try{c.setPreviewCallback(null);c.stopPreview()}finally{c.release()}
+  QrCameraCalls.close({c.setPreviewCallback(null);c.setErrorCallback(null)},c::stopPreview,c::release)
  }
 }

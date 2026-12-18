@@ -90,6 +90,10 @@ interface HaderDao {
  @Query("SELECT * FROM Lectures WHERE scheduleId=:s ORDER BY date,startMinute") fun lectures(s:String):List<Lecture>
  @Query("SELECT * FROM Lectures WHERE id=:id") fun lecture(id:String):Lecture?
  @Insert fun audit(v:AuditLog)
+ @Query("SELECT EXISTS(SELECT 1 FROM AuditLogs WHERE actorId=:actor AND operation='BIND_TRANSFER_PREPARE' AND targetId=:transfer AND reason=:digest)")
+ fun hasOwnershipPreparationReceipt(actor:String,transfer:String,digest:String):Boolean
+ @Query("SELECT AuditLogs.* FROM AuditLogs JOIN OwnershipTransfers ON OwnershipTransfers.id=AuditLogs.targetId WHERE AuditLogs.actorId=:actor AND AuditLogs.operation='BIND_TRANSFER_PREPARE' AND OwnershipTransfers.groupId=:groupId AND OwnershipTransfers.status='CANCELLED'")
+ fun cancelledOwnershipPreparations(actor:String,groupId:String):List<AuditLog>
  @Insert fun bulkStudentAudits(v:List<AuditLog>)
  @Query("SELECT AuditLogs.* FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:g ORDER BY AuditLogs.createdAt DESC, AuditLogs.id DESC LIMIT 100 OFFSET :offset") fun audit(g:String,offset:Int):List<AuditLog>
  @Insert fun challenge(v:EnrollmentChallenge)
@@ -98,6 +102,8 @@ interface HaderDao {
  @Insert fun transfer(v:OwnershipTransfer)
  @Update fun updateTransfer(v:OwnershipTransfer)
  @Query("SELECT * FROM OwnershipTransfers WHERE id=:id") fun transfer(id:String):OwnershipTransfer?
+ @Query("SELECT * FROM OwnershipTransfers WHERE groupId=:groupId AND status IN ('PENDING','ACCEPTED_PENDING_HANDOVER') ORDER BY createdAt DESC, id") fun openOwnershipTransfers(groupId:String):List<OwnershipTransfer>
+ @Query("SELECT EXISTS(SELECT 1 FROM OwnershipTransfers WHERE groupId=:groupId AND status='ACCEPTED_PENDING_HANDOVER')") fun hasAcceptedOwnershipTransfer(groupId:String):Boolean
  @Insert fun subgroup(v:Subgroup)
  @Update fun updateSubgroup(v:Subgroup)
  @Query("SELECT * FROM Subgroups WHERE termId=:t ORDER BY label,id") fun subgroups(t:String):List<Subgroup>
@@ -135,6 +141,12 @@ interface HaderDao {
  @Delete fun deleteSubjectTeacher(v:SubjectTeacher)
  @Query("SELECT * FROM SubjectTeachers WHERE subjectId=:s ORDER BY validFrom,teacherId") fun subjectTeachers(s:String):List<SubjectTeacher>
  @Update fun updateGroup(v:StudyGroup)
+ @Query("UPDATE StudyGroups SET ownerKey=:nextKey WHERE id=:groupId AND ownerKey=:previousKey")
+ fun replacePinnedOwnerKey(groupId:String,previousKey:String,nextKey:String):Int
+ @Query("SELECT MAX(AuditLogs.createdAt) FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:groupId AND AuditLogs.operation='APPLY_PEER_OWNERSHIP_TRUST' AND AuditLogs.targetId=:groupId")
+ fun lastPeerOwnershipCommit(groupId:String):Long?
+ @Query("SELECT EXISTS(SELECT 1 FROM AuditLogs JOIN Users ON Users.id=AuditLogs.actorId WHERE Users.groupId=:groupId AND AuditLogs.operation='APPLY_PEER_OWNERSHIP_TRUST' AND AuditLogs.targetId=:groupId AND AuditLogs.reason=:transferId)")
+ fun hasAppliedPeerOwnershipTransfer(groupId:String,transferId:String):Boolean
  @Query("UPDATE LectureAssignments SET teacherLabelSnapshot=:teacher,roomLabelSnapshot=:room,subgroupLabelSnapshot=:subgroup WHERE id=:id AND lectureId=:lecture AND EXISTS(SELECT 1 FROM Lectures l JOIN WeeklySchedules w ON w.id=l.scheduleId WHERE l.id=:lecture AND w.status='DRAFT')")
  fun freezeAdvancedAssignment(id:String,lecture:String,teacher:String?,room:String?,subgroup:String?):Int
  @Insert fun enrollmentAssignment(v:LectureAssignment)
@@ -165,6 +177,13 @@ interface HaderDao {
 @Database(entities=[StudyGroup::class,Role::class,Permission::class,User::class,Student::class,Teacher::class,AcademicTerm::class,Subject::class,Delegation::class,WeeklySchedule::class,Lecture::class,DeviceBinding::class,AuditLog::class,AttendanceSession::class,AttendanceRecord::class,EnrollmentChallenge::class,OwnershipTransfer::class,DeviceRevocation::class,Subgroup::class,StudentSubgroup::class,SubjectMembership::class,SubjectTeacher::class,RoomRecord::class,LectureAssignment::class,ImportBatch::class,ImportItem::class],version=5,exportSchema=true)
 abstract class HaderDatabase:RoomDatabase(){
  abstract fun dao():HaderDao
+ // Named/production databases are always tied to the installation, not to a restorable file.
+ internal var ownershipFreezeRoot:java.io.File?=null
+  private set
+ private var activeName: (()->String)?=null
+ internal fun requireCurrentSelection(){
+  activeName?.let{check(it()==openHelper.databaseName){"تغيّرت قاعدة البيانات النشطة؛ أعد فتح العملية"}}
+ }
  companion object {
   val MIGRATION_1_2=object:androidx.room.migration.Migration(1,2){
    override fun migrate(db:androidx.sqlite.db.SupportSQLiteDatabase){
@@ -189,11 +208,75 @@ abstract class HaderDatabase:RoomDatabase(){
     SchemaFive.install(db)
    }
   }
-  fun open(context:Context)=openNamed(context,context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)?:"hader.db")
+  internal fun selectedName(context:Context):String{
+   val restored=context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).getString("active",null)
+   return ActiveDatabaseSelection.resolve(restored){name->hasRestoredDatabase(context,name)}
+  }
+  fun open(context:Context):HaderDatabase=openWithOwnershipIdentity(context){DeviceIdentity()}
+
+  internal fun openWithOwnershipIdentity(context:Context,identity:()->DeviceIdentity):HaderDatabase=DatabaseTransition.exclusive{
+   val root=context.noBackupFilesDir
+   val device by lazy(identity)
+   if(OwnershipRecipientJournal.hasState(root)){
+    val verify=ownershipVerifier(device)
+    if(OwnershipRecipientJournal.needsRecovery(root,verify,::syncOwnershipRoot)||
+     OwnershipFreezeStore.readRecipientHold(root,verify,::syncOwnershipRoot)!=null){
+     // A bare named handle is never returned. Recovery independently verifies the files before write.
+     val prior=openNamed(context,selectedName(context))
+     try{Administration(prior,device).resumePendingOwnershipRecipient(context)}
+     finally{prior.close()}
+    }
+   }
+   val selected=ordinaryDatabaseName(context){device}
+   trackActiveSelection(openNamed(context,selected),context){device}
+  }
+
+  internal fun trackActiveSelection(db:HaderDatabase,context:Context,identity:()->DeviceIdentity={DeviceIdentity()}):HaderDatabase=db.apply{
+   val device by lazy(identity)
+   activeName={ordinaryDatabaseName(context){device}}
+  }
+
+  private fun ordinaryDatabaseName(context:Context,identity:()->DeviceIdentity):String{
+   val root=context.noBackupFilesDir
+   if(!OwnershipRecipientJournal.hasState(root))return selectedName(context)
+   return OwnershipRecipientJournal.ordinarySelection(root,{selectedName(context)},
+    {name->hasSafeOwnershipDatabase(context,name)},ownershipVerifier(identity()),::syncOwnershipRoot)
+  }
+
+  internal fun requireOwnershipSelection(context:Context,name:String,identity:()->DeviceIdentity){
+   if(OwnershipRecipientJournal.hasState(context.noBackupFilesDir)){
+    check(ordinaryDatabaseName(context,identity)==name){"لا يمكن إعادة اختيار قاعدة قديمة بعد نقل الملكية"}
+   }
+  }
+
+  private fun hasSafeOwnershipDatabase(context:Context,name:String):Boolean{
+   val file=context.getDatabasePath(name)
+   val parent=requireNotNull(file.parentFile)
+   val noFollow=java.nio.file.LinkOption.NOFOLLOW_LINKS
+   fun attributes(path:java.io.File)=try{
+    java.nio.file.Files.readAttributes(path.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java,noFollow)
+   }catch(_:java.nio.file.NoSuchFileException){null}
+   return attributes(parent)?.isDirectory==true&&attributes(file)?.let{it.isRegularFile&&it.size()>0}==true&&
+    listOf("-wal","-shm","-journal").all{suffix->
+     attributes(java.io.File(parent,name+suffix))?.isRegularFile!=false
+    }
+  }
+
+  private fun ownershipVerifier(identity:DeviceIdentity):(String,String)->Boolean{
+   val key=identity.publicKey
+   return {message,signature->DeviceIdentity.verify(key,message,signature)}
+  }
+
+  private fun syncOwnershipRoot(root:java.io.File){
+   val fd=android.system.Os.open(root.absolutePath,android.system.OsConstants.O_RDONLY,0)
+   try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+  }
+  private fun hasRestoredDatabase(context:Context,name:String)=context.getDatabasePath(name).let{it.isFile&&it.length()>0L}
   internal fun openNamed(context:Context,name:String)=Room.databaseBuilder(context.applicationContext,HaderDatabase::class.java,name)
    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5).addCallback(SchemaFour.CALLBACK).build()
+   .also{it.ownershipFreezeRoot=context.noBackupFilesDir}
   internal fun activate(context:Context,name:String){
-   require(name.matches(Regex("hader-restored-[0-9a-f-]{36}\\.db")))
+   ActiveDatabaseSelection.requireRestored(name){hasRestoredDatabase(context,it)}
    check(context.getSharedPreferences("hader-database",Context.MODE_PRIVATE).edit().putString("active",name).commit()){"تعذر اعتماد النسخة المستعادة"}
   }
  }

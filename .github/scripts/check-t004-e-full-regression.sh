@@ -22,7 +22,7 @@ for path in reports:
         assert all(identity) and identity not in seen
         seen.add(identity)
         assert not any(case.find(n) is not None for n in ("failure","error","skipped"))
-assert counts["tests"]>=121 and not any(counts[k] for k in ("failures","errors","skipped"))
+assert counts["tests"]>=122 and not any(counts[k] for k in ("failures","errors","skipped"))
 assert ("com.hader.attendance.StudentXlsxTemplateTest","anExplicitTextRowKeepsTheLeadingZerosWithRealImporter") in seen
 assert ("com.hader.attendance.RedactedImportErrorsTest","formulaPrefixesAndArbitraryCsvPayloadCannotCrossAllowlist") in seen
 assert ("com.hader.attendance.RedactedImportErrorsTest","verifiedWriterRejectsShortOrChangedOutputAndNeverOpensOnDeniedPreparation") in seen
@@ -39,13 +39,69 @@ assert ("com.hader.attendance.ImportSourceGuardTest","binaryAndUnsupportedSource
 assert ("com.hader.attendance.ImportSourceGuardTest","sniffingPreservesEveryByteAndLeadingZeroes") in seen
 assert ("com.hader.attendance.ImportSourceGuardTest","zeroProgressStreamIsRejected") in seen
 assert ("com.hader.attendance.AttendanceRulesTest","thirtyMinuteBoundaryAndRollback") in seen
+# Count alone cannot demonstrate that unrelated test growth retained these release checks.
+required_v3 = {
+    ("com.hader.attendance.StudentPdfSaveTest", "ownershipPayloadIsNeverCreatedWhenDestinationCannotOpen"),
+    ("com.hader.attendance.StudentPdfSaveTest", "committedOwnershipDocumentRejectsProviderThatSilentlyKeepsOnlyPrefix"),
+    ("com.hader.attendance.QrExchangeTest", "realQrRoundTripKeepsExactCaseAndPunctuationAtMaximumLength"),
+    ("com.hader.attendance.QrExchangeTest", "realQrDecoderRejectsTruncatedAndBlankFrames"),
+    ("com.hader.attendance.ArabicRosterOrderTest", "mixedArabicRosterMatchesPreviousComparator"),
+    ("com.hader.attendance.ArabicRosterOrderTest", "equivalentNamesUseIdentifierAndPreserveStableTies"),
+    ("com.hader.attendance.ArabicRosterOrderTest", "sourceFieldsAreComputedOncePerRow"),
+    ("com.hader.attendance.ArabicRosterOrderTest", "searchKeepsArabicNormalizationAndIdentifierBehavior"),
+    ("com.hader.attendance.BleCallbackGateTest", "staleCallbackDoesNotEnqueueOrRequest"),
+    ("com.hader.attendance.BleCallbackGateTest", "queuedCallbackChecksSessionAgain"),
+    ("com.hader.attendance.BleCallbackGateTest", "dropsOnlyRejectionRacingWithClose"),
+    ("com.hader.attendance.BleCallbackGateTest", "rejectedAndUnavailableGattRequestsFailOnce"),
+    ("com.hader.attendance.BleCallbackGateTest", "failureFromClosedSessionDoesNotReport"),
+    ("com.hader.attendance.OwnershipCancellationTest", "exactRetryIsDurableAndDoesNotAffectDifferentOffers"),
+    ("com.hader.attendance.OwnershipCancellationTest", "recipientPersistsExactNoticeBeforeReturningAndFailsClosedOnDamage"),
+    ("com.hader.attendance.OwnershipCancellationTest", "wrongAuthorityAndMalformedWireAreRejected"),
+    ("com.hader.attendance.OwnershipCancellationTest", "restoredPreparationCannotCommitAndFrozenGroupCannotIssueCancellation"),
+    ("com.hader.attendance.OwnershipFinalizationFileTest", "preservesExactBytesAcrossReadsAndRepeatedExport"),
+    ("com.hader.attendance.OwnershipFinalizationFileTest", "rejectsAlternateFramingNonAsciiAndOversize"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "freezeSurvivesRetryAndDoesNotAffectAnotherGroup"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "freezeBindsTransferRevisionAndExactDataState"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "corruptedMarkerDeniesAuthorityAndCannotBeOverwritten"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "postRenameSyncFailureDeniesAuthorityAndSupportsRetry"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "frozenGroupCannotChangeDatabaseSelector"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "invalidSignerOrScopeCannotWriteFreeze"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "preparedActivationResumesOnlyAfterItsExactFreeze"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "freezeForDifferentActivationCannotReleaseStagedToken"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "wrongReceiptOrSuccessorCannotReplaceStagedRecord"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "invalidTokenOrSyncDoesNotExportOrEraseFreeze"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "discardIsDurableAndStaleScopeCannotFreezeReplacement"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "discoverPreparationReturnsOnlyScopedSignedUnfrozenState"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "discardCannotEraseRecoveryAfterFreezeEvenIfMarkerIsCorrupt"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "interruptedDiscardCanRetryAndDoesNotFreeze"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "committedAttestationRecoversExactPairOnlyAfterDurableFreeze"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "startupRecognizesOnlyTheAuthenticatedCommittedSender"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "scopedSenderReadbackOnlyReleasesExactCommittedBytes"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "commitRejectsExpiryWhileStagingAndLeavesOwnerUnfrozen"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "committedMarkerCannotSwapProofEvenForSameActivation"),
+    ("com.hader.attendance.OwnershipFreezeStoreTest", "failedSyncNeverReportsCommitButCanResumeExactBytesAfterRetry"),
+    ("com.hader.attendance.OwnershipPeerTrustTest", "actualEcSignaturesRoundTripAfterOfferExpires"),
+    ("com.hader.attendance.OwnershipPeerTrustTest", "thirdPartyCannotSubstituteAKeyOrSignForTheSuccessor"),
+    ("com.hader.attendance.OwnershipPeerTrustTest", "noticeRequiresExactPinnedOldKeyLocalGroupAndCommittedTransfer"),
+    ("com.hader.attendance.OwnershipPeerTrustTest", "noTrustNoticeFromAnOfferThatExpiredBeforeCommitOrNamesTheOldKey"),
+    ("com.hader.attendance.OwnershipPeerTrustTest", "documentRejectsTrailingGarbageTruncationAndOversize"),
+    ("com.hader.attendance.OwnershipRecipientSelectionTest", "retriesAfterSelectorWriteWithoutMaterializingOrSelectingAgain"),
+    ("com.hader.attendance.OwnershipRecipientSelectionTest", "changedPriorAfterPreparationPreventsSelectorWrite"),
+    ("com.hader.attendance.OwnershipSnapshotWireTest", "selectedFileReaderRejectsEmptyAndNonProgressingProviders"),
+    ("com.hader.attendance.OwnershipSnapshotWireTest", "selectedFileReaderCapsAnUnboundedProvider"),
+    ("com.hader.attendance.OwnershipSnapshotWireTest", "usesRecipientKeyAndRoundTripsBinaryData"),
+    ("com.hader.attendance.OwnershipSnapshotWireTest", "rejectsTamperingWrongOwnerAndAnotherReceipt"),
+    ("com.hader.attendance.OwnershipSnapshotWireTest", "refusesLegacyAndOversizedSnapshots"),
+}
+missing = required_v3 - seen
+assert not missing, f"Missing V3.0 JVM regression cases: {sorted(missing)}"
 lint=ET.parse("app/build/reports/lint-results-debug.xml").getroot()
 assert lint.tag=="issues"
 issues=lint.findall("issue")
 errors=sum(i.get("severity") in ("Error","Fatal") for i in issues)
 warnings=sum(i.get("severity")=="Warning" for i in issues)
 assert not errors
-print(json.dumps({"jvm":counts,"lint":{"errors":errors,"warnings":warnings}},indent=2))
+print(json.dumps({"jvm":counts,"required_v3_jvm_cases":len(required_v3),"lint":{"errors":errors,"warnings":warnings}},indent=2))
 PY
 python3 - <<'PY'
 import json

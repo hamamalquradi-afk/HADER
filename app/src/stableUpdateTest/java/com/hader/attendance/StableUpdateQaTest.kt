@@ -92,4 +92,54 @@ class StableUpdateQaTest {
    assertTrue(d.importBatches(expected.getString("group")).isEmpty())
   }finally{db.close()}
  }
+
+ /** Tests a rejected, unrelated signer only on a disposable, initially empty application. */
+ @Test fun seedMismatchFixture(){
+  assertFalse("Use a fresh test installation",context.getDatabasePath("hader.db").exists())
+  val marker=File(context.filesDir,"hader-signature-mismatch-qa.json")
+  assertFalse(marker.exists())
+  val key=DeviceIdentity()
+  val db=HaderDatabase.open(context)
+  try{
+   val svc=Administration(db,key)
+   val actor=svc.createGroup("HADER synthetic signing check","QA owner")
+   val student=svc.addStudent("QA retained student","00061")
+   val challenge=DeviceIdentity.nonce()
+   val wrapped=DeviceIdentity.encryptGrant(key.publicKey,key.publicKey,key.encryptionKey,"QA signing identity").split("|")
+   integrity(db)
+   marker.writeText(JSONObject().apply{
+    put("version",versionCode(context));put("owner",actor.id);put("group",actor.groupId)
+    put("student",student.id);put("publicKey",key.publicKey);put("encryptionKey",key.encryptionKey)
+    put("challenge",challenge);put("proof",key.sign(challenge))
+    put("wrappedKey",wrapped[2]);put("iv",wrapped[3]);put("encrypted",wrapped[4])
+   }.toString(),Charsets.UTF_8)
+  }finally{db.close()}
+ }
+
+ @Test fun verifyMismatchFixture(){
+  val marker=File(context.filesDir,"hader-signature-mismatch-qa.json")
+  assertTrue("The original private seed must survive the rejected update",marker.isFile)
+  val expected=JSONObject(marker.readText(Charsets.UTF_8))
+  val key=DeviceIdentity()
+  assertEquals(expected.getInt("version"),versionCode(context))
+  assertEquals(expected.getString("publicKey"),key.publicKey)
+  assertEquals(expected.getString("encryptionKey"),key.encryptionKey)
+  assertTrue(DeviceIdentity.verify(key.publicKey,expected.getString("challenge"),expected.getString("proof")))
+  val fresh=DeviceIdentity.nonce()
+  assertTrue(DeviceIdentity.verify(expected.getString("publicKey"),fresh,key.sign(fresh)))
+  assertEquals("QA signing identity",key.decryptGrant(key.publicKey,expected.getString("wrappedKey"),expected.getString("iv"),expected.getString("encrypted")))
+  val db=HaderDatabase.open(context)
+  try{
+   val svc=Administration(db,key)
+   val actor=requireNotNull(svc.actor())
+   val student=svc.students().single()
+   assertEquals(Rules.OWNER,actor.role)
+   assertEquals(expected.getString("owner"),actor.id)
+   assertEquals(expected.getString("group"),actor.groupId)
+   assertEquals(expected.getString("student"),student.id)
+   assertEquals("00061",student.universityId)
+   integrity(db)
+  }finally{db.close()}
+ }
+
 }
