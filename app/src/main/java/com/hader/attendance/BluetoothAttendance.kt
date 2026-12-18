@@ -36,6 +36,8 @@ internal class BluetoothAttendance(private val context:Context,private val worke
  private var scanner:ScanCallback?=null
  @Volatile private var generation=0
 
+ private fun enqueue(operation:Int,action:()->Unit)=BleCallbackGate.enqueue(worker,{generation==operation},action)
+
  fun host(authorize:()->Unit,issue:()->String,accept:(String)->Unit,events:(String)->Unit){
   close()
   val adapter=requireNotNull(manager?.adapter?.takeIf{it.isEnabled}){"فعّل البلوتوث أولًا"}
@@ -75,12 +77,11 @@ internal class BluetoothAttendance(private val context:Context,private val worke
    }
 
    override fun onCharacteristicReadRequest(device:BluetoothDevice,requestId:Int,offset:Int,characteristic:BluetoothGattCharacteristic){
-    worker.execute{
-     if(generation!=operation)return@execute
-     val active=server?:return@execute
+    enqueue(operation){
+     val active=server?:return@enqueue
      if(characteristic.uuid!=CHALLENGE||offset<0){
       respond(active,device,requestId,BluetoothGatt.GATT_FAILURE,offset,null)
-      return@execute
+      return@enqueue
      }
      val address=device.address
      val bytes=try{
@@ -98,9 +99,8 @@ internal class BluetoothAttendance(private val context:Context,private val worke
 
    override fun onCharacteristicWriteRequest(device:BluetoothDevice,requestId:Int,characteristic:BluetoothGattCharacteristic,
      preparedWrite:Boolean,responseNeeded:Boolean,offset:Int,value:ByteArray){
-    worker.execute{
-     if(generation!=operation)return@execute
-     val active=server?:return@execute
+    enqueue(operation){
+     val active=server?:return@enqueue
      try{
       val original=pending.remove(device.address)
       authorize()
@@ -108,11 +108,11 @@ internal class BluetoothAttendance(private val context:Context,private val worke
       val proof=String(value,Charsets.US_ASCII)
       val prefix="HADER-ATTEND-PROOF-v1|"+String(original,Charsets.US_ASCII)+"|"
       require(proof.startsWith(prefix))
-      if(generation!=operation)return@execute
+      if(generation!=operation)return@enqueue
       accept(proof)
      }catch(_:Exception){
       if(responseNeeded)respond(active,device,requestId,BluetoothGatt.GATT_FAILURE,0,null)
-      return@execute
+      return@enqueue
      }
      respond(active,device,requestId,BluetoothGatt.GATT_SUCCESS,0,null)
      main.post{if(generation==operation)events("تم تسجيل إثبات حضور عبر البلوتوث")}
@@ -120,7 +120,7 @@ internal class BluetoothAttendance(private val context:Context,private val worke
    }
 
    override fun onConnectionStateChange(device:BluetoothDevice,status:Int,newState:Int){
-    if(newState==BluetoothProfile.STATE_DISCONNECTED)worker.execute{pending.remove(device.address)}
+    if(newState==BluetoothProfile.STATE_DISCONNECTED)enqueue(operation){pending.remove(device.address)}
    }
   }
   val gatt=requireNotNull(manager.openGattServer(context,callback)){"تعذر فتح خادم البلوتوث"}
@@ -128,7 +128,8 @@ internal class BluetoothAttendance(private val context:Context,private val worke
   val service=BluetoothGattService(SERVICE,BluetoothGattService.SERVICE_TYPE_PRIMARY)
   service.addCharacteristic(BluetoothGattCharacteristic(CHALLENGE,BluetoothGattCharacteristic.PROPERTY_READ,BluetoothGattCharacteristic.PERMISSION_READ))
   service.addCharacteristic(BluetoothGattCharacteristic(PROOF,BluetoothGattCharacteristic.PROPERTY_WRITE,BluetoothGattCharacteristic.PERMISSION_WRITE))
-  if(!gatt.addService(service)){close();error("تعذر بدء حضور البلوتوث")}
+  try{check(gatt.addService(service)){"تعذر بدء حضور البلوتوث"}}
+  catch(e:Exception){close();throw e}
  }
 
  fun find(found:(List<BluetoothDevice>)->Unit,failed:(String)->Unit){
@@ -141,8 +142,9 @@ internal class BluetoothAttendance(private val context:Context,private val worke
    override fun onScanFailed(errorCode:Int){if(generation==operation){close();failed("تعذر البحث عن جلسات البلوتوث")}}
   }
   scanner=callback
-  scan.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()),
-   ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),callback)
+  try{scan.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()),
+   ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),callback)}
+  catch(e:Exception){close();throw e}
   main.postDelayed({
    if(generation==operation){
     close()
@@ -155,22 +157,27 @@ internal class BluetoothAttendance(private val context:Context,private val worke
   close()
   val operation=generation
   fun finish(ok:Boolean){main.post{if(generation==operation){close();done(ok)}}}
+  // Permission or adapter state can change between any two Android GATT callbacks.
+  fun request(next:()->Boolean){
+   BleCallbackGate.request({generation==operation},next){finish(false)}
+  }
   val callback=object:BluetoothGattCallback(){
    private var mtu=23
    override fun onConnectionStateChange(gatt:BluetoothGatt,status:Int,newState:Int){
     if(generation!=operation)return
     if(status==BluetoothGatt.GATT_SUCCESS&&newState==BluetoothProfile.STATE_CONNECTED){
-     if(!gatt.requestMtu(517))finish(false)
+     request{gatt.requestMtu(517)}
     }else if(newState==BluetoothProfile.STATE_DISCONNECTED||status!=BluetoothGatt.GATT_SUCCESS)finish(false)
    }
    override fun onMtuChanged(gatt:BluetoothGatt,mtu:Int,status:Int){
     this.mtu=mtu
-    if(generation==operation&&(status!=BluetoothGatt.GATT_SUCCESS||!gatt.discoverServices()))finish(false)
+    request{status==BluetoothGatt.GATT_SUCCESS&&gatt.discoverServices()}
    }
    override fun onServicesDiscovered(gatt:BluetoothGatt,status:Int){
-    if(generation!=operation)return
-    val challenge=gatt.getService(SERVICE)?.getCharacteristic(CHALLENGE)
-    if(status!=BluetoothGatt.GATT_SUCCESS||challenge==null||!gatt.readCharacteristic(challenge))finish(false)
+    request{
+     if(status!=BluetoothGatt.GATT_SUCCESS)false
+     else gatt.getService(SERVICE)?.getCharacteristic(CHALLENGE)?.let{gatt.readCharacteristic(it)}==true
+    }
    }
    override fun onCharacteristicRead(gatt:BluetoothGatt,value:BluetoothGattCharacteristic,status:Int){
     read(gatt,value.uuid,value.value,status)
@@ -181,15 +188,16 @@ internal class BluetoothAttendance(private val context:Context,private val worke
    private fun read(gatt:BluetoothGatt,id:UUID,bytes:ByteArray?,status:Int){
     if(generation!=operation)return
     if(status!=BluetoothGatt.GATT_SUCCESS||id!=CHALLENGE||bytes==null||bytes.size !in 1..MAX_ATTRIBUTE){finish(false);return}
-    worker.execute{
-     if(generation!=operation)return@execute
+    enqueue(operation){
      try{
       val signed=proof(String(bytes,Charsets.US_ASCII)).toByteArray(Charsets.US_ASCII)
       require(signed.size in 1..minOf(mtu-3,MAX_ATTRIBUTE))
-      val endpoint=requireNotNull(gatt.getService(SERVICE)?.getCharacteristic(PROOF))
-      endpoint.value=signed
-      endpoint.writeType=BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-      require(gatt.writeCharacteristic(endpoint))
+      request{
+       val endpoint=gatt.getService(SERVICE)?.getCharacteristic(PROOF)?:return@request false
+       endpoint.value=signed
+       endpoint.writeType=BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+       gatt.writeCharacteristic(endpoint)
+      }
      }catch(_:Exception){finish(false)}
     }
    }
